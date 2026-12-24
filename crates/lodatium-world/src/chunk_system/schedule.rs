@@ -1970,8 +1970,12 @@ impl GenerationSchedule {
                         }
                         continue;
                     }
+                    // Chunks next to a blocked or refused one keep their unfinished tasks.
                     if self.blocked_stages.is_empty() {
-                        debug_assert!(self.debug_check());
+                        debug_assert!(
+                            self.chunk_map.values().any(|holder| holder.refused)
+                                || self.debug_check()
+                        );
                     }
                     debug_assert_eq!(self.running_task_count, 0);
                     let changes = self.send_level.wait_and_get(level);
