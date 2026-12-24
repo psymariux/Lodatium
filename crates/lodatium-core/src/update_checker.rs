@@ -62,9 +62,27 @@ impl<'a> ParsedVersion<'a> {
     }
 }
 
+/// Compares `26.4.1-26.70` style identifiers one dash separated version at a time, so a Java
+/// version is never compared with a Bedrock version.
 fn compare_identifiers(a: &str, b: &str) -> Ordering {
-    let mut iter_a = a.split(['.', '-']);
-    let mut iter_b = b.split(['.', '-']);
+    let mut versions_a = a.split('-');
+    let mut versions_b = b.split('-');
+    loop {
+        let ord = match (versions_a.next(), versions_b.next()) {
+            (Some(version_a), Some(version_b)) => compare_dotted(version_a, version_b),
+            (Some(_), None) => Ordering::Greater,
+            (None, Some(_)) => Ordering::Less,
+            (None, None) => return Ordering::Equal,
+        };
+        if ord != Ordering::Equal {
+            return ord;
+        }
+    }
+}
+
+fn compare_dotted(a: &str, b: &str) -> Ordering {
+    let mut iter_a = a.split('.');
+    let mut iter_b = b.split('.');
     loop {
         match (iter_a.next(), iter_b.next()) {
             (Some(part_a), Some(part_b)) => {
@@ -261,6 +279,10 @@ mod tests {
         assert!(is_newer_version("0.2.1+26.3-26.51", "v0.3.0+26.3-26.51"));
         assert!(is_newer_version("0.2.1+26.3-26.51", "0.2.1+26.3-26.60"));
         assert!(is_newer_version("0.1.0-dev+26.2-26.45", "0.1.0+26.2-26.45"));
+        assert!(is_newer_version("0.3.0+26.4-26.70", "0.3.0+26.4.1-26.70"));
+        assert!(!is_newer_version("0.3.0+26.4.1-26.70", "0.3.0+26.4-26.70"));
+        assert!(is_newer_version("0.4.0-rc.1+26.4.1-26.70", "v0.4.0"));
+        assert!(!is_newer_version("0.4.0+26.4.1-26.70", "v0.4.0"));
 
         assert!(!is_newer_version("0.2.1+26.3-26.60", "0.2.1+26.3-26.60"));
         assert!(!is_newer_version("0.2.1+26.3-26.60", "0.2.1+26.3-26.51"));
