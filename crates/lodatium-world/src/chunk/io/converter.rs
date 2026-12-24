@@ -305,42 +305,6 @@ fn is_legacy_loda_chunk(payload: &[u8]) -> bool {
         && payload.get(4).is_some_and(|&v| v < LODA_CHUNK_VERSION)
 }
 
-fn upgrade_loda_region(path: &Path, region: Vector2<i32>) -> Result<usize, ChunkConversionError> {
-    let mut file = LodaFile::open(path, region)?;
-    let mut raw_chunks = Vec::new();
-    for index in 0..CHUNK_COUNT {
-        if let Some(raw) = file.read_chunk(index)? {
-            raw_chunks.push((index, raw));
-        }
-    }
-
-    let upgraded: Result<Vec<Option<(usize, Bytes)>>, ChunkConversionError> = raw_chunks
-        .into_par_iter()
-        .map(|(index, raw)| {
-            let payload = LodaFile::decode_chunk(raw)?;
-            if !is_legacy_loda_chunk(&payload) {
-                return Ok(None);
-            }
-            let chunk_pos = Vector2::new(
-                region.x * REGION_SIZE as i32 + (index % REGION_SIZE) as i32,
-                region.y * REGION_SIZE as i32 + (index / REGION_SIZE) as i32,
-            );
-            let loda_bytes = ChunkData::upgrade_loda_chunk_bytes(&payload, chunk_pos)?;
-            let encoded = LodaFile::encode_chunk(loda_bytes, &())?;
-            Ok(Some((index, encoded)))
-        })
-        .collect();
-    let upgraded: Vec<(usize, Bytes)> = upgraded?.into_iter().flatten().collect();
-    let count = upgraded.len();
-    for (index, chunk) in upgraded {
-        file.stage_chunk(index, chunk);
-    }
-    if file.has_staged() {
-        file.flush(true).map_err(ChunkWritingError::IoError)?;
-    }
-    Ok(count)
-}
-
 fn discover_dimension_folders(root_folder: &Path) -> Vec<PathBuf> {
     let mut dim_folders = vec![
         root_folder.to_path_buf(),
@@ -359,41 +323,6 @@ fn discover_dimension_folders(root_folder: &Path) -> Vec<PathBuf> {
         }
     }
     dim_folders
-}
-
-/// Upgrades any legacy `LCHK` v1/v2 chunks in `.loda` region files under `root_folder` to v3.
-pub fn upgrade_loda_world(root_folder: &Path) -> Result<ConversionStats, ChunkConversionError> {
-    let mut loda_regions = Vec::new();
-    for dim_folder in discover_dimension_folders(root_folder) {
-        let region_dir = dim_folder.join("region");
-        let Ok(entries) = std::fs::read_dir(&region_dir) else {
-            continue;
-        };
-        for entry in entries {
-            let entry = entry?;
-            let file_name = entry.file_name();
-            if let Some(name_str) = file_name.to_str()
-                && let Some((region, RegionFormat::Loda)) = parse_region_file_name(name_str)
-            {
-                loda_regions.push((entry.path(), region));
-            }
-        }
-    }
-
-    if loda_regions.is_empty() {
-        return Ok(ConversionStats::default());
-    }
-
-    let counts: Result<Vec<usize>, ChunkConversionError> = loda_regions
-        .into_par_iter()
-        .map(|(path, region)| upgrade_loda_region(&path, region))
-        .collect();
-    let counts = counts?;
-
-    Ok(ConversionStats {
-        regions_converted: counts.iter().filter(|&&c| c > 0).count(),
-        chunks_converted: counts.into_iter().sum(),
-    })
 }
 
 fn force_upgrade_region_file<R: RegionFile>(
@@ -526,8 +455,7 @@ pub fn force_upgrade_world(
 }
 
 /// Converts all region files in `folder` (such as a dimension's `region/` or `entities/` folder)
-/// that are in another format into `target`, and upgrades legacy `.loda` chunks when targeting
-/// `Loda`.
+/// that are in another format into `target`.
 pub fn convert_folder(
     folder: &Path,
     target: &ChunkConfig,
@@ -543,19 +471,16 @@ pub fn convert_folder(
 
     let target_format = RegionFormat::from_config(target);
     let mut to_convert: Vec<(PathBuf, Vector2<i32>, RegionFormat)> = Vec::new();
-    let mut to_upgrade: Vec<(PathBuf, Vector2<i32>)> = Vec::new();
     for entry in entries {
         let entry = entry?;
         let file_name = entry.file_name();
         let Some(name_str) = file_name.to_str() else {
             continue;
         };
-        if let Some((region, format)) = parse_region_file_name(name_str) {
-            if format != target_format {
-                to_convert.push((entry.path(), region, format));
-            } else if format == RegionFormat::Loda {
-                to_upgrade.push((entry.path(), region));
-            }
+        if let Some((region, format)) = parse_region_file_name(name_str)
+            && format != target_format
+        {
+            to_convert.push((entry.path(), region, format));
         }
     }
 
@@ -571,18 +496,6 @@ pub fn convert_folder(
         let counts = results?;
         total.add(ConversionStats {
             regions_converted: counts.len(),
-            chunks_converted: counts.into_iter().sum(),
-        });
-    }
-
-    if !to_upgrade.is_empty() {
-        let results: Result<Vec<usize>, ChunkConversionError> = to_upgrade
-            .into_par_iter()
-            .map(|(path, region)| upgrade_loda_region(&path, region))
-            .collect();
-        let counts = results?;
-        total.add(ConversionStats {
-            regions_converted: counts.iter().filter(|&&c| c > 0).count(),
             chunks_converted: counts.into_iter().sum(),
         });
     }
@@ -854,100 +767,5 @@ mod tests {
             ))
         ));
         assert!(mca_path.exists());
-    }
-
-    #[test]
-    fn upgrades_legacy_lchk_v2_chunks_to_v4() {
-        use crate::chunk::{
-            format::anvil::WORLD_DATA_VERSION,
-            palette::{BiomePalette, BlockPalette},
-        };
-        use bytes::BufMut;
-        use lodatium_data::{Block, biome::Biome, fluid::Fluid};
-
-        let dir = TempDir::new().unwrap();
-        let region_dir = dir
-            .path()
-            .join("dimensions")
-            .join("minecraft")
-            .join("overworld")
-            .join("region");
-        std::fs::create_dir_all(&region_dir).unwrap();
-        let region_coords = Vector2::new(0, 0);
-        let chunk_pos = Vector2::new(1, 2);
-        let chunk_index = 2 * REGION_SIZE + 1;
-
-        let mut legacy_payload = Vec::new();
-        legacy_payload.extend_from_slice(&LODA_CHUNK_MAGIC);
-        legacy_payload.put_u8(2); // LCHK v2
-        legacy_payload.put_i32(WORLD_DATA_VERSION);
-        legacy_payload.put_i32(chunk_pos.x);
-        legacy_payload.put_i32(chunk_pos.y);
-        legacy_payload.put_i32(-64);
-        legacy_payload.put_u8(9); // Full
-        legacy_payload.put_u8(1); // LIGHT_CORRECT
-        legacy_payload.put_u64(42);
-        legacy_payload.put_u16(1); // 1 section
-        let mut blocks = BlockPalette::default();
-        blocks.set(3, 4, 5, Block::OAK_LOG.default_state.id);
-        blocks.write_loda_binary(&mut legacy_payload);
-        let biomes = BiomePalette::Homogeneous(Biome::DESERT.id);
-        biomes.write_loda_binary(&mut legacy_payload);
-        legacy_payload.put_u8(1 << 3); // uniform sky light
-        legacy_payload.put_u8(15);
-        // 1 block tick
-        legacy_payload.put_u32(1);
-        legacy_payload.put_i32(19);
-        legacy_payload.put_i32(-60);
-        legacy_payload.put_i32(37);
-        legacy_payload.put_u8(10);
-        legacy_payload.put_i8(0);
-        legacy_payload.put_u16(Block::REDSTONE_TORCH.id.as_u16());
-        // 1 fluid tick
-        legacy_payload.put_u32(1);
-        legacy_payload.put_i32(18);
-        legacy_payload.put_i32(-60);
-        legacy_payload.put_i32(36);
-        legacy_payload.put_u8(5);
-        legacy_payload.put_i8(0);
-        legacy_payload.put_u16(Fluid::WATER.id);
-        // 0 block entities
-        legacy_payload.put_u32(0);
-
-        let loda_path = region_dir.join(LodaFile::file_name(region_coords));
-        let mut loda = LodaFile::open(&loda_path, region_coords).unwrap();
-        loda.stage_chunk(
-            chunk_index,
-            LodaFile::encode_chunk(legacy_payload.into(), &()).unwrap(),
-        );
-        loda.flush(true).unwrap();
-        drop(loda);
-
-        let stats = upgrade_loda_world(dir.path()).unwrap();
-        assert_eq!(stats.regions_converted, 1);
-        assert_eq!(stats.chunks_converted, 1);
-
-        let reopened = LodaFile::open(&loda_path, region_coords).unwrap();
-        let upgraded_raw =
-            LodaFile::decode_chunk(reopened.read_chunk(chunk_index).unwrap().unwrap()).unwrap();
-        assert_eq!(&upgraded_raw[..4], &LODA_CHUNK_MAGIC);
-        assert_eq!(upgraded_raw[4], LODA_CHUNK_VERSION);
-
-        let parsed = ChunkData::internal_from_loda_bytes(&upgraded_raw, chunk_pos).unwrap();
-        assert_eq!(
-            parsed.section.get_block_absolute_y(3, -60, 5),
-            Some(Block::OAK_LOG.default_state.id)
-        );
-        assert_eq!(
-            parsed.section.get_rough_biome_absolute_y(0, -64, 0),
-            Some(Biome::DESERT.id)
-        );
-        assert_eq!(parsed.block_ticks.to_vec().len(), 1);
-        assert_eq!(parsed.fluid_ticks.to_vec().len(), 1);
-        drop(reopened);
-
-        // Second run is a no-op.
-        let second = upgrade_loda_world(dir.path()).unwrap();
-        assert_eq!(second, ConversionStats::default());
     }
 }

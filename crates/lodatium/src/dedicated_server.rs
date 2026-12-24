@@ -153,28 +153,6 @@ pub async fn run(options: DedicatedServerOptions) {
                 exit(1);
             }
         }
-    } else {
-        match tokio::task::spawn_blocking(move || {
-            lodatium_world::chunk::io::converter::upgrade_loda_world(&world_dir)
-        })
-        .await
-        {
-            Ok(Ok(stats)) if stats.chunks_converted > 0 => {
-                info!(
-                    "Upgraded {} legacy .loda chunk(s) across {} region(s) to LODA 1.1",
-                    stats.chunks_converted, stats.regions_converted
-                );
-            }
-            Ok(Ok(_)) => {}
-            Ok(Err(err)) => {
-                tracing::error!("Failed to upgrade legacy .loda chunks: {err}");
-                exit(1);
-            }
-            Err(err) => {
-                tracing::error!("Legacy .loda upgrade task panicked: {err}");
-                exit(1);
-            }
-        }
     }
 
     let wasm_loader = Arc::new(WasmPluginLoader::new(
