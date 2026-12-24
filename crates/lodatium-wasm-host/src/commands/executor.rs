@@ -58,7 +58,8 @@ impl CommandExecutor for WasmCommandExecutor {
         let plugin = Arc::clone(&self.plugin);
 
         tokio::task::block_in_place(|| {
-            tokio::runtime::Handle::current().block_on(async {
+            // Command blocks run on a simulation thread, which has no Tokio context.
+            self.server.runtime.block_on(async {
                 self.plugin
                     .store
                     .call_guest(move |mut guest| {
