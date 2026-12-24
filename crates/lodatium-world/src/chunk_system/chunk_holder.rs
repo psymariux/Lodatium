@@ -15,6 +15,8 @@ pub struct ChunkHolder {
     pub occupied_by: EdgeKey,
     pub public: bool,
     pub refused: bool,
+    /// Failed generation attempts since this holder was created.
+    pub failed_generations: u8,
     pub tasks: [NodeKey; StagedChunkEnum::COUNT],
 }
 
@@ -29,6 +31,7 @@ impl Default for ChunkHolder {
             occupied_by: EdgeKey::null(),
             public: false,
             refused: false,
+            failed_generations: 0,
             tasks: [NodeKey::null(); StagedChunkEnum::COUNT],
         }
     }

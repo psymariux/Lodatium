@@ -63,9 +63,15 @@ impl Ord for TaskHeapNode {
     }
 }
 
+/// How often a failed chunk is retried at once before attempts are spaced out.
+const MAX_IMMEDIATE_RETRIES: u8 = 3;
+const FAILED_GENERATION_RETRY_DELAY: Duration = Duration::from_secs(1);
+
 enum BlockedStage {
     MissingBiome(Box<str>),
     FailedNoise(std::sync::Weak<crate::generation::generator::WorldGenerator>),
+    /// Generation keeps failing, so the next attempt waits until this time.
+    FailedGeneration(std::time::Instant),
 }
 
 pub struct GenerationSchedule {
@@ -1156,6 +1162,7 @@ impl GenerationSchedule {
                 BlockedStage::FailedNoise(generator) => {
                     std::ptr::eq(generator.as_ptr(), Arc::as_ptr(&level.world_gen.load()))
                 }
+                BlockedStage::FailedGeneration(retry_at) => std::time::Instant::now() < *retry_at,
             };
             if blocked {
                 return true;
@@ -1466,6 +1473,7 @@ impl GenerationSchedule {
                     holder.current_stage = StagedChunkEnum::None;
                     holder.dependency_stage = StagedChunkEnum::None;
                     holder.chunk = None;
+                    holder.failed_generations = holder.failed_generations.saturating_add(1);
 
                     for i in (StagedChunkEnum::None as usize + 1)..=(target_stage as usize) {
                         let stage_enum = StagedChunkEnum::from(i as u8);
@@ -1479,6 +1487,19 @@ impl GenerationSchedule {
 
                     if target_stage > StagedChunkEnum::None {
                         let first_task = holder.tasks[StagedChunkEnum::None as usize + 1];
+                        if holder.failed_generations > MAX_IMMEDIATE_RETRIES {
+                            // Retrying at once would keep the thread busy and starve unloads and
+                            // everything else it does periodically.
+                            self.blocked_stages.insert(
+                                first_task,
+                                BlockedStage::FailedGeneration(
+                                    std::time::Instant::now() + FAILED_GENERATION_RETRY_DELAY,
+                                ),
+                            );
+                            self.chunk_map.insert(pos, holder);
+                            self.running_task_count -= 1;
+                            return;
+                        }
                         if let Some(node) = self.graph.nodes.get_mut(first_task) {
                             node.in_queue = true;
                         }
