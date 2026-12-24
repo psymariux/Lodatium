@@ -1217,7 +1217,9 @@ impl Level {
                                 let chunk = level.cache_entity_chunk(pos, chunk);
                                 let _ = sender.send((Arc::downgrade(&chunk), true)).await;
                             }
-                            LoadedData::Error((pos, err)) if err.is_unsupported_version() => {
+                            LoadedData::Error((pos, err))
+                                if !matches!(err, ChunkReadingError::ChunkNotExist) =>
+                            {
                                 tracing::error!(
                                     "Refusing to load entity chunk ({}, {}) (leaving stored chunk untouched): {err}",
                                     pos.x,
@@ -1278,17 +1280,14 @@ impl Level {
 
         let chunk = match self.load_single_entity_chunk(pos).await {
             Ok((chunk, _)) => self.cache_entity_chunk(pos, chunk),
-            Err(err) if err.is_unsupported_version() => {
+            Err(err) if !matches!(err, ChunkReadingError::ChunkNotExist) => {
                 error!(
                     "Refusing to load entity chunk ({}, {}) (leaving stored chunk untouched): {err}",
                     pos.x, pos.y
                 );
                 return None;
             }
-            Err(err) => {
-                if !matches!(err, ChunkReadingError::ChunkNotExist) {
-                    warn!("Failed to load entity chunk {},{}: {err}", pos.x, pos.y);
-                }
+            Err(_) => {
                 let (tx, rx) = oneshot::channel();
                 match self.pending_entity_generations.entry(pos) {
                     dashmap::mapref::entry::Entry::Occupied(mut entry) => {
@@ -2191,6 +2190,46 @@ mod tests {
         );
         assert!(level.get_entity_chunk_sync(&pos).is_none());
         level.shutdown().await;
+    }
+
+    #[tokio::test]
+    async fn unreadable_chunks_are_refused_and_stay_on_disk() {
+        use crate::chunk::{format::loda::LodaFile, io::RegionFile};
+        let folder = TempDir::new().unwrap();
+        let pos = Vector2::new(0, 0);
+        let level = Level::from_root_folder(
+            &LevelConfig::default(),
+            folder.path().to_path_buf(),
+            0,
+            Dimension::OVERWORLD,
+        )
+        .unwrap();
+        let paths = [
+            &level.level_folder.region_folder,
+            &level.level_folder.entities_folder,
+        ]
+        .map(|dir| {
+            std::fs::create_dir_all(dir).unwrap();
+            let path = dir.join(LodaFile::file_name(pos));
+            let mut region = LodaFile::open(&path, pos).unwrap();
+            let garbage = LodaFile::encode_chunk(vec![0xAB; 64].into(), &()).unwrap();
+            region.stage_chunk(0, garbage);
+            region.flush(true).unwrap();
+            path
+        });
+        let before = paths.each_ref().map(|path| std::fs::read(path).unwrap());
+
+        let chunk = tokio::time::timeout(
+            Duration::from_secs(20),
+            level.try_get_or_fetch_chunk(pos, Arc::clone),
+        )
+        .await
+        .expect("a refused chunk fails instead of waiting");
+        assert!(chunk.is_none());
+        assert!(level.load_entity_chunk(pos).await.is_none());
+        level.shutdown().await;
+
+        assert_eq!(before, paths.map(|path| std::fs::read(path).unwrap()));
     }
 
     #[tokio::test]

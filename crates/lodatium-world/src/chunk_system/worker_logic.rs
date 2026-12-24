@@ -28,7 +28,7 @@ pub enum RecvChunk {
         stage: StagedChunkEnum,
         error: String,
     },
-    UnsupportedVersion {
+    Refused {
         pos: ChunkPos,
         error: String,
     },
@@ -172,7 +172,7 @@ pub async fn io_read_work(
                 break;
             };
 
-            match data {
+            let (pos, received) = match data {
                 Loaded(chunk) => {
                     let pos = ChunkPos::new(chunk.x, chunk.z);
                     let level = level.clone();
@@ -185,50 +185,26 @@ pub async fn io_read_work(
                             error: err.to_string(),
                         },
                     };
-                    if send.send((pos, received)).is_err() {
-                        break;
-                    }
+                    (pos, received)
+                }
+                LoadedData::Missing(pos)
+                | LoadedData::Error((pos, ChunkReadingError::ChunkNotExist)) => {
+                    let proto = ProtoChunk::new(pos.x, pos.y, &level.world_gen.load());
+                    (pos, RecvChunk::IO(Chunk::Proto(Box::new(proto))))
                 }
                 LoadedData::Error((
                     pos,
                     ChunkReadingError::ParsingError(ChunkParsingError::MissingCustomBiome(name)),
-                )) => {
-                    if send
-                        .send((pos, RecvChunk::MissingCustomBiome(name)))
-                        .is_err()
-                    {
-                        break;
-                    }
+                )) => (pos, RecvChunk::MissingCustomBiome(name)),
+                // Vanilla regenerates an unreadable chunk and saves over it. The stored chunk may
+                // still be recoverable, so it is kept instead.
+                LoadedData::Error((pos, err)) => {
+                    let error = err.to_string();
+                    (pos, RecvChunk::Refused { pos, error })
                 }
-                LoadedData::Error((pos, err)) if err.is_unsupported_version() => {
-                    if send
-                        .send((
-                            pos,
-                            RecvChunk::UnsupportedVersion {
-                                pos,
-                                error: err.to_string(),
-                            },
-                        ))
-                        .is_err()
-                    {
-                        break;
-                    }
-                }
-                LoadedData::Missing(pos) | LoadedData::Error((pos, _)) => {
-                    if send
-                        .send((
-                            pos,
-                            RecvChunk::IO(Chunk::Proto(Box::new(ProtoChunk::new(
-                                pos.x,
-                                pos.y,
-                                &level.world_gen.load(),
-                            )))),
-                        ))
-                        .is_err()
-                    {
-                        break;
-                    }
-                }
+            };
+            if send.send((pos, received)).is_err() {
+                break;
             }
         }
         let _ = fetch_task.await;
