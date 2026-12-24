@@ -75,9 +75,10 @@ impl ServerPlayerData {
                     if !player.client.should_persist_player_data() {
                         continue;
                     }
+                    let snapshot = self.storage.begin_snapshot();
                     let mut nbt = NbtCompound::new();
                     player.write_nbt(&mut nbt);
-                    snapshots.push((player.gameprofile.id, nbt));
+                    snapshots.push((player.gameprofile.id, nbt, snapshot));
                 }
             }
 
@@ -89,8 +90,8 @@ impl ServerPlayerData {
             // The tick runs on a simulation thread with no Tokio context, so use the
             // server's runtime handle instead of `tokio::task::spawn_blocking`.
             server.runtime.spawn_blocking(move || {
-                for (uuid, nbt) in snapshots {
-                    if let Err(e) = storage.save_player_data(&uuid, nbt) {
+                for (uuid, nbt, snapshot) in snapshots {
+                    if let Err(e) = storage.save_player_snapshot(&uuid, nbt, snapshot) {
                         error!("Failed to save player data for {uuid}: {e}");
                     }
                 }
@@ -186,10 +187,11 @@ impl ServerPlayerData {
         }
 
         let uuid = player.gameprofile.id;
+        let snapshot = self.storage.begin_snapshot();
         let mut nbt = NbtCompound::new();
         player.write_nbt(&mut nbt);
 
-        self.storage.save_player_data(&uuid, nbt)?;
+        self.storage.save_player_snapshot(&uuid, nbt, snapshot)?;
         Ok(())
     }
 }
