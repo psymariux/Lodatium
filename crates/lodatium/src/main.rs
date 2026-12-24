@@ -51,8 +51,27 @@ fn warn_unknown_startup_arg(arg: &str) {
 // WARNING: All rayon calls from the tokio runtime must be non-blocking! This includes things
 // like `par_iter`. These should be spawned in the the rayon pool and then passed to the tokio
 // runtime with a channel! See `Level::fetch_chunks` as an example!
+fn main() {
+    #[cfg(all(target_os = "linux", target_env = "gnu"))]
+    limit_malloc_arenas();
+    run();
+}
+
+/// glibc gives each busy thread its own arena, up to eight per core, and freed chunk memory stays
+/// stuck in them. Exploring then keeps about twice the memory. Must run before threads start.
+#[cfg(all(target_os = "linux", target_env = "gnu"))]
+fn limit_malloc_arenas() {
+    const MAX_ARENAS: libc::c_int = 8;
+    if std::env::var_os("MALLOC_ARENA_MAX").is_none() {
+        // SAFETY: `mallopt` only changes allocator settings, and no other thread exists yet.
+        unsafe {
+            libc::mallopt(libc::M_ARENA_MAX, MAX_ARENAS);
+        }
+    }
+}
+
 #[tokio::main]
-async fn main() {
+async fn run() {
     let command = match parse_startup_command(std::env::args().skip(1), warn_unknown_startup_arg) {
         Ok(command) => command,
         Err(error) => error.exit(),
