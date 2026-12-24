@@ -1018,7 +1018,7 @@ mod view_tests {
     /// The next viewer of a chunk must get the blocks changed since the last one, also frozen.
     #[tokio::test(flavor = "multi_thread")]
     async fn a_frozen_tick_keeps_no_encoded_chunks() -> TestResult<()> {
-        let (server, world, player) = java_player()?;
+        let (server, world, player, _peer) = java_player_with_peer()?;
         let center = player.get_entity().chunk_pos.load();
         world
             .level
