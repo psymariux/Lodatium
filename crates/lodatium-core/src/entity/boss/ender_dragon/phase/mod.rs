@@ -286,7 +286,7 @@ impl EnderDragonEntity {
             phase if phase.is_sitting() => -45.0,
             _ => entity.pitch.load(),
         };
-        let yaw = -entity.yaw.load().to_radians();
+        let yaw = -entity.head_yaw.load().to_radians();
         let pitch = pitch.to_radians();
         Vector3::new(
             f64::from(sin(yaw) * cos(pitch)),

@@ -577,6 +577,8 @@ impl Mob for EnderDragonEntity {
 
     fn override_ai_step(&self) -> bool {
         self.ai_step();
+        // The default AI step, skipped here, is what turns the head for other mobs.
+        self.tick_body_rotation(self);
         true
     }
 
@@ -780,6 +782,25 @@ mod tests {
                 assert!((living.entity.pos.load().y - 120.0).abs() < 1e-5);
             }
         }
+        server.shutdown().await;
+        Ok(())
+    }
+
+    #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+    async fn head_follows_the_flight_direction() -> Result<(), Box<dyn std::error::Error>> {
+        let folder = tempfile::tempdir()?;
+        let server = test_support::server(&folder).await?;
+        let world = server.get_world_from_dimension(&Dimension::OVERWORLD);
+        let dragon = EnderDragonEntity::new(Entity::new(
+            world,
+            Vector3::new(0.0, 100.0, 0.0),
+            &EntityType::ENDER_DRAGON,
+        ));
+        let entity = dragon.get_entity();
+        entity.head_yaw.store(0.0);
+        entity.yaw.store(170.0);
+        dragon.tick(dragon.as_ref(), &server);
+        assert_eq!(entity.head_yaw.load(), 95.0);
         server.shutdown().await;
         Ok(())
     }
