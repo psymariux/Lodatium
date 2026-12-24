@@ -12,7 +12,8 @@ Last updated 2026-12-24.
 - **Chunk sync invariants** (each has a regression test): a Java move into a chunk still owed to the client is snapped back; generation never writes into a finished chunk; a same-dimension respawn resends held chunks; cached chunk packets are dropped during `/tick freeze` too.
 - **Unloaded height reads** return the world minimum. Vanilla blocks and loads instead, so code that reads a height and keeps it must wait while `Level::is_chunk_pending` is true (see the Ender Dragon's podium).
 - **Open items:** `docs/ROADMAP.md`. None of the fixes above has been checked with a real client yet.
-- **Known failing test:** `level::tests::saved_loda_chunk_waits_for_its_custom_biome` in `lodatium-world` fails on some machines (it did before the rename too). It waits on 5 s timeouts.
+- **Never overwrite data that failed to load.** An unreadable chunk or entity chunk is refused and stays on disk (vanilla regenerates it). Player data is replaced atomically, with `.dat_old` as the fallback and an unreadable file copied to `*_corrupted_*.dat`.
+- **Load testing:** measured on a 16-thread PC with bots on the same machine, 50 idle players take about 5 ms per tick; 20 fast explorers reach 41 ms and 50 to 60 go past 50 ms. Half of that is the per-chunk tick (natural spawning), a third is entities.
 - **World format:** the native format is `loda` (`.loda`). The earlier format name is not read and there is no compatibility shim.
 
 Working on this machine or a fresh clone:
