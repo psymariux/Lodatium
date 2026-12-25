@@ -7047,8 +7047,12 @@ impl World {
                     .try_write()
                     .map_err(|e| format!("Failed to serialize world custom data: {e}"))
                     .and_then(|bytes| {
-                        std::fs::write(custom_data_path, bytes)
-                            .map_err(|e| format!("Failed to save world custom data: {e}"))
+                        lodatium_world::chunk::io::write_file_atomically(
+                            &custom_data_path,
+                            &bytes,
+                            false,
+                        )
+                        .map_err(|e| format!("Failed to save world custom data: {e}"))
                     })
             }
         };

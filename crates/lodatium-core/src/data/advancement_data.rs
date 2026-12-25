@@ -2,12 +2,25 @@ use crate::entity::player::Player;
 use crate::entity::player::advancement::{AdvancementDataError, PlayerAdvancement};
 use lodatium_data::Advancement;
 use lodatium_util::identifier::Identifier;
+use lodatium_world::chunk::io::write_file_atomically;
 use std::fs::create_dir_all;
 use std::path::PathBuf;
 use std::slice;
 use std::sync::Arc;
 use tracing::error;
 use uuid::Uuid;
+
+/// Replaces an advancement file without leaving a half-written one after a crash.
+pub(crate) async fn write_advancements(
+    path: PathBuf,
+    json: impl AsRef<[u8]> + Send + 'static,
+) -> Result<(), AdvancementDataError> {
+    tokio::task::spawn_blocking(move || write_file_atomically(&path, json.as_ref(), false))
+        .await
+        .map_err(std::io::Error::other)
+        .flatten()
+        .map_err(AdvancementDataError::Io)
+}
 
 /// Manages player advancements, including data creation and saving.
 pub struct AdvancementManager {
@@ -79,9 +92,7 @@ impl AdvancementManager {
             return Err(AdvancementDataError::Io(e));
         }
         for (path, json) in to_write {
-            tokio::fs::write(&path, json)
-                .await
-                .map_err(AdvancementDataError::Io)?;
+            write_advancements(path, json).await?;
         }
         Ok(())
     }
