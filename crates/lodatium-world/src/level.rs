@@ -1798,6 +1798,7 @@ impl Level {
 mod tests {
     use super::*;
     use lodatium_config::world::LevelConfig;
+    use lodatium_data::BlockState;
     use lodatium_nbt::compound::NbtCompound;
     use tempfile::TempDir;
 
@@ -1821,6 +1822,93 @@ mod tests {
         assert!(level.unload_gate().defers(pos));
         drop(outer);
         assert!(!level.unload_gate().defers(pos));
+        level.shutdown().await;
+    }
+
+    /// Runs a callback when generation reaches the mob spawn stage of a chunk.
+    struct SpawnPortal<F>(F);
+
+    impl<F: Fn(Vector2<i32>) + Send + Sync> WorldPortalExt for SpawnPortal<F> {
+        fn can_place_at(
+            &self,
+            _block: &Block,
+            _state: &BlockState,
+            _block_accessor: &dyn crate::world::BlockAccessor,
+            _block_pos: &BlockPos,
+        ) -> bool {
+            true
+        }
+
+        fn mirror(
+            &self,
+            block: &Block,
+            state_id: BlockStateId,
+            mirror: lodatium_data::Mirror,
+        ) -> &'static BlockState {
+            block.mirror(state_id, mirror)
+        }
+
+        fn rotate(
+            &self,
+            block: &Block,
+            state_id: BlockStateId,
+            rotation: lodatium_data::Rotation,
+        ) -> &'static BlockState {
+            block.rotate(state_id, rotation)
+        }
+
+        fn spawn_mobs_for_chunk_generation(
+            &self,
+            _cache: &mut dyn crate::generation::proto_chunk::GenerationCache,
+            _biome: &'static Biome,
+            chunk_x: i32,
+            chunk_z: i32,
+        ) {
+            (self.0)(Vector2::new(chunk_x, chunk_z));
+        }
+    }
+
+    fn flat_level(
+        folder: &TempDir,
+        on_spawn: impl Fn(Vector2<i32>) + Send + Sync + 'static,
+    ) -> Arc<Level> {
+        let generator = Generator {
+            generator_type: "minecraft:flat".to_string(),
+            settings: None,
+            biome_source: None,
+        };
+        let level = Level::from_root_folder_with_generator(
+            &LevelConfig::default(),
+            folder.path().to_path_buf(),
+            0,
+            Dimension::OVERWORLD,
+            Some(&generator),
+        )
+        .unwrap();
+        let portal: Arc<dyn WorldPortalExt> = Arc::new(SpawnPortal(on_spawn));
+        level.world_portal.store(Arc::new(Some(portal)));
+        level
+    }
+
+    /// The failed task borrows the 3x3 chunks around its centre, and they have to come back.
+    #[tokio::test]
+    async fn failed_generation_returns_the_borrowed_neighbours() {
+        let folder = TempDir::new().unwrap();
+        let failing = Vector2::new(1, 0);
+        let failed = AtomicBool::new(false);
+        let level = flat_level(&folder, move |pos| {
+            assert!(pos != failing || failed.swap(true, Ordering::Relaxed));
+        });
+
+        for pos in [Vector2::new(0, 0), failing] {
+            let chunk = level.try_get_or_fetch_chunk(pos, Arc::clone);
+            assert!(
+                tokio::time::timeout(Duration::from_secs(30), chunk)
+                    .await
+                    .expect("the chunk is generated after the failure")
+                    .is_some()
+            );
+        }
         level.shutdown().await;
     }
 

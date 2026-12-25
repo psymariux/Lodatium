@@ -10,6 +10,7 @@ use crate::level::Level;
 use lodatium_config::lighting::LightingEngineConfig;
 use lodatium_data::chunk::ChunkStatus;
 use std::collections::hash_map::Entry;
+use std::panic::{AssertUnwindSafe, catch_unwind};
 use std::sync::Arc;
 use std::sync::atomic::Ordering::Relaxed;
 use std::time::{Duration, Instant};
@@ -24,9 +25,10 @@ pub enum RecvChunk {
         std::sync::Weak<crate::generation::generator::WorldGenerator>,
     ),
     GenerationFailure {
-        pos: ChunkPos,
         stage: StagedChunkEnum,
         error: String,
+        /// The chunks the failed task borrowed. The centre may be half generated.
+        cache: Option<Cache>,
     },
     Refused {
         pos: ChunkPos,
@@ -180,9 +182,9 @@ pub async fn io_read_work(
                     let received = match result {
                         Ok(processed) => RecvChunk::IO(processed),
                         Err(err) => RecvChunk::GenerationFailure {
-                            pos,
                             stage: StagedChunkEnum::Empty,
                             error: err.to_string(),
+                            cache: None,
                         },
                     };
                     (pos, received)
@@ -316,23 +318,21 @@ pub fn run_generation(
     let Some(portal_ref) = portal.as_deref() else {
         error!("Chunk generation FAILED at {pos:?} ({stage:?}): World portal is not initialized");
         return RecvChunk::GenerationFailure {
-            pos,
             stage,
             error: "World portal is not initialized".to_string(),
+            cache: Some(cache),
         };
     };
     // Run generation with panic catching
-    let result = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| {
+    let result = catch_unwind(AssertUnwindSafe(|| {
         let generator = level.world_gen.load();
-        if cache.advance(stage, &generator, portal_ref, &level.lighting_config) {
-            RecvChunk::Generation(cache)
-        } else {
-            RecvChunk::NoiseFailed(cache, Arc::downgrade(&generator))
-        }
+        let advanced = cache.advance(stage, &generator, portal_ref, &level.lighting_config);
+        (!advanced).then(|| Arc::downgrade(&generator))
     }));
 
     match result {
-        Ok(result) => result,
+        Ok(None) => RecvChunk::Generation(cache),
+        Ok(Some(generator)) => RecvChunk::NoiseFailed(cache, generator),
         Err(payload) => {
             let msg = payload
                 .downcast_ref::<&str>()
@@ -347,9 +347,9 @@ pub fn run_generation(
             error!("Chunk generation FAILED at {pos:?} ({stage:?}): {msg}");
 
             RecvChunk::GenerationFailure {
-                pos,
                 stage,
                 error: msg.to_string(),
+                cache: Some(cache),
             }
         }
     }

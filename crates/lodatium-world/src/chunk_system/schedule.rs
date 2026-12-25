@@ -16,7 +16,7 @@ use lodatium_util::math::vector2::Vector2;
 use rustc_hash::FxBuildHasher;
 use slotmap::Key;
 use std::cmp::{Ordering, max};
-use std::collections::{BinaryHeap, HashMap};
+use std::collections::{BinaryHeap, HashMap, VecDeque};
 use std::mem::swap;
 use std::sync::Arc;
 use std::sync::atomic::{
@@ -637,8 +637,7 @@ impl GenerationSchedule {
                 self.last_level.insert(pos, level);
             }
         }
-        let mut worklist: std::collections::VecDeque<(ChunkPos, StagedChunkEnum, NodeKey)> =
-            std::collections::VecDeque::new();
+        let mut worklist = VecDeque::new();
 
         for (pos, (old_stage, new_stage)) in new_level.0 {
             debug_assert_ne!(old_stage, new_stage);
@@ -791,6 +790,15 @@ impl GenerationSchedule {
             self.chunk_map.insert(pos, holder);
         }
 
+        self.wire_dependencies(worklist);
+
+        self.queue_dirty = true;
+        true
+    }
+
+    /// Makes each task wait for the stage it needs from a neighbour, creating the neighbour's
+    /// own tasks and their dependencies on the way.
+    fn wire_dependencies(&mut self, mut worklist: VecDeque<(ChunkPos, StagedChunkEnum, NodeKey)>) {
         while let Some((pos, req_stage, dep_task)) = worklist.pop_front() {
             self.unload_chunks.remove(&pos);
             let mut holder = self.chunk_map.remove(&pos).unwrap_or_default();
@@ -821,9 +829,6 @@ impl GenerationSchedule {
             }
             self.chunk_map.insert(pos, holder);
         }
-
-        self.queue_dirty = true;
-        true
     }
 
     fn recompute_dependency_stages(&mut self) {
@@ -1250,6 +1255,104 @@ impl GenerationSchedule {
         }
     }
 
+    /// Gives a neighbour borrowed by a failed generation task back to its holder.
+    fn return_neighbor(&mut self, pos: ChunkPos, chunk: Chunk) {
+        let mut holder = self.chunk_map.remove(&pos).expect("holder exists");
+        self.drop_node(holder.occupied);
+        holder.occupied = NodeKey::null();
+        holder.chunk = Some(chunk);
+        self.chunk_map.insert(pos, holder);
+    }
+
+    /// Discards a chunk whose generation failed at `failed` and schedules it from the start.
+    /// Neighbours' tasks that counted on one of its earlier stages wait until it is back there.
+    fn restart_generation(&mut self, pos: ChunkPos, failed: StagedChunkEnum) {
+        let mut holder = self.chunk_map.remove(&pos).expect("holder exists");
+        holder.chunk = None;
+        holder.current_stage = StagedChunkEnum::None;
+        holder.failed_generations = holder.failed_generations.saturating_add(1);
+
+        let target = holder.target_stage.max(holder.dependency_stage);
+        let last = failed.min(target);
+        if last < failed {
+            // Nothing needs the failed stage any more.
+            let task = std::mem::replace(&mut holder.tasks[failed as usize], NodeKey::null());
+            self.drop_node(task);
+        }
+
+        let mut worklist = VecDeque::new();
+        for i in StagedChunkEnum::Empty as u8..=last as u8 {
+            let stage = StagedChunkEnum::from(i);
+            let slot = i as usize;
+            if holder.tasks[slot].is_null() {
+                holder.tasks[slot] = self.graph.nodes.insert(Node::new(pos, stage));
+                for r in 1..=stage.get_direct_radius() as u8 {
+                    for &(dx, dz) in lodatium_data::chunk_view_lut::get_chebyshev_ring(r) {
+                        worklist.push_back((
+                            pos.add_raw(i32::from(dx), i32::from(dz)),
+                            stage.get_direct_dependencies()[r as usize],
+                            holder.tasks[slot],
+                        ));
+                    }
+                }
+            }
+            self.graph
+                .add_edge(holder.tasks[slot - 1], holder.tasks[slot]);
+        }
+
+        if last == StagedChunkEnum::None {
+            self.unload_chunks.insert(pos);
+        } else {
+            // The failed task keeps its node, and with it the tasks that wait for it.
+            let last_task = holder.tasks[last as usize];
+            if let Some(node) = self.graph.nodes.get_mut(last_task) {
+                node.in_flight = false;
+            }
+            // Waiting for the exact stage a neighbour needs keeps the graph free of cycles.
+            let mut edge = holder.occupied_by;
+            while let Some(dependant) = self.graph.edges.get(edge).cloned() {
+                edge = dependant.next;
+                let Some(node) = self.graph.nodes.get(dependant.to) else {
+                    continue;
+                };
+                let distance = (node.pos.x - pos.x).abs().max((node.pos.y - pos.y).abs());
+                if distance == 0 {
+                    continue;
+                }
+                let needed = node.stage.get_direct_dependencies()[distance as usize];
+                if needed < failed {
+                    self.graph
+                        .add_edge(holder.tasks[needed as usize], dependant.to);
+                }
+            }
+
+            let first_task = holder.tasks[StagedChunkEnum::Empty as usize];
+            if holder.failed_generations > MAX_IMMEDIATE_RETRIES {
+                // Retrying at once would keep the thread busy and starve unloads and
+                // everything else it does periodically.
+                self.blocked_stages.insert(
+                    first_task,
+                    BlockedStage::FailedGeneration(Instant::now() + FAILED_GENERATION_RETRY_DELAY),
+                );
+            } else if let Some(node) = self.graph.nodes.get_mut(first_task) {
+                node.in_queue = true;
+                let mut priority = Self::calc_priority(
+                    &self.last_level,
+                    &self.last_high_priority,
+                    pos,
+                    StagedChunkEnum::Empty,
+                );
+                priority.eff_level = priority.eff_level.saturating_sub(50);
+                self.queue.push(TaskHeapNode(priority, first_task));
+            }
+        }
+
+        let occupied = std::mem::replace(&mut holder.occupied, NodeKey::null());
+        self.chunk_map.insert(pos, holder);
+        self.drop_node(occupied);
+        self.wire_dependencies(worklist);
+    }
+
     #[expect(clippy::too_many_lines)]
     fn receive_chunk(&mut self, pos: ChunkPos, data: RecvChunk) {
         match data {
@@ -1440,88 +1543,25 @@ impl GenerationSchedule {
                 self.running_gen_count -= 1;
             }
             RecvChunk::GenerationFailure {
-                pos: fail_pos,
                 stage,
                 error,
+                cache,
             } => {
                 if stage != StagedChunkEnum::Empty {
                     self.running_gen_count -= 1;
                 }
-                error!(
-                    "Received generation failure notification for chunk {:?} at stage {:?}: {}",
-                    fail_pos, stage, error
-                );
-
-                if let Some(mut holder) = self.chunk_map.remove(&pos) {
-                    let target_stage = holder.target_stage;
-
-                    if !holder.occupied.is_null() {
-                        if self.graph.nodes.contains_key(holder.occupied) {
-                            self.drop_node(holder.occupied);
-                        }
-                        holder.occupied = NodeKey::null();
-                    }
-
-                    for i in 0..holder.tasks.len() {
-                        if !holder.tasks[i].is_null() {
-                            self.waiting_for_chunks.remove(&holder.tasks[i]);
-                            self.drop_node(holder.tasks[i]);
-                            holder.tasks[i] = NodeKey::null();
+                error!("Generation of chunk {pos:?} failed at stage {stage:?}: {error}");
+                if let Some(cache) = cache {
+                    let (x, z, size) = (cache.x, cache.z, cache.size);
+                    for (index, chunk) in (0..).zip(cache.chunks) {
+                        let neighbor = ChunkPos::new(x + index / size, z + index % size);
+                        if neighbor != pos {
+                            self.return_neighbor(neighbor, chunk);
                         }
                     }
-
-                    holder.current_stage = StagedChunkEnum::None;
-                    holder.dependency_stage = StagedChunkEnum::None;
-                    holder.chunk = None;
-                    holder.failed_generations = holder.failed_generations.saturating_add(1);
-
-                    for i in (StagedChunkEnum::None as usize + 1)..=(target_stage as usize) {
-                        let stage_enum = StagedChunkEnum::from(i as u8);
-                        let task_node = Node::new(pos, stage_enum);
-                        holder.tasks[i] = self.graph.nodes.insert(task_node);
-
-                        if i > (StagedChunkEnum::None as usize + 1) {
-                            self.graph.add_edge(holder.tasks[i - 1], holder.tasks[i]);
-                        }
-                    }
-
-                    if target_stage > StagedChunkEnum::None {
-                        let first_task = holder.tasks[StagedChunkEnum::None as usize + 1];
-                        if holder.failed_generations > MAX_IMMEDIATE_RETRIES {
-                            // Retrying at once would keep the thread busy and starve unloads and
-                            // everything else it does periodically.
-                            self.blocked_stages.insert(
-                                first_task,
-                                BlockedStage::FailedGeneration(
-                                    std::time::Instant::now() + FAILED_GENERATION_RETRY_DELAY,
-                                ),
-                            );
-                            self.chunk_map.insert(pos, holder);
-                            self.running_task_count -= 1;
-                            return;
-                        }
-                        if let Some(node) = self.graph.nodes.get_mut(first_task) {
-                            node.in_queue = true;
-                        }
-                        let mut priority = Self::calc_priority(
-                            &self.last_level,
-                            &self.last_high_priority,
-                            pos,
-                            StagedChunkEnum::from(1),
-                        );
-                        priority.eff_level = priority.eff_level.saturating_sub(50);
-                        self.queue.push(TaskHeapNode(priority, first_task));
-                    }
-
-                    self.chunk_map.insert(pos, holder);
-
-                    warn!(
-                        "Chunk {:?} reset to None and re-queued for regeneration (target: {:?})",
-                        pos, target_stage
-                    );
-                } else {
-                    error!("Failed to find holder for failed chunk {:?}", pos);
                 }
+                self.restart_generation(pos, stage);
+                self.check_waiting_tasks();
             }
             RecvChunk::Refused {
                 pos: fail_pos,
