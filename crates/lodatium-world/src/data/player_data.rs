@@ -104,7 +104,7 @@ impl PlayerDataStorage {
             Ok(None) => None,
             Err(err) => {
                 error!("Failed to read player data for {uuid}: {err}");
-                self.keep_corrupted(uuid, &path);
+                super::keep_corrupted_file(&path);
                 Some(err)
             }
         };
@@ -115,19 +115,6 @@ impl PlayerDataStorage {
             }
             Ok(None) => error.map_or_else(|| Ok((false, NbtCompound::new())), Err),
             Err(err) => Err(error.unwrap_or(err)),
-        }
-    }
-
-    /// Copies an unreadable file aside, so the next save doesn't destroy it.
-    fn keep_corrupted(&self, uuid: &Uuid, path: &Path) {
-        let seconds = std::time::SystemTime::now()
-            .duration_since(std::time::UNIX_EPOCH)
-            .map_or(0, |elapsed| elapsed.as_secs());
-        let copy = self
-            .data_path
-            .join(format!("{uuid}_corrupted_{seconds}.dat"));
-        if let Err(err) = fs::copy(path, copy) {
-            warn!("Failed to copy the player data file for {uuid}: {err}");
         }
     }
 

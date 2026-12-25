@@ -1,5 +1,6 @@
 use std::{env, fs, path::Path, sync::RwLock};
 
+use lodatium_world::data::keep_corrupted_file;
 use serde::{Deserialize, Serialize};
 use tracing::{debug, error, warn};
 
@@ -60,6 +61,7 @@ pub trait LoadJSONConfiguration {
                         "Couldn't read configuration file at {}: {err}",
                         path.display()
                     );
+                    keep_corrupted_file(&path);
                     return Self::default();
                 }
             };
@@ -71,6 +73,7 @@ pub trait LoadJSONConfiguration {
                         "Couldn't parse data config at {}. Reason: {err}. Falling back to default.",
                         path.display()
                     );
+                    keep_corrupted_file(&path);
                     Self::default()
                 }
             }
