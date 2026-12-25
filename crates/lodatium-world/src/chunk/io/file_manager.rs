@@ -1,4 +1,5 @@
 use std::{
+    panic::{AssertUnwindSafe, catch_unwind},
     path::PathBuf,
     sync::{
         Arc, Mutex, RwLock,
@@ -427,6 +428,29 @@ impl<R: RegionFile, D: SingleChunkDataSerializer> ChunkFileManager<R, D> {
     }
 }
 
+fn read_failure(reason: &'static str) -> ChunkReadingError {
+    ChunkReadingError::IoError(std::io::Error::other(reason))
+}
+
+/// Answers for chunks that could not be read. A reader waits for every chunk it asked for.
+async fn refuse_chunks<T>(
+    stream: &mpsc::Sender<LoadedData<T, ChunkReadingError>>,
+    chunks: Vec<Vector2<i32>>,
+    reason: &'static str,
+) where
+    T: Send,
+{
+    for pos in chunks {
+        if stream
+            .send(LoadedData::Error((pos, read_failure(reason))))
+            .await
+            .is_err()
+        {
+            return;
+        }
+    }
+}
+
 impl<R, D> FileIO for ChunkFileManager<R, D>
 where
     R: RegionFile,
@@ -462,18 +486,12 @@ where
                 }
                 if let Err(err) = entry.open().await {
                     error!("Failed to open region file {}: {err}", path.display());
-                    for pos in disk_chunks {
-                        let err = ChunkReadingError::IoError(std::io::Error::other(
-                            "region file could not be opened",
-                        ));
-                        if stream.send(LoadedData::Error((pos, err))).await.is_err() {
-                            return;
-                        }
-                    }
+                    refuse_chunks(&stream, disk_chunks, "region file could not be opened").await;
                     return;
                 }
 
                 let read_entry = entry.clone();
+                let positions = disk_chunks.clone();
                 let Ok(raw_chunks) = run_io(move || {
                     let Some(state) = read_entry.state() else {
                         return Vec::new();
@@ -489,6 +507,7 @@ where
                 .await
                 else {
                     error!("Region read task failed for {}", path.display());
+                    refuse_chunks(&stream, positions, "region file could not be read").await;
                     return;
                 };
                 drop(save);
@@ -496,7 +515,8 @@ where
                 let (tx, mut rx) = mpsc::channel(raw_chunks.len().max(1));
                 rayon::spawn(move || {
                     raw_chunks.into_par_iter().for_each(|(pos, nbt)| {
-                        let loaded = match nbt {
+                        // A panic escaping a spawned Rayon job aborts the process.
+                        let loaded = catch_unwind(AssertUnwindSafe(|| match nbt {
                             Ok(None) => LoadedData::Missing(pos),
                             Ok(Some(raw)) => match R::decode_chunk(raw) {
                                 Err(err) => LoadedData::Error((pos, err)),
@@ -515,7 +535,10 @@ where
                                 }
                             },
                             Err(err) => LoadedData::Error((pos, err)),
-                        };
+                        }))
+                        .unwrap_or_else(|_| {
+                            LoadedData::Error((pos, read_failure("chunk decoding panicked")))
+                        });
                         let _ = tx.blocking_send(loaded);
                     });
                 });
@@ -831,6 +854,8 @@ mod tests {
         }
     }
 
+    const UNDECODABLE_X: i32 = 7;
+
     impl PathFromLevelFolder for FallibleChunk {
         fn file_path(folder: &LevelFolder, file_name: &str) -> PathBuf {
             ChunkEntityData::file_path(folder, file_name)
@@ -848,6 +873,7 @@ mod tests {
         }
 
         fn from_bytes(bytes: &Bytes, pos: Vector2<i32>) -> Result<Self, ChunkReadingError> {
+            assert_ne!(pos.x, UNDECODABLE_X);
             Ok(Self {
                 chunk: ChunkEntityData::from_bytes(bytes, pos)?,
                 bytes: bytes.clone(),
@@ -936,6 +962,32 @@ mod tests {
         let reopened = AnvilRegion::open(&path, pos).unwrap();
         let nbt = AnvilRegion::decode_chunk(reopened.read_chunk(0).unwrap().unwrap()).unwrap();
         assert_eq!(nbt, chunk.bytes);
+    }
+
+    #[tokio::test]
+    async fn a_panic_while_decoding_refuses_only_that_chunk() {
+        let dir = tempfile::TempDir::new().unwrap();
+        let folder = folder(dir.path());
+        let positions = [0, UNDECODABLE_X].map(|x| Vector2::new(x, 0));
+        let manager =
+            || ChunkFileManager::<AnvilRegion, FallibleChunk>::new(AnvilChunkConfig::default());
+        let chunks = positions.map(|pos| (pos, Arc::new(FallibleChunk::new(pos.x, false))));
+        let saved = manager();
+        saved.save_chunks(&folder, chunks.to_vec()).await.unwrap();
+        saved.flush_all().await;
+
+        let (tx, mut rx) = mpsc::channel(positions.len());
+        manager().fetch_chunks(&folder, &positions, tx).await;
+        let mut loaded = Vec::new();
+        let mut refused = Vec::new();
+        while let Some(data) = rx.recv().await {
+            match data {
+                LoadedData::Loaded(chunk) => loaded.push(chunk.chunk.x),
+                LoadedData::Error((pos, _)) => refused.push(pos.x),
+                LoadedData::Missing(pos) => panic!("chunk {pos:?} is missing"),
+            }
+        }
+        assert_eq!((loaded, refused), (vec![0], vec![UNDECODABLE_X]));
     }
 
     #[tokio::test]
