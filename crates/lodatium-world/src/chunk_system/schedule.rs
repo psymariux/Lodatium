@@ -1081,7 +1081,12 @@ impl GenerationSchedule {
         let hook = level.chunk_save_hook();
 
         for (pos, holder) in &mut self.chunk_map {
-            if let Some(chunk) = &holder.chunk {
+            // A generation task next to a finished chunk borrows it from the holder.
+            let borrowed = (holder.public && holder.chunk.is_none())
+                .then(|| self.public_chunk_map.get(pos))
+                .flatten()
+                .map(|chunk| Chunk::Level(chunk.value().clone()));
+            if let Some(chunk) = holder.chunk.as_ref().or(borrowed.as_ref()) {
                 if let Chunk::Level(sync_chunk) = chunk
                     && let Some(hook) = hook.as_ref()
                 {
@@ -2061,9 +2066,11 @@ impl GenerationSchedule {
         );
         let mut wait_iterations = 0;
         let max_wait_iterations = 100; // 5 seconds max wait
+        let mut received = false;
         while self.running_task_count > 0 && wait_iterations < max_wait_iterations {
             if let Ok((pos, data)) = self.recv_chunk.try_recv() {
                 self.receive_chunk(pos, data);
+                received = true;
                 wait_iterations = 0;
             } else {
                 wait_iterations += 1;
@@ -2076,6 +2083,11 @@ impl GenerationSchedule {
                 }
                 thread::sleep(Duration::from_millis(50));
             }
+        }
+
+        if received {
+            // The tasks held these chunks during the save above.
+            self.save_all_chunk(true, level);
         }
 
         if self.running_task_count > 0 {

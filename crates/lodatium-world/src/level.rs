@@ -1912,6 +1912,69 @@ mod tests {
         level.shutdown().await;
     }
 
+    /// Lets the blocked generation go when the shutdown save starts.
+    struct ReleaseOnSave(Mutex<Option<std::sync::mpsc::Sender<()>>>);
+
+    impl ChunkSaveHook for ReleaseOnSave {
+        fn before_chunk_save(&self, _chunk: &ChunkData, _unloading: bool) {}
+
+        fn before_world_save(&self) {
+            self.0.lock().unwrap().take();
+        }
+    }
+
+    /// A finished chunk from disk is borrowed when its missing neighbours are generated.
+    #[tokio::test]
+    async fn shutdown_saves_a_chunk_borrowed_by_generation() {
+        let source = TempDir::new().unwrap();
+        let folder = TempDir::new().unwrap();
+        let pos = Vector2::new(0, 0);
+        let level = flat_level(&source, |_| {});
+        let generated = level.get_or_fetch_chunk(pos, Arc::clone).await;
+        level.shutdown().await;
+        // Only the finished chunk is on disk, so its neighbours have to be generated.
+        let level = flat_level(&folder, |_| {});
+        generated.mark_dirty(true);
+        level.write_chunks(vec![(pos, generated)]).await;
+        level.shutdown().await;
+
+        let (entered, mut has_entered) = mpsc::unbounded_channel();
+        let (release, released) = std::sync::mpsc::channel::<()>();
+        let released = Mutex::new(released);
+        let level = flat_level(&folder, move |_| {
+            let _ = entered.send(());
+            let _ = released.lock().unwrap().recv();
+        });
+        let hook: Arc<dyn ChunkSaveHook> = Arc::new(ReleaseOnSave(Mutex::new(Some(release))));
+        level
+            .chunk_save_hook
+            .store(Arc::new(Some(Arc::downgrade(&hook))));
+
+        {
+            let mut loading = level.chunk_loading.lock().unwrap();
+            loading.add_ticket(pos, ChunkLoading::FULL_CHUNK_LEVEL);
+            loading.send_change();
+        };
+        let chunk = tokio::time::timeout(
+            Duration::from_secs(30),
+            level.get_or_fetch_chunk(pos, Arc::clone),
+        )
+        .await
+        .expect("the saved chunk loads without its neighbours");
+        tokio::time::timeout(Duration::from_secs(30), has_entered.recv())
+            .await
+            .expect("a neighbour reaches the spawn stage");
+        let marker = Block::DIAMOND_BLOCK.default_state.id;
+        chunk.set_block_absolute_y(5, 64, 5, marker);
+        chunk.mark_dirty(true);
+        level.shutdown().await;
+
+        let level = flat_level(&folder, |_| {});
+        let loaded = level.get_or_fetch_chunk(pos, Arc::clone).await;
+        assert_eq!(loaded.section.get_block_absolute_y(5, 64, 5), Some(marker));
+        level.shutdown().await;
+    }
+
     #[tokio::test]
     async fn cleaning_entity_chunk_keeps_it_cached_until_saved() {
         let folder = TempDir::new().unwrap();
