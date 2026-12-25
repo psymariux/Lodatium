@@ -273,19 +273,24 @@ pub async fn io_write_work(
                     Chunk::Level(chunk) => vec.push((pos, chunk)),
                     Chunk::Proto(chunk) => {
                         let mut temp = Chunk::Proto(chunk);
-                        temp.upgrade_to_level_chunk(
-                            level_for_upgrade.world_gen.load().dimension(),
-                            &level_for_upgrade.lighting_config,
-                        );
-                        let Chunk::Level(chunk) = temp else { panic!() };
-                        vec.push((pos, chunk));
+                        let upgraded = catch_unwind(AssertUnwindSafe(|| {
+                            temp.upgrade_to_level_chunk(
+                                level_for_upgrade.world_gen.load().dimension(),
+                                &level_for_upgrade.lighting_config,
+                            );
+                        }));
+                        match temp {
+                            Chunk::Level(chunk) if upgraded.is_ok() => vec.push((pos, chunk)),
+                            // It is only half generated, so it can be generated again.
+                            _ => error!("Failed to upgrade chunk {pos:?} for saving"),
+                        }
                     }
                 }
             }
             vec
         })
         .await;
-        let upgrade_failed = match upgrade_result {
+        match upgrade_result {
             Ok(vec) => {
                 if let Err(e) = level
                     .chunk_saver
@@ -294,17 +299,11 @@ pub async fn io_write_work(
                 {
                     error!("Failed to save chunks: {:?}", e);
                 }
-                false
             }
-            Err(_) => true,
-        };
+            Err(e) => error!("Failed to upgrade chunks for saving: {e}"),
+        }
 
         release_chunk_writes(&lock, positions);
-
-        if upgrade_failed {
-            error!("Failed to upgrade chunks for saving");
-            break;
-        }
     }
 }
 
