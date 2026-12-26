@@ -338,6 +338,7 @@ pub fn ensure_builtin_test_functions_registered() {
         register_test_function("lodatium:block_entity_replacement", containers_and_hoppers_extended::test_block_entity_replacement);
 
         // block_placement_parity
+        register_test_function("lodatium:potent_sulfur", block_placement_parity::test_potent_sulfur);
         register_test_function("lodatium:chiseled_bookshelf_contents", block_placement_parity::test_chiseled_bookshelf_contents);
         register_test_function("lodatium:decorated_pot_contents", block_placement_parity::test_decorated_pot_contents);
         register_test_function("lodatium:banner_placement_and_drops", block_placement_parity::test_banner_placement_and_drops);

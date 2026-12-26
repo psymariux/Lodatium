@@ -741,6 +741,7 @@ fn build_placed_features()
                     predicate: BlockPredicate::MatchingFluids(MatchingFluidsBlockPredicate {
                         offset: OffsetBlocksBlockPredicate { offset: None },
                         fluids: MatchingBlocksWrapper::Single("minecraft:water".to_string()),
+                        source: Some(true),
                     }),
                 }),
                 PlacementModifier::Biome(BiomePlacementModifier),
@@ -791,6 +792,7 @@ fn build_placed_features()
                     predicate: BlockPredicate::MatchingFluids(MatchingFluidsBlockPredicate {
                         offset: OffsetBlocksBlockPredicate { offset: None },
                         fluids: MatchingBlocksWrapper::Single("minecraft:water".to_string()),
+                        source: Some(true),
                     }),
                 }),
                 PlacementModifier::Biome(BiomePlacementModifier),
@@ -813,6 +815,7 @@ fn build_placed_features()
                     predicate: BlockPredicate::MatchingFluids(MatchingFluidsBlockPredicate {
                         offset: OffsetBlocksBlockPredicate { offset: None },
                         fluids: MatchingBlocksWrapper::Single("minecraft:water".to_string()),
+                        source: Some(true),
                     }),
                 }),
                 PlacementModifier::Biome(BiomePlacementModifier),
@@ -4612,6 +4615,7 @@ fn build_placed_features()
                                         fluids: MatchingBlocksWrapper::Single(
                                             "minecraft:water".to_string(),
                                         ),
+                                        source: None,
                                     }),
                                     BlockPredicate::MatchingFluids(MatchingFluidsBlockPredicate {
                                         offset: OffsetBlocksBlockPredicate {
@@ -4620,6 +4624,7 @@ fn build_placed_features()
                                         fluids: MatchingBlocksWrapper::Single(
                                             "minecraft:water".to_string(),
                                         ),
+                                        source: None,
                                     }),
                                     BlockPredicate::MatchingFluids(MatchingFluidsBlockPredicate {
                                         offset: OffsetBlocksBlockPredicate {
@@ -4628,6 +4633,7 @@ fn build_placed_features()
                                         fluids: MatchingBlocksWrapper::Single(
                                             "minecraft:water".to_string(),
                                         ),
+                                        source: None,
                                     }),
                                     BlockPredicate::MatchingFluids(MatchingFluidsBlockPredicate {
                                         offset: OffsetBlocksBlockPredicate {
@@ -4636,6 +4642,7 @@ fn build_placed_features()
                                         fluids: MatchingBlocksWrapper::Single(
                                             "minecraft:water".to_string(),
                                         ),
+                                        source: None,
                                     }),
                                 ],
                             }),
@@ -4709,6 +4716,7 @@ fn build_placed_features()
                                         fluids: MatchingBlocksWrapper::Single(
                                             "minecraft:water".to_string(),
                                         ),
+                                        source: None,
                                     }),
                                     BlockPredicate::MatchingFluids(MatchingFluidsBlockPredicate {
                                         offset: OffsetBlocksBlockPredicate {
@@ -4717,6 +4725,7 @@ fn build_placed_features()
                                         fluids: MatchingBlocksWrapper::Single(
                                             "minecraft:water".to_string(),
                                         ),
+                                        source: None,
                                     }),
                                     BlockPredicate::MatchingFluids(MatchingFluidsBlockPredicate {
                                         offset: OffsetBlocksBlockPredicate {
@@ -4725,6 +4734,7 @@ fn build_placed_features()
                                         fluids: MatchingBlocksWrapper::Single(
                                             "minecraft:water".to_string(),
                                         ),
+                                        source: None,
                                     }),
                                     BlockPredicate::MatchingFluids(MatchingFluidsBlockPredicate {
                                         offset: OffsetBlocksBlockPredicate {
@@ -4733,6 +4743,7 @@ fn build_placed_features()
                                         fluids: MatchingBlocksWrapper::Single(
                                             "minecraft:water".to_string(),
                                         ),
+                                        source: None,
                                     }),
                                 ],
                             }),
@@ -5348,6 +5359,7 @@ fn build_placed_features()
                                 fluids: MatchingBlocksWrapper::Single(
                                     "minecraft:empty".to_string(),
                                 ),
+                                source: None,
                             }),
                             BlockPredicate::MatchingBlocks(MatchingBlocksBlockPredicate {
                                 offset: OffsetBlocksBlockPredicate {
@@ -5405,6 +5417,7 @@ fn build_placed_features()
                                 fluids: MatchingBlocksWrapper::Single(
                                     "minecraft:empty".to_string(),
                                 ),
+                                source: None,
                             }),
                             BlockPredicate::MatchingBlocks(MatchingBlocksBlockPredicate {
                                 offset: OffsetBlocksBlockPredicate {
@@ -5629,6 +5642,7 @@ fn build_placed_features()
                                         fluids: MatchingBlocksWrapper::Single(
                                             "minecraft:water".to_string(),
                                         ),
+                                        source: None,
                                     }),
                                     BlockPredicate::MatchingFluids(MatchingFluidsBlockPredicate {
                                         offset: OffsetBlocksBlockPredicate {
@@ -5637,6 +5651,7 @@ fn build_placed_features()
                                         fluids: MatchingBlocksWrapper::Single(
                                             "minecraft:water".to_string(),
                                         ),
+                                        source: None,
                                     }),
                                     BlockPredicate::MatchingFluids(MatchingFluidsBlockPredicate {
                                         offset: OffsetBlocksBlockPredicate {
@@ -5645,6 +5660,7 @@ fn build_placed_features()
                                         fluids: MatchingBlocksWrapper::Single(
                                             "minecraft:water".to_string(),
                                         ),
+                                        source: None,
                                     }),
                                     BlockPredicate::MatchingFluids(MatchingFluidsBlockPredicate {
                                         offset: OffsetBlocksBlockPredicate {
@@ -5653,6 +5669,7 @@ fn build_placed_features()
                                         fluids: MatchingBlocksWrapper::Single(
                                             "minecraft:water".to_string(),
                                         ),
+                                        source: None,
                                     }),
                                 ],
                             }),
@@ -5718,6 +5735,7 @@ fn build_placed_features()
                                         fluids: MatchingBlocksWrapper::Single(
                                             "minecraft:water".to_string(),
                                         ),
+                                        source: None,
                                     }),
                                     BlockPredicate::MatchingFluids(MatchingFluidsBlockPredicate {
                                         offset: OffsetBlocksBlockPredicate {
@@ -5726,6 +5744,7 @@ fn build_placed_features()
                                         fluids: MatchingBlocksWrapper::Single(
                                             "minecraft:water".to_string(),
                                         ),
+                                        source: None,
                                     }),
                                     BlockPredicate::MatchingFluids(MatchingFluidsBlockPredicate {
                                         offset: OffsetBlocksBlockPredicate {
@@ -5734,6 +5753,7 @@ fn build_placed_features()
                                         fluids: MatchingBlocksWrapper::Single(
                                             "minecraft:water".to_string(),
                                         ),
+                                        source: None,
                                     }),
                                     BlockPredicate::MatchingFluids(MatchingFluidsBlockPredicate {
                                         offset: OffsetBlocksBlockPredicate {
@@ -5742,6 +5762,7 @@ fn build_placed_features()
                                         fluids: MatchingBlocksWrapper::Single(
                                             "minecraft:water".to_string(),
                                         ),
+                                        source: None,
                                     }),
                                 ],
                             }),
@@ -5806,6 +5827,7 @@ fn build_placed_features()
                                         fluids: MatchingBlocksWrapper::Single(
                                             "minecraft:water".to_string(),
                                         ),
+                                        source: None,
                                     }),
                                     BlockPredicate::MatchingFluids(MatchingFluidsBlockPredicate {
                                         offset: OffsetBlocksBlockPredicate {
@@ -5814,6 +5836,7 @@ fn build_placed_features()
                                         fluids: MatchingBlocksWrapper::Single(
                                             "minecraft:water".to_string(),
                                         ),
+                                        source: None,
                                     }),
                                     BlockPredicate::MatchingFluids(MatchingFluidsBlockPredicate {
                                         offset: OffsetBlocksBlockPredicate {
@@ -5822,6 +5845,7 @@ fn build_placed_features()
                                         fluids: MatchingBlocksWrapper::Single(
                                             "minecraft:water".to_string(),
                                         ),
+                                        source: None,
                                     }),
                                     BlockPredicate::MatchingFluids(MatchingFluidsBlockPredicate {
                                         offset: OffsetBlocksBlockPredicate {
@@ -5830,6 +5854,7 @@ fn build_placed_features()
                                         fluids: MatchingBlocksWrapper::Single(
                                             "minecraft:water".to_string(),
                                         ),
+                                        source: None,
                                     }),
                                 ],
                             }),
@@ -5895,6 +5920,7 @@ fn build_placed_features()
                                         fluids: MatchingBlocksWrapper::Single(
                                             "minecraft:water".to_string(),
                                         ),
+                                        source: None,
                                     }),
                                     BlockPredicate::MatchingFluids(MatchingFluidsBlockPredicate {
                                         offset: OffsetBlocksBlockPredicate {
@@ -5903,6 +5929,7 @@ fn build_placed_features()
                                         fluids: MatchingBlocksWrapper::Single(
                                             "minecraft:water".to_string(),
                                         ),
+                                        source: None,
                                     }),
                                     BlockPredicate::MatchingFluids(MatchingFluidsBlockPredicate {
                                         offset: OffsetBlocksBlockPredicate {
@@ -5911,6 +5938,7 @@ fn build_placed_features()
                                         fluids: MatchingBlocksWrapper::Single(
                                             "minecraft:water".to_string(),
                                         ),
+                                        source: None,
                                     }),
                                     BlockPredicate::MatchingFluids(MatchingFluidsBlockPredicate {
                                         offset: OffsetBlocksBlockPredicate {
@@ -5919,6 +5947,7 @@ fn build_placed_features()
                                         fluids: MatchingBlocksWrapper::Single(
                                             "minecraft:water".to_string(),
                                         ),
+                                        source: None,
                                     }),
                                 ],
                             }),

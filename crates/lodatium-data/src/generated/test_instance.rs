@@ -507,6 +507,9 @@ pub fn get_test_instance_json(path: &str) -> Option<&'static str> {
         "lodatium:polished_blackstone_button_20_tick_pulse" => Some(include_str!(
             "../../../../assets/tests/datapacks/lodatium-unit-test/data/lodatium/test_instance/polished_blackstone_button_20_tick_pulse.json"
         )),
+        "lodatium:potent_sulfur" => Some(include_str!(
+            "../../../../assets/tests/datapacks/lodatium-unit-test/data/lodatium/test_instance/potent_sulfur.json"
+        )),
         "lodatium:powered_rail_bidirectional_boost_from_center" => Some(include_str!(
             "../../../../assets/tests/datapacks/lodatium-unit-test/data/lodatium/test_instance/powered_rail_bidirectional_boost_from_center.json"
         )),
@@ -1199,6 +1202,7 @@ pub const fn all_test_instance_names() -> &'static [&'static str] {
         "lodatium:placement_replaces_like_vanilla",
         "lodatium:polar_bear_cub_defense_and_target_lifecycle",
         "lodatium:polished_blackstone_button_20_tick_pulse",
+        "lodatium:potent_sulfur",
         "lodatium:powered_rail_bidirectional_boost_from_center",
         "lodatium:powered_rail_deenergizes_beyond_8_blocks",
         "lodatium:powered_rail_propagation",
