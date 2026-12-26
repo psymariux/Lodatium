@@ -20,14 +20,14 @@ use crate::dedicated_server::{CARGO_PKG_VERSION, DEVELOPMENT_NOTICE, ISSUES_URL}
 /// Truecolor half-block art, every line padded to the same width.
 const ART: &str = include_str!("banner.ans");
 /// Columns the art takes up, including the space in front of it.
-const ART_WIDTH: usize = 31;
+const ART_WIDTH: usize = 34;
 /// Columns of the longest info line, the issues link.
 const INFO_WIDTH: usize = "Issues   ".len() + ISSUES_URL.len();
 /// Narrowest column the info is wrapped into before it moves below the art.
 const MIN_INFO_WIDTH: usize = 24;
 const MIN_GAP: usize = 2;
 const MAX_GAP: usize = 6;
-const ORANGE: RGBColor = RGBColor::new(255, 135, 20);
+const SUN_YELLOW: RGBColor = RGBColor::new(255, 202, 40);
 
 /// A piece of an info line with one style. The text is ASCII, so bytes are columns.
 struct Span {
@@ -195,7 +195,7 @@ fn info_lines() -> [Vec<Span>; 8] {
     [
         vec![
             Span {
-                color: Some(Color::Rgb(ORANGE)),
+                color: Some(Color::Rgb(SUN_YELLOW)),
                 ..Span::plain("Lodatium")
             },
             Span::plain(" v"),
