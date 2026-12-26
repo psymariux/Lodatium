@@ -8,7 +8,7 @@ use lodatium_world::world::{BlockAccessor, BlockFlags};
 
 use crate::block::{
     BlockBehaviour, CanPlaceAtArgs, GetStateForNeighborUpdateArgs, OnPlaceArgs,
-    OnScheduledTickArgs, PlacedArgs,
+    OnScheduledTickArgs, PlacedArgs, fire_block_fade,
 };
 use crate::entity::falling::FallingEntity;
 
@@ -96,7 +96,7 @@ impl BlockBehaviour for ScaffoldingBlock {
         if new_props.distance == 7 {
             if props.distance == 7 {
                 FallingEntity::replace_spawn(args.world, *args.position, new_state_id);
-            } else {
+            } else if fire_block_fade(args.world, args.position) {
                 args.world
                     .break_block(args.position, None, BlockFlags::NOTIFY_ALL);
             }

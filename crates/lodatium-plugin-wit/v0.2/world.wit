@@ -566,6 +566,25 @@ interface %world {
         get-pickup-delay: func() -> option<u32>;
         /// If this entity is a dropped item entity, sets its pickup delay in ticks.
         set-pickup-delay: func(ticks: u8) -> bool;
+
+        /// Whether the entity is in water with its eyes under the surface (Bukkit `isUnderWater`).
+        is-under-water: func() -> bool;
+
+        /// Whether rain is falling on the entity (Bukkit `isInRain`).
+        is-in-rain: func() -> bool;
+
+        /// Whether the entity is inside powder snow (Bukkit `isInPowderedSnow`).
+        is-in-powder-snow: func() -> bool;
+
+        /// Gets off the vehicle (Bukkit `leaveVehicle`). False if not riding or the dismount was refused.
+        leave-vehicle: async func() -> bool;
+
+        /// The entity holding this one's leash (Bukkit `getLeashHolder`).
+        get-leash-holder: func() -> option<entity>;
+
+        /// Leashes a mob to `holder`, or releases it without dropping a lead when none (Bukkit
+        /// `setLeashHolder`). False if the mob cannot be leashed or nothing changed.
+        set-leash-holder: async func(holder: option<entity>) -> bool;
     }
 
     /// Represents a living entity with health, combat stats, attributes, and equipment (mobs, players, armor stands).
@@ -645,6 +664,24 @@ interface %world {
         get-age: func() -> s32;
         set-age: func(age: s32);
         send-system-message: func(message: text-component);
+
+        /// The player credited with recently hurting this entity (Bukkit `getKiller`).
+        get-killer: func() -> option<entity>;
+
+        /// Arrows sticking out of the body (Bukkit `getArrowsInBody`).
+        get-arrows-in-body: func() -> s32;
+
+        /// Sets the arrows sticking out of the body. Negative values become 0.
+        set-arrows-in-body: async func(count: s32);
+
+        /// The item being eaten, drawn or blocked with (Bukkit `getActiveItem`).
+        get-active-item: func() -> option<item-stack>;
+
+        /// The hand holding the active item (Bukkit `getActiveItemHand`).
+        get-active-hand: func() -> option<hand>;
+
+        /// Ticks left before the active item use ends (Bukkit `getActiveItemRemainingTime`).
+        get-active-item-remaining-ticks: func() -> s32;
     }
 
     /// Represents an AI-driven mob entity with goals, targeting, and pathfinding navigation (e.g. zombies, villagers).
@@ -688,6 +725,12 @@ interface %world {
         set-freeze-ticks: func(ticks: s32);
         /// Returns the number of freeze ticks currently on this entity.
         get-freeze-ticks: func() -> s32;
+
+        /// Whether the mob picks up items off the ground (Bukkit `getCanPickupItems`).
+        get-can-pick-up-items: func() -> bool;
+
+        /// Sets whether the mob picks up items (Bukkit `setCanPickupItems`).
+        set-can-pick-up-items: func(can-pick-up: bool);
     }
 
     /// Result of a raycast operation.
@@ -818,18 +861,18 @@ interface %world {
         /// Gets the center position of the border.
         get-center: func() -> position;
         /// Sets the center coordinates of the border.
-        set-center: func(x: f64, z: f64);
+        set-center: async func(x: f64, z: f64);
 
         /// Gets the current diameter of the border.
         get-diameter: func() -> f64;
         /// Gets the current diameter of the border (alias for get-diameter).
         get-size: func() -> f64;
         /// Sets the diameter of the border, optionally with a speed (in ticks) for lerping.
-        set-diameter: func(diameter: f64, speed: option<u64>);
+        set-diameter: async func(diameter: f64, speed: option<u64>);
         /// Sets the size of the border instantly.
-        set-size: func(size: f64);
+        set-size: async func(size: f64);
         /// Sets the size of the border with a transition duration in seconds.
-        set-size-transition: func(new-size: f64, time-seconds: u64);
+        set-size-transition: async func(new-size: f64, time-seconds: u64);
 
         /// Gets the target diameter when lerping/transitioning.
         get-target-diameter: func() -> f64;
@@ -1221,7 +1264,7 @@ interface %world {
         /// Gets the value of a game rule in this world.
         get-game-rule: func(rule: game-rule) -> game-rule-value;
         /// Sets the value of a game rule in this world.
-        set-game-rule: func(rule: game-rule, value: game-rule-value);
+        set-game-rule: async func(rule: game-rule, value: game-rule-value);
 
         /// Sets the total age of the world in ticks.
         set-world-age: func(age: s64);
@@ -1230,7 +1273,7 @@ interface %world {
         get-difficulty: func() -> world-difficulty;
 
         /// Sets this world's difficulty level.
-        set-difficulty: func(difficulty: world-difficulty);
+        set-difficulty: async func(difficulty: world-difficulty);
 
         /// Gets the heightmap Y coordinate at `(x, z)` for the requested heightmap type.
         get-heightmap-height: func(heightmap: heightmap-type, x: s32, z: s32) -> s32;
@@ -1252,6 +1295,45 @@ interface %world {
 
         /// Spawns an experience orb entity with an explicit UUID, XP value, position, and rotation.
         spawn-experience-orb-with-uuid: async func(pos: position, amount: u32, id: uuid, yaw: f32, pitch: f32) -> option<entity>;
+
+        /// All loaded entities of one type, players included (Bukkit `getEntitiesByClass`).
+        get-entities-by-type: func(entity-type: entity-type) -> list<entity>;
+
+        /// Entities of one type within `radius` blocks of `center`. The radius is capped at 512.
+        get-nearby-entities-by-type: func(center: position, radius: f64, entity-type: entity-type) -> list<entity>;
+
+        /// All loaded living entities, players included (Bukkit `getLivingEntities`).
+        get-living-entities: func() -> list<living-entity>;
+
+        /// The highest non-air block of a column (Bukkit `getHighestBlockAt`). None if the chunk
+        /// is not loaded or the column is empty.
+        get-highest-block: func(x: s32, z: s32) -> option<tuple<block-pos, block-state>>;
+
+        /// Queues a chunk to be sent again to the players who hold it (Bukkit `refreshChunk`).
+        /// False if nobody holds it.
+        refresh-chunk: func(x: s32, z: s32) -> bool;
+
+        /// The nearest structure by id or `#tag`, as `/locate structure` (Bukkit
+        /// `locateNearestStructure`). `radius` counts placement regions and is capped at 100.
+        locate-structure: async func(structure: string, origin: block-pos, radius: u32) -> option<block-pos>;
+
+        /// The nearest biome by id or `#tag`, as `/locate biome` (Bukkit `locateNearestBiome`).
+        /// `radius` counts blocks and is capped at 6400.
+        locate-biome: async func(biome: string, origin: block-pos, radius: u32) -> option<block-pos>;
+
+        /// Strongest redstone signal the neighbours give this block (Bukkit `getBlockPower`).
+        /// None if the chunk is not loaded, as for the two checks below.
+        get-block-power: func(pos: block-pos) -> option<u8>;
+
+        /// Whether the block receives strong power (Bukkit `isBlockPowered`).
+        is-block-powered: func(pos: block-pos) -> option<bool>;
+
+        /// Whether any neighbour powers the block (Bukkit `isBlockIndirectlyPowered`).
+        is-block-indirectly-powered: func(pos: block-pos) -> option<bool>;
+
+        /// Uses bone meal on a loaded block (Bukkit `applyBoneMeal`). False if the block cannot take
+        /// it or a plugin cancelled it. Underwater seagrass spreading is not included.
+        apply-bone-meal: async func(pos: block-pos) -> bool;
     }
 
     /// Controls how a chunk generation stage is executed.

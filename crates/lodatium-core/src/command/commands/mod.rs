@@ -43,7 +43,7 @@ mod item;
 mod kick;
 mod kill;
 mod list;
-mod locate;
+pub mod locate;
 mod lodatium;
 mod loot;
 mod me;

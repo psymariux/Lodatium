@@ -23,7 +23,9 @@ use crate::entity::predicate::EntityPredicate;
 use crate::entity::projectile::arrow::ArrowEntity;
 use crate::entity::projectile_deflection::{ProjectileDeflection, default_deflection};
 use crate::entity::vehicle::boat::BoatEntity;
+use crate::plugin::api::events::entity::entity_dye::{DyeColor, EntityDyeEvent};
 use crate::plugin::api::events::entity::entity_target::{EntityTargetEvent, TargetReason};
+use crate::plugin::api::events::entity::entity_target_living_entity::EntityTargetLivingEntityEvent;
 use crate::plugin::api::events::player::player_shear_entity::PlayerShearEntityEvent;
 use crate::server::Server;
 use crate::world::World;
@@ -226,6 +228,12 @@ pub(crate) fn resolve_target_change<M: Mob + ?Sized>(
     if let Some(server) = world.server.upgrade() {
         let event = EntityTargetEvent::new(mob.living_entity.entity.entity_id, target_id, reason);
         let event = server.plugin_manager.fire_blocking(&server, event);
+        if event.cancelled {
+            return Err(());
+        }
+        let living =
+            EntityTargetLivingEntityEvent::new(event.entity_id, event.target_id, event.reason);
+        let event = server.plugin_manager.fire_blocking(&server, living);
         if event.cancelled {
             return Err(());
         }
@@ -3443,19 +3451,18 @@ pub trait Mob: EntityBase + Send + Sync {
         (!event.cancelled).then_some(event.experience)
     }
 
-    fn dye(
-        &self,
-        color: crate::plugin::api::events::entity::entity_dye::DyeColor,
-        player: Option<&Arc<Player>>,
-    ) {
-        let mob = self.get_mob_entity();
-        let event = crate::plugin::api::events::entity::entity_dye::EntityDyeEvent::new(
-            mob.living_entity.entity.entity_id,
-            color,
-            player.cloned(),
-        );
-        if let Some(server) = mob.living_entity.entity.world.load().server.upgrade() {
-            server.plugin_manager.fire_blocking(&server, event);
+    /// Fires `EntityDyeEvent`. `None`: a plugin cancelled, else the colour to apply.
+    fn approve_entity_dye(&self, color: u8, player: Option<&Player>) -> Option<u8> {
+        let entity = self.get_entity();
+        let event = entity.world.load().plugin_event(|| {
+            let player =
+                player.and_then(|player| player.world().get_player_by_uuid(player.gameprofile.id));
+            let color = DyeColor::by_id_or_white(i32::from(color));
+            EntityDyeEvent::new(entity.entity_id, color, player)
+        });
+        match event {
+            None => Some(color),
+            Some(event) => (!event.cancelled).then(|| event.color.id()),
         }
     }
 
@@ -3474,18 +3481,6 @@ pub trait Mob: EntityBase + Send + Sync {
         (!event.cancelled).then_some(event.ticks_in_love)
     }
 
-    fn transform(&self, new_entity_id: i32, transform_reason: String) {
-        let mob = self.get_mob_entity();
-        let event = crate::plugin::api::events::entity::entity_transform::EntityTransformEvent::new(
-            mob.living_entity.entity.entity_id,
-            new_entity_id,
-            transform_reason,
-        );
-        if let Some(server) = mob.living_entity.entity.world.load().server.upgrade() {
-            server.plugin_manager.fire_blocking(&server, event);
-        }
-    }
-
     fn break_door(&self, block_pos: BlockPos) {
         let mob = self.get_mob_entity();
         let event =
@@ -3493,41 +3488,6 @@ pub trait Mob: EntityBase + Send + Sync {
                 mob.living_entity.entity.entity_id,
                 block_pos,
             );
-        if let Some(server) = mob.living_entity.entity.world.load().server.upgrade() {
-            server.plugin_manager.fire_blocking(&server, event);
-        }
-    }
-
-    fn enter_block(&self, block_pos: BlockPos) {
-        let mob = self.get_mob_entity();
-        let event =
-            crate::plugin::api::events::entity::entity_enter_block::EntityEnterBlockEvent::new(
-                mob.living_entity.entity.entity_id,
-                block_pos,
-            );
-        if let Some(server) = mob.living_entity.entity.world.load().server.upgrade() {
-            server.plugin_manager.fire_blocking(&server, event);
-        }
-    }
-
-    fn interact(&self, block_pos: BlockPos) {
-        let mob = self.get_mob_entity();
-        let event = crate::plugin::api::events::entity::entity_interact::EntityInteractEvent::new(
-            mob.living_entity.entity.entity_id,
-            block_pos,
-        );
-        if let Some(server) = mob.living_entity.entity.world.load().server.upgrade() {
-            server.plugin_manager.fire_blocking(&server, event);
-        }
-    }
-
-    fn place_block(&self, block_pos: BlockPos, block_name: String) {
-        let mob = self.get_mob_entity();
-        let event = crate::plugin::api::events::entity::entity_place::EntityPlaceEvent::new(
-            mob.living_entity.entity.entity_id,
-            block_pos,
-            block_name,
-        );
         if let Some(server) = mob.living_entity.entity.world.load().server.upgrade() {
             server.plugin_manager.fire_blocking(&server, event);
         }
@@ -4017,12 +3977,14 @@ impl<T: Mob + Send + 'static> EntityBase for T {
             let world = entity.world.load();
             let server = world.server.upgrade()?;
             let target = world.get_entity_by_id(entity.entity_id)?;
-            server
+            if server
                 .item_registry
                 .get_lodatium_item(item_stack.item.id)?
-                .use_on_entity(item_stack, player, target);
-            emit_entity_interact(entity, player);
-            return Some(true);
+                .use_on_entity(item_stack, player, target)
+            {
+                emit_entity_interact(entity, player);
+                return Some(true);
+            }
         }
         if self
             .get_mob_entity()

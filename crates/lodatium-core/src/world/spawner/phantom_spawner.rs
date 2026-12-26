@@ -13,7 +13,7 @@ use crate::entity::mob::equipment::RegionalDifficulty;
 use crate::entity::mob::spawn::{EntitySpawnReason, finalize_spawn};
 use crate::entity::r#type::from_type;
 use crate::world::World;
-use crate::world::natural_spawner::is_valid_empty_spawn_block;
+use crate::world::natural_spawner::{allows_creature_spawn, is_valid_empty_spawn_block};
 
 const MIN_SKY_DARKEN: i32 = 5;
 const MIN_TIME_SINCE_REST: i32 = 72_000;
@@ -80,6 +80,9 @@ impl PhantomSpawner {
             );
             let mut group_data = None;
             for _ in 0..group_size {
+                if !allows_creature_spawn(world, pos, &EntityType::PHANTOM) {
+                    continue;
+                }
                 let phantom = from_type(&EntityType::PHANTOM, pos, world, Uuid::new_v4());
                 phantom.get_entity().set_rotation(0.0, 0.0);
                 group_data =

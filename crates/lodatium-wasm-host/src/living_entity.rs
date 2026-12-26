@@ -559,6 +559,64 @@ impl HostLivingEntity for PluginHostState {
         Ok(entity.get_entity().pose.load() == lodatium_data::entity::EntityPose::Sleeping)
     }
 
+    fn get_killer(
+        &mut self,
+        this: Resource<WitLivingEntity>,
+    ) -> wasmtime::Result<Option<Resource<Entity>>> {
+        let killer = self
+            .get(&this)?
+            .get_living_entity()
+            .and_then(lodatium_core::entity::living::LivingEntity::get_last_hurt_by_player);
+        killer
+            .map(|killer| self.add(killer as Arc<dyn lodatium_core::entity::EntityBase>))
+            .transpose()
+    }
+
+    fn get_arrows_in_body(&mut self, this: Resource<WitLivingEntity>) -> wasmtime::Result<i32> {
+        let entity = self.get(&this)?;
+        Ok(entity.get_living_entity().map_or(
+            0,
+            lodatium_core::entity::living::LivingEntity::get_arrow_count,
+        ))
+    }
+
+    fn get_active_item(
+        &mut self,
+        this: Resource<WitLivingEntity>,
+    ) -> wasmtime::Result<Option<Resource<WitHostItemStack>>> {
+        let stack = self
+            .get(&this)?
+            .get_living_entity()
+            .and_then(|living| living.item_in_use.lock_ignore_poison().clone());
+        stack
+            .map(|stack| self.add(Arc::new(tokio::sync::Mutex::new(stack))))
+            .transpose()
+    }
+
+    fn get_active_hand(
+        &mut self,
+        this: Resource<WitLivingEntity>,
+    ) -> wasmtime::Result<Option<crate::lodatium::plugin::common::Hand>> {
+        let entity = self.get(&this)?;
+        Ok(entity
+            .get_living_entity()
+            .and_then(|living| *living.active_hand.lock_ignore_poison())
+            .map(crate::events::to_wasm_hand))
+    }
+
+    fn get_active_item_remaining_ticks(
+        &mut self,
+        this: Resource<WitLivingEntity>,
+    ) -> wasmtime::Result<i32> {
+        let entity = self.get(&this)?;
+        Ok(entity.get_living_entity().map_or(0, |living| {
+            living
+                .item_use_time
+                .load(std::sync::atomic::Ordering::Relaxed)
+                .max(0)
+        }))
+    }
+
     fn is_blocking(&mut self, this: Resource<WitLivingEntity>) -> wasmtime::Result<bool> {
         let entity = self.get(&this)?;
         Ok(entity
@@ -663,6 +721,20 @@ impl HostLivingEntityWithStore<PluginHostState> for HasSelf<PluginHostState> {
             living.reset_effects_and_attributes();
         }
         Ok(())
+    }
+
+    async fn set_arrows_in_body(
+        accessor: &Accessor<PluginHostState, Self>,
+        this: Resource<WitLivingEntity>,
+        count: i32,
+    ) -> wasmtime::Result<()> {
+        let entity = accessor.get_res(&this)?;
+        run_blocking(accessor, move || {
+            if let Some(living) = entity.get_living_entity() {
+                living.set_arrow_count(count.max(0));
+            }
+        })
+        .await
     }
 
     async fn swing_hand(

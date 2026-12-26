@@ -2,12 +2,15 @@ use std::sync::atomic::Ordering;
 
 use lodatium_data::villager::VillagerProfession;
 
+use super::super::super::VetoBackoff;
 use super::super::super::memory::{MemoryStatus, types};
+use super::super::super::sensing::DEFAULT_SCAN_RATE;
 use super::super::OneShot;
-use crate::entity::passive::villager::{VillagerData, VillagerEntity};
+use crate::entity::passive::villager::VillagerEntity;
 
 #[must_use]
 pub fn create() -> OneShot {
+    let mut backoff = VetoBackoff::default();
     OneShot::new(
         "ResetProfession",
         vec![(types::JOB_SITE.id(), MemoryStatus::ValueAbsent)],
@@ -22,17 +25,22 @@ pub fn create() -> OneShot {
             let profession = data.profession_enum();
             let can_be_fired =
                 profession != VillagerProfession::None && profession != VillagerProfession::Nitwit;
-            if can_be_fired && villager.xp.load(Ordering::Relaxed) == 0 && data.level.0 <= 1 {
-                villager.set_villager_data(VillagerData::new(
-                    data.type_enum(),
-                    VillagerProfession::None,
-                    data.level.0,
-                ));
-                tick.mob.get_mob_entity().request_refresh_brain();
-                true
-            } else {
-                false
+            if !can_be_fired || villager.xp.load(Ordering::Relaxed) != 0 || data.level.0 > 1 {
+                backoff.reset();
+                return false;
             }
+            // A vetoed reset is retried only after the cooldown.
+            if !backoff.try_attempt(profession, tick.time, DEFAULT_SCAN_RATE) {
+                return false;
+            }
+            tick.defer(|mob| {
+                if let Some(villager) = mob.cast_any().downcast_ref::<VillagerEntity>()
+                    && villager.change_career(VillagerProfession::None, "losing_job")
+                {
+                    mob.get_mob_entity().request_refresh_brain();
+                }
+            });
+            true
         },
     )
 }

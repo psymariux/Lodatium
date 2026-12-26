@@ -14,6 +14,7 @@ use crate::entity::passive::bee::BeeEntity;
 use crate::entity::player::Player;
 use crate::plugin::api::events::entity::entity_target::TargetReason;
 use crate::plugin::api::events::player::player_harvest_block::PlayerHarvestBlockEvent;
+use crate::plugin::api::events::player::player_shear_block::PlayerShearBlockEvent;
 use crate::world::World;
 use crate::world::game_event::GameEventContext;
 use lodatium_data::block_properties::BeeNestLikeProperties;
@@ -144,7 +145,22 @@ impl BeehiveBlock {
         }
         drops = event.harvested_items;
 
-        for drop_item in drops {
+        if let Some(event) = args.world.plugin_event(|| {
+            PlayerShearBlockEvent::new(
+                args.player.clone(),
+                *args.position,
+                args.world.clone(),
+                args.item_stack.clone(),
+                drops.clone(),
+            )
+        }) {
+            if event.cancelled || !Arc::ptr_eq(&args.player.world(), args.world) {
+                return false;
+            }
+            drops = event.drops;
+        }
+
+        for drop_item in drops.into_iter().filter(|stack| !stack.is_empty()) {
             args.world.drop_stack(args.position, drop_item);
         }
 

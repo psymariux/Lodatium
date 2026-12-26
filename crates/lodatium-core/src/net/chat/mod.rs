@@ -361,6 +361,16 @@ impl OutgoingChatMessage {
 
                 match player.client.as_ref() {
                     ClientPlatform::Java(client) => {
+                        // The client refuses signed chat from a sender missing from its tab list.
+                        if !player.can_see(&message.sender()) {
+                            client.try_send_packet(&CDisguisedChatMessage::new(
+                                &message.decorated_content(),
+                                chat_type,
+                                sender_name,
+                                target_name,
+                            ));
+                            return;
+                        }
                         let tracked_count = {
                             // Java enqueues packet hooks for the writer, so none run under these locks.
                             let mut session = player

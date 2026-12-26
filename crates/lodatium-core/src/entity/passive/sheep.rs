@@ -24,6 +24,8 @@ use crate::entity::{
     player::Player,
     shearable::{Shearable, shear_by_player},
 };
+use crate::plugin::api::events::entity::sheep_dye_wool::SheepDyeWoolEvent;
+use crate::plugin::api::events::entity::sheep_regrow_wool::SheepRegrowWoolEvent;
 use crate::world::World;
 use crate::world::loot::{LootContextParameters, generate_loot_from_handle};
 
@@ -140,6 +142,42 @@ impl SheepEntity {
     pub fn set_color(&self, color: u8) {
         let byte = (self.get_packed_byte() & 0xF0) | (color & 0x0F);
         self.set_packed_and_sync(byte);
+    }
+
+    /// Fires `SheepDyeWoolEvent`, then `EntityDyeEvent` with its colour. `None`: a plugin
+    /// cancelled, else the colour to apply.
+    pub(crate) fn approve_dye(&self, color: u8, player_id: Option<i32>) -> Option<u8> {
+        let entity = self.get_entity();
+        let Some(server) = entity.world.load().server.upgrade() else {
+            return Some(color);
+        };
+        let event = SheepDyeWoolEvent {
+            entity_id: entity.entity_id,
+            dye_color: color,
+            player_id,
+            cancelled: false,
+        };
+        let event = server.plugin_manager.fire_blocking(&server, event);
+        if event.cancelled {
+            return None;
+        }
+        let player = player_id.and_then(|id| entity.world.load().get_player_by_id(id));
+        self.approve_entity_dye(event.dye_color, player.as_deref())
+    }
+
+    fn approve_wool_regrowth(&self) -> bool {
+        let entity = self.get_entity();
+        let Some(server) = entity.world.load().server.upgrade() else {
+            return true;
+        };
+        let event = SheepRegrowWoolEvent {
+            entity_id: entity.entity_id,
+            cancelled: false,
+        };
+        !server
+            .plugin_manager
+            .fire_blocking(&server, event)
+            .cancelled
     }
 
     fn get_random_sheep_color(&self, biome: &Biome) -> DyeColor {
@@ -343,7 +381,9 @@ impl Mob for SheepEntity {
     }
 
     fn on_eating_grass(&self) {
-        self.set_sheared(false);
+        if !self.is_sheared() || self.approve_wool_regrowth() {
+            self.set_sheared(false);
+        }
         if self.can_age_up() {
             self.age_up(60, false);
         }

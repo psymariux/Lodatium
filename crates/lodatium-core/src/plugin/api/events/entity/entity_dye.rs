@@ -2,26 +2,7 @@ use crate::entity::player::Player;
 use lodatium_macros::{Event, cancellable};
 use std::sync::Arc;
 
-/// The 16 colors available for dyeing entities.
-#[derive(Debug, Clone, Copy, PartialEq, Eq)]
-pub enum DyeColor {
-    White,
-    Orange,
-    Magenta,
-    LightBlue,
-    Yellow,
-    Lime,
-    Pink,
-    Gray,
-    LightGray,
-    Cyan,
-    Purple,
-    Blue,
-    Brown,
-    Green,
-    Red,
-    Black,
-}
+pub use lodatium_data::dye_color::DyeColor;
 
 /// An event that occurs when an entity is dyed.
 #[cancellable]

@@ -14,20 +14,25 @@ use lodatium_util::math::vector3::Vector3;
 use lodatium_world::chunk::ChunkHeightmapType;
 use rand::RngExt;
 
+use crate::entity::ai::brain::VetoBackoff;
 use crate::entity::ai::target_predicate::TargetPredicate;
 use crate::entity::custom_sound::CustomSound;
 use crate::entity::mob::spawn::{EntitySpawnReason, SpawnRuleLevel};
 use crate::entity::mob::{Mob, MobEntity};
 use crate::entity::{Entity, EntityBase};
+use crate::plugin::api::events::entity::bat_toggle_sleep::BatToggleSleepEvent;
 use crate::world::World;
 
 const ROOSTING_FLAG: i8 = 1;
+/// Ticks before plugins are asked again about a toggle they cancelled.
+const SLEEP_VETO_RETRY_TICKS: i32 = 20;
 const CLOSE_PLAYER_DISTANCE: f64 = 4.0;
 
 pub struct BatEntity {
     pub mob_entity: MobEntity,
     hanging_position: Mutex<Option<BlockPos>>,
     flags: AtomicI8,
+    sleep_veto: Mutex<VetoBackoff<bool>>,
 }
 
 impl BatEntity {
@@ -37,6 +42,7 @@ impl BatEntity {
             mob_entity,
             hanging_position: Mutex::new(None),
             flags: AtomicI8::new(ROOSTING_FLAG),
+            sleep_veto: Mutex::default(),
         };
         Arc::new(bat)
     }
@@ -88,6 +94,36 @@ impl BatEntity {
             .set_synced_data(tracked_data::bat::DATA_ID_FLAGS, flags);
     }
 
+    /// Starts or ends roosting through `BatToggleSleepEvent`. `false`: a plugin refused.
+    fn toggle_roosting(&self, roosting: bool) -> bool {
+        let entity = self.get_entity();
+        if let Some(server) = entity.world.load().server.upgrade() {
+            let now = i64::from(entity.tick_count.load(Relaxed));
+            if !self
+                .sleep_veto
+                .lock()
+                .unwrap_or_else(std::sync::PoisonError::into_inner)
+                .try_attempt(roosting, now, SLEEP_VETO_RETRY_TICKS)
+            {
+                return false;
+            }
+            let event = BatToggleSleepEvent::new(entity.entity_id, !roosting);
+            if server
+                .plugin_manager
+                .fire_blocking(&server, event)
+                .cancelled
+            {
+                return false;
+            }
+            self.sleep_veto
+                .lock()
+                .unwrap_or_else(std::sync::PoisonError::into_inner)
+                .reset();
+        }
+        self.set_roosting(roosting);
+        true
+    }
+
     fn tick_roosting(&self, world: &World, above_pos: &BlockPos, pos: &Vector3<f64>) {
         let entity = &self.mob_entity.living_entity.entity;
         let is_silent = entity.is_silent();
@@ -108,17 +144,13 @@ impl BatEntity {
                     resting_targeting.test(world, Some(self), player.as_ref())
                 })
                 .is_some()
+                && self.toggle_roosting(false)
+                && !is_silent
             {
-                self.set_roosting(false);
-                if !is_silent {
-                    world.sync_world_event(WorldEvent::SoundBatLiftoff, entity.block_pos.load(), 0);
-                }
-            }
-        } else {
-            self.set_roosting(false);
-            if !is_silent {
                 world.sync_world_event(WorldEvent::SoundBatLiftoff, entity.block_pos.load(), 0);
             }
+        } else if self.toggle_roosting(false) && !is_silent {
+            world.sync_world_event(WorldEvent::SoundBatLiftoff, entity.block_pos.load(), 0);
         }
     }
 
@@ -194,7 +226,7 @@ impl BatEntity {
         entity.yaw.store(old_yaw + yaw_diff);
 
         if rng.random_range(0u32..100) == 0 && world.get_block_state(above_pos).is_solid_block() {
-            self.set_roosting(true);
+            self.toggle_roosting(true);
         }
     }
 }
@@ -295,7 +327,7 @@ impl Mob for BatEntity {
             return false;
         }
         if self.is_roosting() {
-            self.set_roosting(false);
+            self.toggle_roosting(false);
         }
         true
     }

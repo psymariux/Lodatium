@@ -9,6 +9,8 @@ use crate::block::entities::vault::VaultBlockEntity;
 use crate::block::registry::BlockActionResult;
 use crate::block::{BlockBehaviour, OnPlaceArgs, UseWithItemArgs};
 use crate::entity::EntityBase;
+use crate::plugin::api::events::block::block_dispense_loot::BlockDispenseLootEvent;
+use crate::plugin::api::events::block::vault_change_state::VaultChangeStateEvent;
 use crate::world::loot::{LootContextParameters, generate_loot_from_handle};
 
 #[lodatium_block("minecraft:vault")]
@@ -26,6 +28,7 @@ impl BlockBehaviour for VaultBlock {
         props.to_state_id(args.block)
     }
 
+    #[expect(clippy::too_many_lines)]
     fn use_with_item(&self, args: UseWithItemArgs<'_>) -> BlockActionResult {
         if args.item_stack.is_empty() {
             return BlockActionResult::PassToDefaultBlockAction;
@@ -70,6 +73,59 @@ impl BlockBehaviour for VaultBlock {
             return BlockActionResult::SuccessServer;
         }
 
+        let custom_loot_table = vault_entity
+            .config
+            .lock()
+            .unwrap_or_else(std::sync::PoisonError::into_inner)
+            .as_ref()
+            .and_then(|cfg| cfg.get_string("loot_table").map(str::to_owned));
+        let default_loot_table = if props.ominous {
+            "minecraft:chests/trial_chambers/reward_ominous"
+        } else {
+            "minecraft:chests/trial_chambers/reward"
+        };
+        let loot_table_key = custom_loot_table.as_deref().unwrap_or(default_loot_table);
+        let mut loot_stacks = args
+            .world
+            .get_loot_table(loot_table_key)
+            .map(|handle| {
+                let params = LootContextParameters {
+                    world: Some(args.world),
+                    position: Some(args.position.to_centered_f64()),
+                    this_entity: Some(args.player.as_ref() as &dyn EntityBase),
+                    ..Default::default()
+                };
+                generate_loot_from_handle(&handle, rand::random(), &params)
+            })
+            .unwrap_or_default();
+
+        if !loot_stacks.is_empty() {
+            let event =
+                BlockDispenseLootEvent::new(*args.position, args.world.clone(), loot_stacks);
+            let Some(event) = args
+                .world
+                .fire_block_event(args.position, args.block, event)
+            else {
+                return BlockActionResult::SuccessServer;
+            };
+            loot_stacks = event.items;
+        }
+
+        let event = VaultChangeStateEvent::new(
+            *args.position,
+            args.world.clone(),
+            VaultState::Active.to_value().to_string(),
+            VaultState::Ejecting.to_value().to_string(),
+            Some(args.player.clone()),
+        );
+        if args
+            .world
+            .fire_block_event(args.position, args.block, event)
+            .is_none()
+        {
+            return BlockActionResult::SuccessServer;
+        }
+
         vault_entity.mark_rewarded(player_uuid);
 
         args.item_stack
@@ -98,32 +154,6 @@ impl BlockBehaviour for VaultBlock {
             SoundCategory::Blocks,
             &args.position.to_f64(),
         );
-
-        let custom_loot_table = vault_entity
-            .config
-            .lock()
-            .unwrap_or_else(std::sync::PoisonError::into_inner)
-            .as_ref()
-            .and_then(|cfg| cfg.get_string("loot_table").map(str::to_owned));
-        let default_loot_table = if props.ominous {
-            "minecraft:chests/trial_chambers/reward_ominous"
-        } else {
-            "minecraft:chests/trial_chambers/reward"
-        };
-        let loot_table_key = custom_loot_table.as_deref().unwrap_or(default_loot_table);
-        let loot_stacks = args
-            .world
-            .get_loot_table(loot_table_key)
-            .map(|handle| {
-                let params = LootContextParameters {
-                    world: Some(args.world),
-                    position: Some(args.position.to_centered_f64()),
-                    this_entity: Some(args.player.as_ref() as &dyn EntityBase),
-                    ..Default::default()
-                };
-                generate_loot_from_handle(&handle, rand::random(), &params)
-            })
-            .unwrap_or_default();
 
         for stack in loot_stacks {
             args.world.drop_stack(args.position, stack);

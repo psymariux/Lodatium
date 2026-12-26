@@ -14,7 +14,7 @@ use lodatium_data::villager::{
     TRADES_WANDERING_TRADER_UNCOMMON, VillagerTrade,
 };
 use lodatium_inventory::SimpleInventory;
-use lodatium_inventory::merchant::merchant_screen_handler::MerchantScreenHandler;
+use lodatium_inventory::merchant::merchant_screen_handler::{MerchantScreenHandler, TradeTerms};
 use lodatium_inventory::screen_handler::{
     InventoryPlayer, ScreenHandlerFactory, SharedScreenHandler,
 };
@@ -29,7 +29,8 @@ use rand::RngExt;
 use rand::seq::IndexedRandom;
 
 use super::villager::{
-    apply_potion, apply_random_dye, apply_stew_effect, trigger_trade_advancement,
+    apply_potion, apply_random_dye, apply_stew_effect, approve_new_trades,
+    trigger_trade_advancement,
 };
 use crate::entity::ageable::{AgeableData, AgeableMob};
 use crate::entity::ai::behavior::fleeing::{self, Flee};
@@ -286,11 +287,7 @@ impl WanderingTraderEntity {
     }
 
     pub fn generate_trades(&self) {
-        let mut offers = self
-            .offers
-            .lock()
-            .unwrap_or_else(std::sync::PoisonError::into_inner);
-        offers.clear();
+        let mut offers = Vec::new();
         let mut rng = rand::rng();
 
         let datapack_manager = self
@@ -342,6 +339,12 @@ impl WanderingTraderEntity {
         } else {
             add_offers_from_trade_set(&mut offers, TRADES_WANDERING_TRADER_COMMON, 5, &mut rng);
         }
+
+        approve_new_trades(self.get_entity(), 0, &mut offers);
+        *self
+            .offers
+            .lock()
+            .unwrap_or_else(std::sync::PoisonError::into_inner) = offers;
     }
 
     pub fn open_trading_screen(&self, player: &Arc<Player>) {
@@ -505,7 +508,13 @@ impl WanderingTraderEntity {
                 < range * range
     }
 
-    fn complete_trade(&self, offer_index: usize, world: &Arc<World>, player_uuid: Uuid) {
+    fn complete_trade(
+        &self,
+        offer_index: usize,
+        terms: TradeTerms,
+        world: &Arc<World>,
+        player_uuid: Uuid,
+    ) {
         let (reward_exp, reward_amount) = {
             let mut offers = self
                 .offers
@@ -514,7 +523,9 @@ impl WanderingTraderEntity {
             let Some(offer) = offers.get_mut(offer_index) else {
                 return;
             };
-            offer.uses += 1;
+            if terms.increase_uses {
+                offer.uses += 1;
+            }
             let reward_xp = rand::rng().random_range(3..=6);
             (offer.reward_exp, reward_xp)
         };
@@ -523,7 +534,7 @@ impl WanderingTraderEntity {
             .ambient_sound_time
             .store(-self.get_ambient_sound_interval(), Ordering::Relaxed);
 
-        if reward_exp {
+        if reward_exp && terms.reward_exp {
             let position = self.get_entity().pos.load().add_raw(0.0, 0.5, 0.0);
             ExperienceOrbEntity::spawn(world, position, reward_amount);
         }
@@ -606,11 +617,12 @@ impl ScreenHandlerFactory for WanderingTraderEntity {
         }));
 
         let trade_weak = self_weak;
-        handler.on_trade = Some(Box::new(move |offer_index| {
+        handler.merchant_id = Some(self.get_entity().entity_id);
+        handler.on_trade = Some(Box::new(move |offer_index, terms| {
             let trade_weak = trade_weak.clone();
             let world = world.clone();
             if let Some(trader) = trade_weak.upgrade() {
-                trader.complete_trade(offer_index, &world, player_uuid);
+                trader.complete_trade(offer_index, terms, &world, player_uuid);
             }
         }));
 

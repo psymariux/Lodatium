@@ -14,7 +14,7 @@ use uuid::Uuid;
 
 use crate::block::{
     BlockBehaviour, BlockIsReplacing, BrokenArgs, CanUpdateAtArgs, OnEntityStepArgs,
-    OnLandedUponArgs, OnPlaceArgs, RandomTickArgs,
+    OnLandedUponArgs, OnPlaceArgs, RandomTickArgs, fire_block_fade,
 };
 use crate::entity::EntityBase;
 use crate::entity::passive::turtle::TurtleEntity;
@@ -186,6 +186,9 @@ impl BlockBehaviour for TurtleEggBlock {
                 &args.position.to_f64(),
             );
         } else {
+            if !fire_block_fade(args.world, args.position) {
+                return;
+            }
             args.world
                 .break_block(args.position, None, BlockFlags::SKIP_DROPS);
 

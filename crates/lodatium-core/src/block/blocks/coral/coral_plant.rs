@@ -9,6 +9,7 @@ use crate::block::{
     BlockBehaviour, BlockMetadata, CanPlaceAtArgs, GetStateForNeighborUpdateArgs, OnPlaceArgs,
     OnScheduledTickArgs, PlacedArgs,
     blocks::coral::{is_dead_coral, scan_for_water, try_schedule_die_tick},
+    fire_block_fade,
 };
 pub struct CoralPlantBlock;
 impl BlockMetadata for CoralPlantBlock {
@@ -50,8 +51,13 @@ impl BlockBehaviour for CoralPlantBlock {
             props.waterlogged = false;
             let dead_block_state_id =
                 props.to_state_id(get_dead_type(args.block.id).unwrap_or_default().to_block());
-            args.world
-                .set_block_state(args.position, dead_block_state_id, BlockFlags::NOTIFY_ALL);
+            if fire_block_fade(args.world, args.position) {
+                args.world.set_block_state(
+                    args.position,
+                    dead_block_state_id,
+                    BlockFlags::NOTIFY_ALL,
+                );
+            }
         }
     }
     fn can_place_at(&self, args: CanPlaceAtArgs<'_>) -> bool {

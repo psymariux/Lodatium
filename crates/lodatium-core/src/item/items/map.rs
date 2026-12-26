@@ -2,6 +2,8 @@ use crate::block::registry::BlockActionResult;
 use crate::entity::player::Player;
 use crate::item::ItemBehaviour;
 use crate::item::ItemMetadata;
+use crate::plugin::api::events::player::player_map_filled::PlayerMapFilledEvent;
+use crate::plugin::api::events::server::map_initialize::MapInitializeEvent;
 use crate::server::Server;
 use lodatium_data::data_component::DataComponent;
 use lodatium_data::data_component_impl::DataComponentImpl;
@@ -65,12 +67,21 @@ impl ItemBehaviour for MapItem {
             pos.z,
             0, // Default scale
         );
+        server
+            .plugin_manager
+            .fire_blocking(&server, MapInitializeEvent::new(map_id));
 
         let mut filled_map = ItemStack::new(1, &Item::FILLED_MAP);
         filled_map.patch.push((
             DataComponent::MapId,
             Some(MapIdImpl { id: map_id }.to_dyn()),
         ));
+
+        if let Some(event) = player.plugin_event(|player| {
+            PlayerMapFilledEvent::new(player, hand_stack.clone(), filled_map.clone())
+        }) {
+            filled_map = event.created_map;
+        }
 
         let slot_index = match hand {
             Hand::Right => inventory.get_selected_slot() as usize,

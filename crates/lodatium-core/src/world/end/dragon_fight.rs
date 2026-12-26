@@ -7,6 +7,7 @@ use crate::entity::{
     ai::brain::memory::codec::{block_pos_from_tag, block_pos_to_tag},
     player::advancement::trigger::AdvancementTrigger,
 };
+use crate::plugin::api::events::block::dragon_egg_form::DragonEggFormEvent;
 use crate::world::generation_cache::WorldGenerationCache;
 use lodatium_data::fluid::Fluid;
 use lodatium_nbt::{compound::NbtCompound, tag::NbtTag};
@@ -804,11 +805,21 @@ impl DragonFight {
                     origin.0.x,
                     origin.0.z,
                 ) + 1;
-                world.set_block_state(
-                    &BlockPos::new(origin.0.x, y, origin.0.z),
-                    Block::DRAGON_EGG.default_state.id,
-                    BlockFlags::NOTIFY_ALL,
-                );
+                let pos = BlockPos::new(origin.0.x, y, origin.0.z);
+                let cancelled = world.server.upgrade().is_some_and(|server| {
+                    let event = DragonEggFormEvent::new(pos, (*world).clone());
+                    server
+                        .plugin_manager
+                        .fire_blocking(&server, event)
+                        .cancelled
+                });
+                if !cancelled {
+                    world.set_block_state(
+                        &pos,
+                        Block::DRAGON_EGG.default_state.id,
+                        BlockFlags::NOTIFY_ALL,
+                    );
+                }
             }
         }
         first

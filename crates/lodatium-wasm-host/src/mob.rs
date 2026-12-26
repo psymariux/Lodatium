@@ -896,6 +896,24 @@ impl HostMob for PluginHostState {
         Ok(entity.get_entity().get_frozen_ticks())
     }
 
+    fn get_can_pick_up_items(&mut self, this: Resource<WitMob>) -> wasmtime::Result<bool> {
+        let entity = self.get(&this)?;
+        Ok(entity
+            .get_mob()
+            .is_some_and(|mob| mob.get_mob_entity().can_pick_up_loot()))
+    }
+
+    fn set_can_pick_up_items(
+        &mut self,
+        this: Resource<WitMob>,
+        can_pick_up: bool,
+    ) -> wasmtime::Result<()> {
+        if let Some(mob) = self.get(&this)?.get_mob() {
+            mob.get_mob_entity().set_can_pick_up_loot(can_pick_up);
+        }
+        Ok(())
+    }
+
     fn drop(&mut self, rep: Resource<WitMob>) -> wasmtime::Result<()> {
         self.drop(rep)
     }

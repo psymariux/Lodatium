@@ -65,6 +65,29 @@ impl EnderDragonPhase {
         self as i32
     }
 
+    /// The phase's name in `EnderDragonChangePhaseEvent`.
+    #[must_use]
+    pub const fn name(self) -> &'static str {
+        match self {
+            Self::Circling => "circling",
+            Self::Strafing => "strafing",
+            Self::LandingApproach => "landing_approach",
+            Self::Landing => "landing",
+            Self::TakingOff => "taking_off",
+            Self::SitBreathing => "sit_breathing",
+            Self::SitScanning => "sit_scanning",
+            Self::SitAttacking => "sit_attacking",
+            Self::Charging => "charging",
+            Self::Dying => "dying",
+            Self::Hovering => "hovering",
+        }
+    }
+
+    #[must_use]
+    pub fn from_name(name: &str) -> Option<Self> {
+        Self::ALL.into_iter().find(|phase| phase.name() == name)
+    }
+
     #[must_use]
     pub const fn is_perching(self) -> bool {
         matches!(

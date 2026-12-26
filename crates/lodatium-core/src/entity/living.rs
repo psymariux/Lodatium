@@ -1,3 +1,9 @@
+use crate::plugin::api::events::entity::arrow_body_count_change::ArrowBodyCountChangeEvent;
+use crate::plugin::api::events::entity::entity_equipment_changed::EntityEquipmentChangedEvent;
+use crate::plugin::api::events::entity::entity_jump::EntityJumpEvent;
+use crate::plugin::api::events::entity::entity_move::EntityMoveEvent;
+use crate::plugin::api::events::entity::tameable_death_message::TameableDeathMessageEvent;
+use crate::plugin::api::events::player::player_shield_disable::PlayerShieldDisableEvent;
 use crate::plugin::api::events::player::player_teleport::TeleportCause;
 use lodatium_data::game_event::GameEvent;
 use lodatium_data::particle::Particle;
@@ -744,29 +750,53 @@ impl LivingEntity {
         }
     }
 
+    /// Stores what tracking clients are told, returning which stacks changed and which
+    /// were replaced. `events` collects one event per change.
+    fn record_reported_equipment(
+        &self,
+        equipment: &[(EquipmentSlot, ItemStack)],
+        mut events: Option<&mut Vec<EntityEquipmentChangedEvent>>,
+    ) -> (Vec<bool>, Vec<bool>) {
+        let mut reported = self
+            .reported_equipment
+            .lock()
+            .unwrap_or_else(std::sync::PoisonError::into_inner);
+        equipment
+            .iter()
+            .map(|(slot, stack)| {
+                let previous = reported.insert(slot.clone(), stack.clone());
+                let previous = previous.as_ref().unwrap_or(ItemStack::EMPTY);
+                let replaced = stack.is_empty()
+                    || stack.is_broken() != previous.is_broken()
+                    || previous.item.id != stack.item.id
+                    || previous.get_data_component::<EnchantmentsImpl>()
+                        != stack.get_data_component::<EnchantmentsImpl>();
+                let changed = !stack.are_equal(previous);
+                if changed && let Some(events) = events.as_deref_mut() {
+                    events.push(EntityEquipmentChangedEvent::new(
+                        self.entity.entity_id,
+                        slot.to_name().to_string(),
+                        previous.clone(),
+                        stack.clone(),
+                    ));
+                }
+                (changed, replaced)
+            })
+            .unzip()
+    }
+
     pub fn send_equipment_changes(&self, equipment: &[(EquipmentSlot, ItemStack)]) {
         if equipment.is_empty() {
             return;
         }
-        let (changed, replaced): (Vec<bool>, Vec<bool>) = {
-            let mut reported = self
-                .reported_equipment
-                .lock()
-                .unwrap_or_else(std::sync::PoisonError::into_inner);
-            equipment
-                .iter()
-                .map(|(slot, stack)| {
-                    let previous = reported.insert(slot.clone(), stack.clone());
-                    let previous = previous.as_ref().unwrap_or(ItemStack::EMPTY);
-                    let replaced = stack.is_empty()
-                        || stack.is_broken() != previous.is_broken()
-                        || previous.item.id != stack.item.id
-                        || previous.get_data_component::<EnchantmentsImpl>()
-                            != stack.get_data_component::<EnchantmentsImpl>();
-                    (!stack.are_equal(previous), replaced)
-                })
-                .unzip()
-        };
+        let server = self.entity.world.load().server.upgrade().filter(|server| {
+            server
+                .plugin_manager
+                .has_handlers::<EntityEquipmentChangedEvent>()
+        });
+        let mut events = Vec::new();
+        let (changed, replaced) =
+            self.record_reported_equipment(equipment, server.is_some().then_some(&mut events));
         let any_changed = changed.contains(&true);
         let nested = any_changed && self.refreshing_location_effects.swap(true, Relaxed);
         self.apply_and_send_equipment_attribute_modifiers(equipment);
@@ -811,6 +841,12 @@ impl LivingEntity {
         if armor_changed {
             let armor_packet = self.bedrock_armor_packet(equipment);
             world.send_to_tracking_players_bedrock(&self.entity, &armor_packet);
+        }
+
+        if let Some(server) = &server {
+            for event in events {
+                server.plugin_manager.fire_blocking(server, event);
+            }
         }
 
         if !any_changed {
@@ -1637,7 +1673,27 @@ impl LivingEntity {
         self.arrow_count.load(Relaxed)
     }
 
-    pub fn set_arrow_count(&self, count: i32) {
+    pub fn set_arrow_count(&self, mut count: i32) {
+        let old_count = self.get_arrow_count();
+        if count != old_count
+            && let Some(server) = self.entity.world.load().server.upgrade()
+        {
+            let event = server.plugin_manager.fire_blocking(
+                &server,
+                ArrowBodyCountChangeEvent::new(
+                    self.entity.entity_id,
+                    u32::try_from(old_count).unwrap_or(0),
+                    u32::try_from(count).unwrap_or(0),
+                ),
+            );
+            if event.cancelled {
+                return;
+            }
+            // `tick_stuck_count` multiplies the count by 20.
+            count = i32::try_from(event.new_amount)
+                .unwrap_or(i32::MAX)
+                .min(i32::MAX / 20);
+        }
         self.arrow_count.store(count, Relaxed);
         self.entity.set_synced_data(
             tracked_data::living_entity::DATA_ARROW_COUNT_ID,
@@ -2430,9 +2486,13 @@ impl LivingEntity {
 
                 self.entity.velocity.store(velo);
             } else if on_ground && self.jumping_cooldown.load(SeqCst) == 0 {
-                self.jump(caller);
+                if self.allows_jump(caller) {
+                    self.jump(caller);
 
-                self.jumping_cooldown.store(10, SeqCst);
+                    self.jumping_cooldown.store(10, SeqCst);
+                } else {
+                    self.jumping.store(false, SeqCst);
+                }
             }
         } else {
             self.jumping_cooldown.store(0, SeqCst);
@@ -2461,6 +2521,7 @@ impl LivingEntity {
         }
 
         self.push_entities(caller);
+        self.fire_move_event(caller);
 
         if caller.is_sensitive_to_water() && self.entity.is_in_water_or_rain() {
             caller.damage(caller, 1.0, DamageType::DROWN);
@@ -2479,6 +2540,42 @@ impl LivingEntity {
             if mob.ticks_body_rotation() {
                 mob.tick_body_rotation(mob);
             }
+        }
+    }
+
+    fn allows_jump(&self, caller: &dyn EntityBase) -> bool {
+        if caller.get_player().is_none()
+            && let Some(server) = self.entity.world.load().server.upgrade()
+            && server.plugin_manager.has_handlers::<EntityJumpEvent>()
+        {
+            let event = EntityJumpEvent::new(self.entity.entity_id);
+            return !server
+                .plugin_manager
+                .fire_blocking(&server, event)
+                .cancelled;
+        }
+        true
+    }
+
+    /// Paper's `EntityMoveEvent`, for this tick's position change.
+    fn fire_move_event(&self, caller: &dyn EntityBase) {
+        let from = self.entity.last_pos.load();
+        let to = self.entity.pos.load();
+        if from == to || self.entity.is_removed() || caller.get_player().is_some() {
+            return;
+        }
+        let Some(server) = self.entity.world.load().server.upgrade() else {
+            return;
+        };
+        if !server.plugin_manager.has_handlers::<EntityMoveEvent>() {
+            return;
+        }
+        let event = EntityMoveEvent::new(self.entity.entity_id, from, to);
+        let event = server.plugin_manager.fire_blocking(&server, event);
+        if event.cancelled {
+            self.entity.set_pos(from);
+        } else if event.to != to && event.to.is_finite() {
+            self.entity.set_pos(event.to);
         }
     }
 
@@ -3577,12 +3674,12 @@ impl LivingEntity {
             && let Some(server) = world.server.upgrade()
             && let Some(player) = server.get_player_by_uuid(owner)
         {
-            player.send_system_message(&Self::get_death_message(
-                dyn_self,
-                damage_type,
-                source,
-                cause,
-            ));
+            let message = Self::get_death_message(dyn_self, damage_type, source, cause);
+            let event = TameableDeathMessageEvent::new(self.entity.entity_id, message);
+            let event = server.plugin_manager.fire_blocking(&server, event);
+            if !event.cancelled {
+                player.send_system_message(&event.death_message);
+            }
         }
         if self.entity.custom_name.load().is_some() {
             let death_message = Self::get_death_message(dyn_self, damage_type, source, cause);
@@ -4075,12 +4172,28 @@ impl LivingEntity {
                     } else {
                         0.0
                     };
-                let cooldown_ticks = blocks_attacks.disable_blocking_for_ticks(disable_seconds);
+                let mut cooldown_ticks = blocks_attacks.disable_blocking_for_ticks(disable_seconds);
+                if cooldown_ticks > 0
+                    && let Some(player) = caller.get_player()
+                    && let Some(event) = player.plugin_event(|player| {
+                        PlayerShieldDisableEvent::new(
+                            player,
+                            direct_attacker.get_entity().entity_id,
+                            cooldown_ticks,
+                        )
+                    })
+                {
+                    cooldown_ticks = if event.cancelled {
+                        0
+                    } else {
+                        event.cooldown_ticks.max(0)
+                    };
+                }
                 if cooldown_ticks > 0 {
                     if let Some(player) = caller.get_player()
                         && let Some(blocking_key) = blocking_item_key
                     {
-                        player.start_cooldown(blocking_key, cooldown_ticks);
+                        player.start_item_cooldown(blocking_key, cooldown_ticks);
                     }
                     self.clear_active_hand();
                     if let Some(ref disabled_sound) = blocks_attacks.disabled_sound {

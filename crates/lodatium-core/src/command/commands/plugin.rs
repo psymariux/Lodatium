@@ -11,6 +11,7 @@ use crate::command::argument_types::core::string::StringArgumentType;
 use crate::command::context::command_context::CommandContext;
 use crate::command::node::dispatcher::CommandDispatcher;
 use crate::command::node::{CommandExecutor, CommandExecutorResult};
+use crate::plugin::PLUGIN_DIR;
 
 const DESCRIPTION: &str = "Manage server plugins.";
 const PERMISSION: &str = "lodatium:command.plugin";
@@ -85,7 +86,10 @@ impl CommandExecutor for LoadExecutor {
         server_arc.spawn_task(async move {
             let result = server_clone
                 .plugin_manager
-                .try_load_plugin(&server_clone, Path::new(&plugin_name_clone))
+                .try_load_plugin(
+                    &server_clone,
+                    &Path::new(PLUGIN_DIR).join(&plugin_name_clone),
+                )
                 .await;
 
             match result {

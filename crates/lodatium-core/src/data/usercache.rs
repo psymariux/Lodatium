@@ -124,6 +124,29 @@ impl UserCache {
         Some(entry)
     }
 
+    /// The last name seen for `uuid`. Unlike `get_by_uuid`, leaves the cache untouched.
+    #[must_use]
+    pub fn known_name(&self, uuid: &Uuid) -> Option<&str> {
+        self.profiles_by_uuid
+            .get(uuid)
+            .map(|entry| entry.name.as_str())
+    }
+
+    /// The profile last seen under `name`, ignoring case. Leaves the cache untouched.
+    #[must_use]
+    pub fn known_profile(&self, name: &str) -> Option<(Uuid, &str)> {
+        self.profiles_by_name
+            .get(&name.to_ascii_lowercase())
+            .map(|entry| (entry.uuid, entry.name.as_str()))
+    }
+
+    /// Every cached profile, in no particular order.
+    pub fn known_profiles(&self) -> impl Iterator<Item = (Uuid, &str)> {
+        self.profiles_by_uuid
+            .values()
+            .map(|entry| (entry.uuid, entry.name.as_str()))
+    }
+
     fn add_internal(&mut self, uuid: Uuid, name: String) -> UserCacheEntry {
         let expiration_date = one_month_from_now();
         let entry = UserCacheEntry {

@@ -11,7 +11,7 @@ use lodatium_data::potion::Effect;
 use lodatium_data::tag::{Enchantment as EnchantmentTag, Taggable};
 use lodatium_data::tracked_data;
 use lodatium_inventory::SimpleInventory;
-use lodatium_inventory::merchant::merchant_screen_handler::MerchantScreenHandler;
+use lodatium_inventory::merchant::merchant_screen_handler::{MerchantScreenHandler, TradeTerms};
 use lodatium_inventory::screen_handler::{
     InventoryPlayer, ScreenHandlerFactory, SharedScreenHandler,
 };
@@ -22,20 +22,25 @@ use lodatium_protocol::bedrock::{
     server::actor_event::ActorEventID,
 };
 use lodatium_protocol::codec::var_int::VarInt;
-use lodatium_protocol::java::client::play::CMerchantOffers;
+use lodatium_protocol::java::client::play::{CMerchantOffers, MerchantOffer};
 use lodatium_util::math::position::BlockPos;
 use lodatium_util::text::TextComponent;
 
 use crate::entity::ageable::{AgeableData, AgeableMob};
 use crate::entity::ai::brain::Brain;
 use crate::entity::ai::brain::memory::PackedMemories;
-use crate::entity::mob::conversion::{ConversionParams, convert_to};
+use crate::entity::mob::conversion::{ConversionParams, approve_transform, convert_to_if};
 use crate::entity::mob::spawn::EntitySpawnReason;
 use crate::entity::player::Player;
 use crate::entity::{
     Entity, EntityBase,
     experience_orb::ExperienceOrbEntity,
     mob::{Mob, MobEntity},
+};
+use crate::plugin::api::events::entity::{
+    entity_zap::EntityZapEvent, villager_acquire_trade::VillagerAcquireTradeEvent,
+    villager_career_change::VillagerCareerChangeEvent,
+    villager_replenish_trade::VillagerReplenishTradeEvent,
 };
 use crate::world::World;
 use rand::RngExt;
@@ -53,6 +58,33 @@ pub use data::{
 };
 pub use gossip::GossipContainer;
 pub use reputation::ReputationEventType;
+
+const MAX_RESTOCKS_PER_DAY: i32 = 2;
+
+/// Drops the new offers whose `VillagerAcquireTradeEvent` a plugin cancelled.
+pub(super) fn approve_new_trades(
+    entity: &Entity,
+    first_index: usize,
+    offers: &mut Vec<MerchantOffer>,
+) {
+    let Some(server) = entity.world.load().server.upgrade() else {
+        return;
+    };
+    let mut recipe_index = first_index as i32;
+    offers.retain(|_| {
+        let event = VillagerAcquireTradeEvent {
+            entity_id: entity.entity_id,
+            recipe_index,
+            cancelled: false,
+        };
+        let keep = !server
+            .plugin_manager
+            .fire_blocking(&server, event)
+            .cancelled;
+        recipe_index += i32::from(keep);
+        keep
+    });
+}
 
 pub(crate) fn trigger_trade_advancement(player: &Player) {
     player.trigger_advancement(
@@ -553,6 +585,35 @@ impl VillagerEntity {
         }
     }
 
+    /// Changes profession through `VillagerCareerChangeEvent`. `false`: a plugin cancelled.
+    pub(crate) fn change_career(&self, profession: VillagerProfession, reason: &str) -> bool {
+        let mut profession = profession;
+        let entity = self.get_entity();
+        if let Some(server) = entity.world.load().server.upgrade() {
+            let event = VillagerCareerChangeEvent {
+                entity_id: entity.entity_id,
+                profession: profession.to_name().to_string(),
+                reason: reason.to_string(),
+                cancelled: false,
+            };
+            let event = server.plugin_manager.fire_blocking(&server, event);
+            if event.cancelled {
+                return false;
+            }
+            profession = VillagerProfession::from_name(&event.profession).unwrap_or(profession);
+        }
+        let data = *self
+            .villager_data
+            .lock()
+            .unwrap_or_else(std::sync::PoisonError::into_inner);
+        self.set_villager_data(VillagerData::new(
+            data.type_enum(),
+            profession,
+            data.level.0,
+        ));
+        true
+    }
+
     fn create_explorer_map(&self, destination: &str, given: &ItemStack) -> Option<ItemStack> {
         use lodatium_data::data_component::DataComponent;
         use lodatium_data::data_component_impl::{DataComponentImpl, ItemNameImpl, MapIdImpl};
@@ -701,6 +762,12 @@ impl VillagerEntity {
             }
         }
 
+        let first_index = self
+            .offers
+            .lock()
+            .unwrap_or_else(std::sync::PoisonError::into_inner)
+            .len();
+        approve_new_trades(self.get_entity(), first_index, &mut new_offers);
         self.offers
             .lock()
             .unwrap_or_else(std::sync::PoisonError::into_inner)
@@ -785,7 +852,13 @@ impl VillagerEntity {
                 < range * range
     }
 
-    fn complete_trade(&self, offer_index: usize, world: &Arc<World>, player_uuid: Uuid) {
+    fn complete_trade(
+        &self,
+        offer_index: usize,
+        terms: TradeTerms,
+        world: &Arc<World>,
+        player_uuid: Uuid,
+    ) {
         let (xp_gain, reward_exp) = {
             let mut offers = self
                 .offers
@@ -794,10 +867,28 @@ impl VillagerEntity {
             let Some(offer) = offers.get_mut(offer_index) else {
                 return;
             };
-            offer.uses += 1;
+            if terms.increase_uses {
+                offer.uses += 1;
+            }
             (offer.xp, offer.reward_exp)
         };
 
+        if terms.reward_exp {
+            self.reward_trade_xp(xp_gain, reward_exp, world, player_uuid);
+        }
+
+        if let Some(player) = world.get_player_by_uuid(player_uuid) {
+            self.resend_offers_to_player(&player);
+        }
+    }
+
+    fn reward_trade_xp(
+        &self,
+        xp_gain: i32,
+        reward_exp: bool,
+        world: &Arc<World>,
+        player_uuid: Uuid,
+    ) {
         let mut pop_xp = 3 + self.get_random().random_range(0..4);
         let current_xp = self.xp.fetch_add(xp_gain, Ordering::Relaxed) + xp_gain;
         let villager_data = *self
@@ -828,10 +919,6 @@ impl VillagerEntity {
                 self.get_entity().pos.load().add_raw(0.0, 0.5, 0.0),
                 pop_xp as u32,
             );
-        }
-
-        if let Some(player) = world.get_player_by_uuid(player_uuid) {
-            self.resend_offers_to_player(&player);
         }
     }
 
@@ -937,6 +1024,20 @@ impl VillagerEntity {
     }
 
     pub fn restock(&self, game_time: i64) {
+        let mut restocks = self.restocks_today.load(Ordering::Relaxed) + 1;
+        let entity = self.get_entity();
+        if let Some(server) = entity.world.load().server.upgrade() {
+            let event = VillagerReplenishTradeEvent {
+                entity_id: entity.entity_id,
+                restock_quantity: restocks,
+                cancelled: false,
+            };
+            let event = server.plugin_manager.fire_blocking(&server, event);
+            if event.cancelled {
+                return;
+            }
+            restocks = event.restock_quantity.clamp(0, MAX_RESTOCKS_PER_DAY);
+        }
         self.update_demand();
         {
             let mut offers = self
@@ -949,7 +1050,7 @@ impl VillagerEntity {
         }
         self.notify_trading_player_offers_updated();
         self.last_restock_time.store(game_time, Ordering::Relaxed);
-        self.restocks_today.fetch_add(1, Ordering::Relaxed);
+        self.restocks_today.store(restocks, Ordering::Relaxed);
     }
 
     pub fn play_celebrate_sound(&self) {
@@ -1035,7 +1136,7 @@ impl VillagerEntity {
     fn allowed_to_restock(&self, game_time: i64) -> bool {
         let restocks_today = self.restocks_today.load(Ordering::Relaxed);
         restocks_today == 0
-            || (restocks_today < 2
+            || (restocks_today < MAX_RESTOCKS_PER_DAY
                 && game_time > self.last_restock_time.load(Ordering::Relaxed) + 2_400)
     }
 
@@ -1298,9 +1399,10 @@ impl ScreenHandlerFactory for VillagerEntity {
             }
         }));
 
-        handler.on_trade = Some(Box::new(move |offer_index| {
+        handler.merchant_id = Some(self.get_entity().entity_id);
+        handler.on_trade = Some(Box::new(move |offer_index, terms| {
             if let Some(villager) = self_weak.upgrade() {
-                villager.complete_trade(offer_index, &world, player_uuid);
+                villager.complete_trade(offer_index, terms, &world, player_uuid);
             }
         }));
 
@@ -1865,12 +1967,27 @@ impl Mob for VillagerEntity {
         lightning: &crate::entity::lightning::LightningBoltEntity,
     ) {
         let world = self.get_entity().world.load_full();
+        let mut cancelled = false;
         let converted = (world.level_info.load().difficulty != lodatium_util::Difficulty::Peaceful)
             .then(|| {
-                convert_to(
+                convert_to_if(
                     self,
                     &lodatium_data::entity::EntityType::WITCH,
-                    ConversionParams::single(false, false),
+                    ConversionParams::single(false, false, "LIGHTNING"),
+                    |witch| {
+                        if let Some(server) = world.server.upgrade() {
+                            let event = EntityZapEvent::new(
+                                self.get_entity().entity_id,
+                                lightning.get_entity().entity_id,
+                                "minecraft:witch".to_string(),
+                            );
+                            cancelled = server
+                                .plugin_manager
+                                .fire_blocking(&server, event)
+                                .cancelled;
+                        }
+                        !cancelled && approve_transform(self, witch, "LIGHTNING")
+                    },
                     |witch| {
                         witch.finalize_spawn(&world, EntitySpawnReason::Conversion, None);
                         witch
@@ -1882,7 +1999,7 @@ impl Mob for VillagerEntity {
                 )
             })
             .flatten();
-        if converted.is_none() {
+        if converted.is_none() && !cancelled {
             self.mob_entity
                 .living_entity
                 .on_lightning_strike(caller, lightning);

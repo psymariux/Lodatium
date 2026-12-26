@@ -46,6 +46,10 @@ impl ItemBehaviour for SnowBallItem {
 
         let position = player.position();
         let world = player.world();
+        let entity = Entity::new(world.clone(), position, &EntityType::SNOWBALL);
+        if !player.allows_projectile_launch(&stack, entity.entity_id) {
+            return;
+        }
         world.play_sound_fine(
             Sound::EntitySnowballThrow,
             lodatium_data::sound::SoundCategory::Neutral,
@@ -53,7 +57,6 @@ impl ItemBehaviour for SnowBallItem {
             THROW_SOUND_VOLUME,
             0.4 / (rng().random::<f32>() * 0.4 + 0.8),
         );
-        let entity = Entity::new(world.clone(), position, &EntityType::SNOWBALL);
         let snowball = SnowballEntity::new_shot(entity, player.get_entity());
         snowball
             .thrown

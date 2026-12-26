@@ -360,10 +360,11 @@ impl PiglinEntity {
         })
     }
 
-    fn finish_conversion(&self) {
-        PiglinAi::cancel_admiring(self);
-        self.spawn_inventory_drops();
-        abstract_piglin::finish_zombification(self);
+    fn finish_conversion(&self) -> bool {
+        abstract_piglin::finish_zombification(self, || {
+            PiglinAi::cancel_admiring(self);
+            self.spawn_inventory_drops();
+        })
     }
 
     #[must_use]

@@ -55,6 +55,12 @@ impl ServerPlayerData {
         self.extract_data_and_save_player(player)
     }
 
+    /// Whether a saved data file exists for this player.
+    #[must_use]
+    pub fn has_data(&self, uuid: &uuid::Uuid) -> bool {
+        self.storage.get_player_data_path(uuid).exists()
+    }
+
     /// Performs periodic maintenance tasks.
     ///
     /// This function is called synchronously on the server tick loop to check

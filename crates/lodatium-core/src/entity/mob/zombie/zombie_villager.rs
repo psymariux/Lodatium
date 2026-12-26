@@ -287,12 +287,12 @@ impl ZombieVillagerEntity {
     fn finish_conversion(&self) {
         let entity = self.get_entity();
         let world = entity.world.load_full();
-        let kept = self.drop_preserved_equipment();
-        convert_to(
+        let converted = convert_to(
             self,
             &EntityType::VILLAGER,
-            ConversionParams::single(false, false),
+            ConversionParams::single(false, false, "CURED"),
             |converted| {
+                let kept = self.drop_preserved_equipment();
                 let Some(villager) = converted.cast_any().downcast_ref::<VillagerEntity>() else {
                     return;
                 };
@@ -348,6 +348,10 @@ impl ZombieVillagerEntity {
                 }
             },
         );
+        if converted.is_none() {
+            // Ends the cure, so a refused conversion is not retried every tick.
+            self.set_converting(false);
+        }
     }
 }
 

@@ -2,6 +2,9 @@ use lodatium_macros::{Event, cancellable};
 use lodatium_util::math::position::BlockPos;
 
 /// An event that occurs when an entity targets a block.
+///
+/// Fired when a goal picks a block to walk to. Cancelling drops it until the goal
+/// searches again. `block_pos` may be changed.
 #[cancellable]
 #[derive(Event, Clone)]
 pub struct EntityTargetBlockEvent {

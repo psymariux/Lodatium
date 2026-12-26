@@ -5,6 +5,7 @@ use crate::entity::EntityBase;
 use crate::entity::mob::Mob;
 use crate::entity::mob::enderman::EndermanEntity;
 use crate::entity::predicate::EntityPredicate;
+use crate::plugin::api::events::entity::entity_place::EntityPlaceEvent;
 use crate::world::World;
 use crate::world::game_event::GameEventContext;
 use lodatium_data::block_properties::is_air;
@@ -81,6 +82,13 @@ impl Goal for PlaceBlockGoal {
             below_block,
             below_state,
         ) {
+            return;
+        }
+
+        if world.cancelled_by_plugin(|| {
+            let name = format!("minecraft:{}", Block::from_state_id(carried).name);
+            EntityPlaceEvent::new(entity.entity_id, target_pos, name)
+        }) {
             return;
         }
 

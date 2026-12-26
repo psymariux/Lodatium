@@ -26,12 +26,14 @@ impl JavaClient {
             let target_pitch = target_player.living_entity.entity.pitch.load();
 
             let target_id = target_player.living_entity.entity.entity_id;
-            if player.request_teleport_to(
-                target_pos,
-                Some(target_yaw),
-                Some(target_pitch),
-                TeleportCause::Spectate,
-            ) {
+            if player.allows_camera_change(Some(target_id))
+                && player.request_teleport_to(
+                    target_pos,
+                    Some(target_yaw),
+                    Some(target_pitch),
+                    TeleportCause::Spectate,
+                )
+            {
                 player.camera_target_id.store(Some(target_id));
                 player.try_send_client_packet(&CSetCamera::new(target_id.into()));
             }

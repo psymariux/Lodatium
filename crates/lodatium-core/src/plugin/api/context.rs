@@ -27,7 +27,7 @@ use tracing::Level;
 
 use tracing_subscriber::{fmt, layer::SubscriberExt, util::SubscriberInitExt};
 
-use super::{EventPriority, Payload};
+use super::{EventPriority, Payload, events::server::service_register::ServiceRegisterEvent};
 
 /// The `Context` struct represents the context of a plugin, containing metadata,
 /// a server reference, and event handlers.
@@ -162,6 +162,17 @@ impl Context {
         name: N,
         service: Arc<T>,
     ) {
+        if self.is_closed() {
+            return;
+        }
+        let name = name.into();
+        let event = self
+            .plugin_manager
+            .fire(&self.server, ServiceRegisterEvent::new(name.clone()))
+            .await;
+        if event.cancelled {
+            return;
+        }
         // Owner recorded: unloading it takes the service off again
         let service = crate::plugin::Service {
             owner: self.metadata.name.clone(),
@@ -172,7 +183,7 @@ impl Context {
         if self.is_closed() {
             return;
         }
-        services.insert(name.into(), service);
+        services.insert(name, service);
     }
 
     /// Admits these Java client versions for this plugin, replacing its earlier set.

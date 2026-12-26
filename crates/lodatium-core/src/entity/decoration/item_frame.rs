@@ -3,6 +3,7 @@ use std::sync::{Arc, Mutex, PoisonError};
 
 use crate::entity::player::Player;
 use crate::entity::{Entity, EntityBase, living::LivingEntity};
+use crate::plugin::api::events::player::player_item_frame_change::PlayerItemFrameChangeEvent;
 use crate::plugin::api::events::player::player_teleport::TeleportCause;
 use crate::world::{World, map::MapData};
 use crossbeam::atomic::AtomicCell;
@@ -81,6 +82,19 @@ impl ItemFrameEntity {
         } else {
             Sound::EntityItemFrameAddItem
         }
+    }
+
+    fn change_cancelled(&self, player: &Player, item: ItemStack, action: &str) -> bool {
+        player
+            .plugin_event(|player| {
+                PlayerItemFrameChangeEvent::new(
+                    player,
+                    self.entity.entity_id,
+                    item,
+                    action.to_string(),
+                )
+            })
+            .is_some_and(|event| event.cancelled)
     }
 
     pub const fn get_remove_item_sound(&self) -> Sound {
@@ -550,6 +564,18 @@ impl EntityBase for ItemFrameEntity {
         let frame_has_item = !self.get_item().is_empty();
         let has_held_item = !item_stack.is_empty();
 
+        let change = if frame_has_item {
+            Some(("rotate", self.get_item()))
+        } else {
+            has_held_item.then(|| ("place", item_stack.copy_with_count(1)))
+        };
+        if let Some((action, item)) = change
+            && self.change_cancelled(player, item, action)
+        {
+            player.resync_hands();
+            return true;
+        }
+
         if frame_has_item {
             let new_rot = self.get_rotation() + 1;
             self.set_rotation(new_rot, true);
@@ -591,10 +617,17 @@ impl EntityBase for ItemFrameEntity {
         let remove_item = !fixed
             && !damage_type.has_tag(&tag::DamageType::MINECRAFT_IS_EXPLOSION)
             && !self.get_item().is_empty();
+        if remove_item
+            && let Some(player) = cause.and_then(EntityBase::get_player)
+            && self.change_cancelled(player, self.get_item(), "remove")
+        {
+            return false;
+        }
         if remove_item {
             self.drop_item(cause, false);
         } else {
             if super::mob_damage_blocked(&self.entity, cause)
+                || (!self.entity.is_removed() && !super::may_break_hanging(&self.entity, cause))
                 || !super::kill_with_damage(self, &self.last_damage, cause)
             {
                 return false;

@@ -26,6 +26,7 @@ use uuid::Uuid;
 use super::{BlockEntity, spawn_data::SpawnData};
 use crate::block::blocks::redstone::dispenser::DispenserBlock;
 use crate::entity::{EntityBase, living::LivingEntity};
+use crate::plugin::api::events::block::block_dispense_loot::BlockDispenseLootEvent;
 use crate::world::{World, game_event::GameEventContext};
 
 /// Flame particle type used by trial spawners for world events.
@@ -1250,7 +1251,6 @@ impl TrialSpawner {
     }
 
     pub fn eject_reward(
-        &self,
         world: &Arc<World>,
         spawner_pos: BlockPos,
         ejecting_loot_table: Option<&str>,
@@ -1260,13 +1260,24 @@ impl TrialSpawner {
             && let Some(loot_table) = world.get_loot_table(key)
         {
             let seed = rand::random::<i64>();
-            let items = loot_table.generate_loot_with_context(
+            let mut items = loot_table.generate_loot_with_context(
                 seed,
                 &crate::world::loot::LootContextParameters {
                     world: Some(world),
                     ..Default::default()
                 },
             );
+            if !items.is_empty()
+                && let Some(server) = world.server.upgrade()
+            {
+                let event = BlockDispenseLootEvent::new(spawner_pos, world.clone(), items);
+                let event = server.plugin_manager.fire_blocking(&server, event);
+                items = if event.cancelled {
+                    Vec::new()
+                } else {
+                    event.items
+                };
+            }
             for stack in items {
                 dropped_any |= DispenserBlock::spawn_item(
                     world,
@@ -1296,7 +1307,7 @@ impl TrialSpawner {
         world: &Arc<World>,
         spawner_pos: BlockPos,
         is_ominous: bool,
-    ) -> Option<TrialSpawnerSpawn> {
+    ) -> (Option<TrialSpawnerSpawn>, Option<String>) {
         self.is_ominous = is_ominous;
         let current_state = self.get_state(world, spawner_pos);
 
@@ -1326,14 +1337,16 @@ impl TrialSpawner {
         }
 
         let mut spawned = None;
-        let next_state = self.tick_and_get_next(world, spawner_pos, current_state, &mut spawned);
+        let mut reward = None;
+        let next_state =
+            self.tick_and_get_next(world, spawner_pos, current_state, &mut spawned, &mut reward);
         if next_state != current_state {
             self.set_state(world, spawner_pos, next_state);
         }
         if next_state != current_state || previous_spawn != self.data.next_mob_spawns_at {
             Self::mark_updated(world, spawner_pos);
         }
-        spawned
+        (spawned, reward)
     }
 
     #[allow(clippy::too_many_lines)]
@@ -1343,6 +1356,7 @@ impl TrialSpawner {
         spawner_pos: BlockPos,
         current_state: TrialSpawnerState,
         spawned: &mut Option<TrialSpawnerSpawn>,
+        reward: &mut Option<String>,
     ) -> TrialSpawnerState {
         let game_time = world
             .level_time
@@ -1474,7 +1488,7 @@ impl TrialSpawner {
                 if self.data.ejecting_loot_table.is_none() {
                     self.data.ejecting_loot_table = self.active_config().pick_loot_table();
                 }
-                self.eject_reward(world, spawner_pos, self.data.ejecting_loot_table.as_deref());
+                reward.clone_from(&self.data.ejecting_loot_table);
                 self.data.registered_players.remove(&player_id);
                 current_state
             }
@@ -1548,11 +1562,14 @@ impl BlockEntity for TrialSpawnerBlockEntity {
         }
         let is_ominous = TrialSpawnerLikeProperties::from_state_id(block_id).ominous;
 
-        let spawned = self
+        let (spawned, reward) = self
             .trial_spawner
             .lock()
             .ok()
-            .and_then(|mut spawner| spawner.tick_server(world, self.position, is_ominous));
+            .map(|mut spawner| spawner.tick_server(world, self.position, is_ominous))
+            .unwrap_or_default();
+        // Ejected after the guard is gone: plugin handlers can call back into the spawner.
+        TrialSpawner::eject_reward(world, self.position, reward.as_deref());
         if let Some(spawned) = spawned {
             world.emit_game_event_with_context(
                 GameEvent::EntityPlace.name(),
@@ -1898,7 +1915,8 @@ mod tests {
                 .lock()
                 .unwrap_or_else(std::sync::PoisonError::into_inner)
                 .world_age = time;
-            trial.tick_server(&world, pos, false);
+            let (_, reward) = trial.tick_server(&world, pos, false);
+            TrialSpawner::eject_reward(&world, pos, reward.as_deref());
             assert_eq!(trial.get_state(&world, pos), state, "tick {time}");
             assert_eq!(trial.data.registered_players.len(), players, "tick {time}");
         }

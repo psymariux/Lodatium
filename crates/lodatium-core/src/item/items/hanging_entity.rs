@@ -3,12 +3,14 @@ use std::sync::Arc;
 use std::sync::atomic::Ordering;
 
 use crate::block::registry::BlockActionResult;
-use crate::entity::Entity;
 use crate::entity::decoration::item_frame::ItemFrameEntity;
 use crate::entity::decoration::painting::PaintingEntity;
 use crate::entity::player::Player;
+use crate::entity::{Entity, EntityBase};
 use crate::item::{ItemBehaviour, ItemMetadata};
+use crate::plugin::api::events::hanging::HangingPlaceEvent;
 use crate::server::Server;
+use crate::world::World;
 use lodatium_data::data_component_impl::PaintingVariantImpl;
 use lodatium_data::entity::EntityType;
 use lodatium_data::game_event::GameEvent;
@@ -17,11 +19,46 @@ use lodatium_data::item_stack::ItemStack;
 use lodatium_data::painting_variant::PaintingVariant;
 use lodatium_data::sound::{Sound, SoundCategory};
 use lodatium_data::{Block, BlockDirection};
+use lodatium_inventory::Inventory;
+use lodatium_inventory::player::player_inventory::PlayerInventory;
 use lodatium_util::math::boundingbox::BoundingBox;
 use lodatium_util::math::position::BlockPos;
 use lodatium_util::math::vector3::Vector3;
 
 pub struct HangingEntityItem;
+
+/// Spawns the entity, unless a plugin cancels `HangingPlaceEvent`.
+fn place(
+    world: &Arc<World>,
+    entity: Arc<dyn EntityBase>,
+    player: &Player,
+    location: BlockPos,
+    face: BlockDirection,
+    sound: Sound,
+    position: Vector3<f64>,
+) -> bool {
+    if let Some(server) = world.server.upgrade() {
+        let placer = world.get_player_by_uuid(player.gameprofile.id);
+        let event = server.plugin_manager.fire_blocking(
+            &server,
+            HangingPlaceEvent::new(entity.clone(), placer, location, face),
+        );
+        if event.cancelled {
+            // The client has already taken the item from its hand.
+            for slot in [
+                player.inventory.get_selected_slot() as usize,
+                PlayerInventory::OFF_HAND_SLOT,
+            ] {
+                player.sync_hand_slot(slot, player.inventory.get_stack(slot));
+            }
+            return false;
+        }
+    }
+    world.play_sound(sound, SoundCategory::Blocks, &position);
+    world.emit_game_event(GameEvent::EntityPlace.name(), position);
+    world.spawn_entity(entity);
+    true
+}
 
 impl ItemMetadata for HangingEntityItem {
     fn ids() -> Box<[u16]> {
@@ -35,6 +72,7 @@ impl ItemMetadata for HangingEntityItem {
 }
 
 impl ItemBehaviour for HangingEntityItem {
+    #[expect(clippy::too_many_lines)]
     fn use_on_block(
         &self,
         item: &mut ItemStack,
@@ -90,13 +128,17 @@ impl ItemBehaviour for HangingEntityItem {
                 painting.as_ref(),
                 Some(player),
             );
-            world.play_sound(
+            if !place(
+                &world,
+                painting,
+                player,
+                location,
+                face,
                 Sound::EntityPaintingPlace,
-                SoundCategory::Blocks,
-                &spawn_pos,
-            );
-            world.emit_game_event(GameEvent::EntityPlace.name(), spawn_pos);
-            world.spawn_entity(painting);
+                spawn_pos,
+            ) {
+                return BlockActionResult::Fail;
+            }
         } else {
             if !world.is_in_build_limit(target_pos) {
                 return BlockActionResult::Fail;
@@ -140,10 +182,17 @@ impl ItemBehaviour for HangingEntityItem {
             crate::item::items::spawn_egg::apply_entity_variant(item, &frame, Some(player));
             frame.set_facing(face);
             let sound = frame.get_place_sound();
-            let frame_arc = Arc::new(frame);
-            world.play_sound(sound, SoundCategory::Blocks, &frame_pos);
-            world.emit_game_event(GameEvent::EntityPlace.name(), frame_pos);
-            world.spawn_entity(frame_arc);
+            if !place(
+                &world,
+                Arc::new(frame),
+                player,
+                location,
+                face,
+                sound,
+                frame_pos,
+            ) {
+                return BlockActionResult::Fail;
+            }
         }
         item.decrement_unless_creative(player.gamemode.load(), 1);
         BlockActionResult::Success

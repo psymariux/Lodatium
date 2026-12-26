@@ -1,6 +1,8 @@
 use lodatium_macros::{Event, cancellable};
 
-/// An event that occurs when a villager acquires a new trade.
+/// An event that occurs when a villager or wandering trader acquires a new trade.
+///
+/// Cancelling drops the offer. `recipe_index` is the slot it would take.
 #[cancellable]
 #[derive(Event, Clone)]
 pub struct VillagerAcquireTradeEvent {

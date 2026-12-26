@@ -166,6 +166,10 @@ impl ItemBehaviour for SplashPotionItem {
 
         let position = player.position();
         let world = player.world();
+        let entity = Entity::new(world.clone(), position, &EntityType::SPLASH_POTION);
+        if !player.allows_projectile_launch(&stack, entity.entity_id) {
+            return;
+        }
         world.play_sound_fine(
             Sound::EntitySplashPotionThrow,
             SoundCategory::Players,
@@ -173,7 +177,6 @@ impl ItemBehaviour for SplashPotionItem {
             THROW_SOUND_VOLUME,
             0.4 / (rng().random::<f32>() * 0.4 + 0.8),
         );
-        let entity = Entity::new(world.clone(), position, &EntityType::SPLASH_POTION);
         let splash = SplashPotionEntity::new_shot(entity, player.get_entity());
         splash.set_item_stack(stack.copy_with_count(1));
 
@@ -236,6 +239,10 @@ impl ItemBehaviour for LingeringPotionItem {
 
         let position = player.position();
         let world = player.world();
+        let entity = Entity::new(world.clone(), position, &EntityType::LINGERING_POTION);
+        if !player.allows_projectile_launch(&stack, entity.entity_id) {
+            return;
+        }
         world.play_sound_fine(
             Sound::EntityLingeringPotionThrow,
             SoundCategory::Neutral,
@@ -243,7 +250,6 @@ impl ItemBehaviour for LingeringPotionItem {
             THROW_SOUND_VOLUME,
             0.4 / (rng().random::<f32>() * 0.4 + 0.8),
         );
-        let entity = Entity::new(world.clone(), position, &EntityType::LINGERING_POTION);
         let ling = LingeringPotionEntity::new_shot(entity, player.get_entity());
         ling.set_item_stack(stack.copy_with_count(1));
 

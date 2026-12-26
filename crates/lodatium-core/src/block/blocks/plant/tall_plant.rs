@@ -1,11 +1,12 @@
 use crate::block::{BonemealArgs, BrokenArgs, PlacedArgs};
+use crate::world::World;
 use lodatium_data::Block;
-use lodatium_data::BlockDirection;
 use lodatium_data::BlockId;
 use lodatium_data::BlockStateId;
 use lodatium_data::block_properties::{DoubleBlockHalf, TallSeagrassLikeProperties};
 use lodatium_data::item::Item;
 use lodatium_data::item_stack::ItemStack;
+use lodatium_util::math::position::BlockPos;
 use lodatium_world::world::BlockFlags;
 
 use crate::block::{
@@ -82,17 +83,33 @@ impl BlockBehaviour for TallPlantBlock {
         Block::AIR.default_state.id
     }
 
-    fn placed(&self, args: PlacedArgs<'_>) {
-        let mut tall_plant_props = TallSeagrassLikeProperties::from_state_id(args.state_id);
+    fn second_block(
+        &self,
+        _world: &World,
+        position: &BlockPos,
+        state_id: BlockStateId,
+    ) -> Option<(BlockPos, BlockStateId)> {
+        let mut tall_plant_props = TallSeagrassLikeProperties::from_state_id(state_id);
         if tall_plant_props.half != DoubleBlockHalf::Lower {
-            return;
+            return None;
         }
         tall_plant_props.half = DoubleBlockHalf::Upper;
-        args.world.set_block_state(
-            &args.position.offset(BlockDirection::Up.to_offset()),
-            tall_plant_props.to_state_id(args.block),
-            BlockFlags::NOTIFY_ALL | BlockFlags::SKIP_BLOCK_ADDED_CALLBACK,
-        );
+        Some((
+            position.up(),
+            tall_plant_props.to_state_id(state_id.to_block()),
+        ))
+    }
+
+    fn placed(&self, args: PlacedArgs<'_>) {
+        if let Some((upper_pos, upper_state)) =
+            self.second_block(args.world, args.position, args.state_id)
+        {
+            args.world.set_block_state(
+                &upper_pos,
+                upper_state,
+                BlockFlags::NOTIFY_ALL | BlockFlags::SKIP_BLOCK_ADDED_CALLBACK,
+            );
+        }
     }
 
     fn broken(&self, args: BrokenArgs<'_>) {

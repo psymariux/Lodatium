@@ -58,17 +58,17 @@ impl ToFromWasmEvent for ChunkLoad {
             .add(self.world.clone())
             .expect("failed to add world resource");
 
-        let (chunk_x, chunk_z) = self
-            .chunk
-            .try_read()
-            .map_or((0, 0), |guard| (guard.x, guard.z));
-
         Self::Wit {
             target_world,
-            chunk_x,
-            chunk_z,
+            chunk_x: self.chunk.x,
+            chunk_z: self.chunk.z,
             cancelled: self.cancelled,
         }
+    }
+
+    fn apply_wasm_event(&mut self, data: Self::Wit, state: &mut PluginHostState) {
+        data.cleanup_event(state);
+        self.cancelled = data.cancelled;
     }
 
     fn from_wasm_event(data: Self::Wit, state: &mut PluginHostState) -> Self {
@@ -95,7 +95,7 @@ impl ToFromWasmEvent for ChunkLoad {
         };
         Self {
             world,
-            chunk: Arc::new(tokio::sync::RwLock::new(chunk_data)),
+            chunk: Arc::new(chunk_data),
             cancelled: data.cancelled,
         }
     }
@@ -109,17 +109,17 @@ impl ToFromWasmEvent for ChunkSave {
             .add(self.world.clone())
             .expect("failed to add world resource");
 
-        let (chunk_x, chunk_z) = self
-            .chunk
-            .try_read()
-            .map_or((0, 0), |guard| (guard.x, guard.z));
-
         Self::Wit {
             target_world,
-            chunk_x,
-            chunk_z,
+            chunk_x: self.chunk.x,
+            chunk_z: self.chunk.z,
             cancelled: self.cancelled,
         }
+    }
+
+    fn apply_wasm_event(&mut self, data: Self::Wit, state: &mut PluginHostState) {
+        data.cleanup_event(state);
+        self.cancelled = data.cancelled;
     }
 
     fn from_wasm_event(data: Self::Wit, state: &mut PluginHostState) -> Self {
@@ -146,7 +146,7 @@ impl ToFromWasmEvent for ChunkSave {
         };
         Self {
             world,
-            chunk: Arc::new(tokio::sync::RwLock::new(chunk_data)),
+            chunk: Arc::new(chunk_data),
             cancelled: data.cancelled,
         }
     }
@@ -609,6 +609,7 @@ impl ToFromWasmEvent for lodatium_core::plugin::api::events::world::time_skip::T
 
     fn apply_wasm_event(&mut self, data: Self::Wit, state: &mut PluginHostState) {
         data.cleanup_event(state);
+        self.skip_amount = data.skip_amount;
         self.cancelled = data.cancelled;
     }
 }
@@ -678,5 +679,99 @@ impl ToFromWasmEvent
     fn apply_wasm_event(&mut self, data: Self::Wit, state: &mut PluginHostState) {
         data.cleanup_event(state);
         self.cancelled = data.cancelled;
+    }
+}
+
+impl super::ToFromWasmEvent
+    for lodatium_core::plugin::api::events::world::world_game_rule_change::WorldGameRuleChangeEvent
+{
+    type Wit = crate::lodatium::plugin::event::WorldGameRuleChangeEvent;
+
+    fn to_wasm_event(&self, state: &mut PluginHostState) -> Self::Wit {
+        let target_world = state
+            .add(self.world.clone())
+            .expect("failed to add world resource");
+        Self::Wit {
+            target_world,
+            rule: self.rule.clone(),
+            value: self.value.clone(),
+            sender_name: self.sender_name.clone(),
+            cancelled: self.cancelled,
+        }
+    }
+
+    fn from_wasm_event(data: Self::Wit, state: &mut PluginHostState) -> Self {
+        Self {
+            world: super::consume_world(state, &data.target_world),
+            rule: data.rule,
+            value: data.value,
+            sender_name: data.sender_name,
+            cancelled: data.cancelled,
+        }
+    }
+}
+
+impl super::ToFromWasmEvent for lodatium_core::plugin::api::events::world::world_difficulty_change::WorldDifficultyChangeEvent {
+    type Wit = crate::lodatium::plugin::event::WorldDifficultyChangeEvent;
+
+    fn to_wasm_event(&self, state: &mut PluginHostState) -> Self::Wit {
+        let target_world = state.add(self.world.clone()).expect("failed to add world resource");
+        Self::Wit { target_world, difficulty: to_wasm_difficulty(self.difficulty) }
+    }
+
+    fn from_wasm_event(data: Self::Wit, state: &mut PluginHostState) -> Self {
+        Self { world: super::consume_world(state, &data.target_world), difficulty: from_wasm_difficulty(data.difficulty) }
+    }
+}
+
+impl super::ToFromWasmEvent for lodatium_core::plugin::api::events::world::world_border_bounds_change::WorldBorderBoundsChangeEvent {
+    type Wit = crate::lodatium::plugin::event::WorldBorderBoundsChangeEvent;
+
+    fn to_wasm_event(&self, state: &mut PluginHostState) -> Self::Wit {
+        let target_world = state.add(self.world.clone()).expect("failed to add world resource");
+        Self::Wit { target_world, old_size: self.old_size, new_size: self.new_size, duration_ms: self.duration_ms, cancelled: self.cancelled }
+    }
+
+    fn from_wasm_event(data: Self::Wit, state: &mut PluginHostState) -> Self {
+        Self { world: super::consume_world(state, &data.target_world), old_size: data.old_size, new_size: data.new_size, duration_ms: data.duration_ms, cancelled: data.cancelled }
+    }
+}
+
+impl super::ToFromWasmEvent for lodatium_core::plugin::api::events::world::world_border_center_change::WorldBorderCenterChangeEvent {
+    type Wit = crate::lodatium::plugin::event::WorldBorderCenterChangeEvent;
+
+    fn to_wasm_event(&self, state: &mut PluginHostState) -> Self::Wit {
+        let target_world = state.add(self.world.clone()).expect("failed to add world resource");
+        Self::Wit { target_world, old_x: self.old_x, old_z: self.old_z, new_x: self.new_x, new_z: self.new_z, cancelled: self.cancelled }
+    }
+
+    fn from_wasm_event(data: Self::Wit, state: &mut PluginHostState) -> Self {
+        Self { world: super::consume_world(state, &data.target_world), old_x: data.old_x, old_z: data.old_z, new_x: data.new_x, new_z: data.new_z, cancelled: data.cancelled }
+    }
+}
+
+const fn to_wasm_difficulty(
+    difficulty: lodatium_util::Difficulty,
+) -> crate::lodatium::plugin::server::Difficulty {
+    match difficulty {
+        lodatium_util::Difficulty::Peaceful => {
+            crate::lodatium::plugin::server::Difficulty::Peaceful
+        }
+        lodatium_util::Difficulty::Easy => crate::lodatium::plugin::server::Difficulty::Easy,
+        lodatium_util::Difficulty::Normal => crate::lodatium::plugin::server::Difficulty::Normal,
+        lodatium_util::Difficulty::Hard => crate::lodatium::plugin::server::Difficulty::Hard,
+    }
+}
+
+const fn from_wasm_difficulty(
+    difficulty: crate::lodatium::plugin::server::Difficulty,
+) -> lodatium_util::Difficulty {
+    match difficulty {
+        crate::lodatium::plugin::server::Difficulty::Peaceful => {
+            lodatium_util::Difficulty::Peaceful
+        }
+        crate::lodatium::plugin::server::Difficulty::Easy => lodatium_util::Difficulty::Easy,
+        crate::lodatium::plugin::server::Difficulty::Normal => lodatium_util::Difficulty::Normal,
+        crate::lodatium::plugin::server::Difficulty::Hard => lodatium_util::Difficulty::Hard,
     }
 }

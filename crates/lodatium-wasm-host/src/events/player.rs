@@ -2567,3 +2567,723 @@ impl ToFromWasmEvent for PlayerUnregisterChannelEvent {
         }
     }
 }
+
+impl super::ToFromWasmEvent for lodatium_core::plugin::api::events::player::player_attempt_pickup_item::PlayerAttemptPickupItemEvent {
+    type Wit = crate::lodatium::plugin::event::PlayerAttemptPickupItemEvent;
+
+    fn to_wasm_event(&self, state: &mut PluginHostState) -> Self::Wit {
+        let player = state.add(self.player.clone()).expect("failed to add player resource");
+        Self::Wit { player, item_entity_id: self.item_entity_id, remaining: self.remaining, cancelled: self.cancelled }
+    }
+
+    fn from_wasm_event(data: Self::Wit, state: &mut PluginHostState) -> Self {
+        Self { player: super::consume_player(state, &data.player), item_entity_id: data.item_entity_id, remaining: data.remaining, cancelled: data.cancelled }
+    }
+}
+
+impl super::ToFromWasmEvent
+    for lodatium_core::plugin::api::events::player::player_armor_change::PlayerArmorChangeEvent
+{
+    type Wit = crate::lodatium::plugin::event::PlayerArmorChangeEvent;
+
+    fn to_wasm_event(&self, state: &mut PluginHostState) -> Self::Wit {
+        let player = state
+            .add(self.player.clone())
+            .expect("failed to add player resource");
+        let old_item = state
+            .add(std::sync::Arc::new(tokio::sync::Mutex::new(
+                self.old_item.clone(),
+            )))
+            .expect("failed to add item stack resource");
+        let new_item = state
+            .add(std::sync::Arc::new(tokio::sync::Mutex::new(
+                self.new_item.clone(),
+            )))
+            .expect("failed to add item stack resource");
+        Self::Wit {
+            player,
+            slot: self.slot.clone(),
+            old_item,
+            new_item,
+        }
+    }
+
+    fn from_wasm_event(data: Self::Wit, state: &mut PluginHostState) -> Self {
+        Self {
+            player: super::consume_player(state, &data.player),
+            slot: data.slot,
+            old_item: super::enchantment::consume_item_stack(state, &data.old_item),
+            new_item: super::enchantment::consume_item_stack(state, &data.new_item),
+        }
+    }
+}
+
+impl super::ToFromWasmEvent
+    for lodatium_core::plugin::api::events::player::player_chunk_load::PlayerChunkLoadEvent
+{
+    type Wit = crate::lodatium::plugin::event::PlayerChunkLoadEvent;
+
+    fn to_wasm_event(&self, state: &mut PluginHostState) -> Self::Wit {
+        let player = state
+            .add(self.player.clone())
+            .expect("failed to add player resource");
+        Self::Wit {
+            player,
+            chunk_x: self.chunk_x,
+            chunk_z: self.chunk_z,
+        }
+    }
+
+    fn from_wasm_event(data: Self::Wit, state: &mut PluginHostState) -> Self {
+        Self {
+            player: super::consume_player(state, &data.player),
+            chunk_x: data.chunk_x,
+            chunk_z: data.chunk_z,
+        }
+    }
+}
+
+impl super::ToFromWasmEvent
+    for lodatium_core::plugin::api::events::player::player_chunk_unload::PlayerChunkUnloadEvent
+{
+    type Wit = crate::lodatium::plugin::event::PlayerChunkUnloadEvent;
+
+    fn to_wasm_event(&self, state: &mut PluginHostState) -> Self::Wit {
+        let player = state
+            .add(self.player.clone())
+            .expect("failed to add player resource");
+        Self::Wit {
+            player,
+            chunk_x: self.chunk_x,
+            chunk_z: self.chunk_z,
+        }
+    }
+
+    fn from_wasm_event(data: Self::Wit, state: &mut PluginHostState) -> Self {
+        Self {
+            player: super::consume_player(state, &data.player),
+            chunk_x: data.chunk_x,
+            chunk_z: data.chunk_z,
+        }
+    }
+}
+
+impl super::ToFromWasmEvent for lodatium_core::plugin::api::events::player::player_connection_close::PlayerConnectionCloseEvent {
+    type Wit = crate::lodatium::plugin::event::PlayerConnectionCloseEvent;
+
+    fn to_wasm_event(&self, _state: &mut PluginHostState) -> Self::Wit {
+
+        Self::Wit { player_name: self.player_name.clone(), player_uuid: self.player_uuid.to_string(), ip_address: self.ip_address.to_string() }
+    }
+
+    fn from_wasm_event(data: Self::Wit, _state: &mut PluginHostState) -> Self {
+        Self { player_name: data.player_name, player_uuid: data.player_uuid.parse().unwrap_or_default(), ip_address: data.ip_address.parse().unwrap_or_else(|_| std::net::SocketAddr::from(([127, 0, 0, 1], 0))) }
+    }
+}
+
+impl super::ToFromWasmEvent
+    for lodatium_core::plugin::api::events::player::player_deep_sleep::PlayerDeepSleepEvent
+{
+    type Wit = crate::lodatium::plugin::event::PlayerDeepSleepEvent;
+
+    fn to_wasm_event(&self, state: &mut PluginHostState) -> Self::Wit {
+        let player = state
+            .add(self.player.clone())
+            .expect("failed to add player resource");
+        Self::Wit {
+            player,
+            cancelled: self.cancelled,
+        }
+    }
+
+    fn from_wasm_event(data: Self::Wit, state: &mut PluginHostState) -> Self {
+        Self {
+            player: super::consume_player(state, &data.player),
+            cancelled: data.cancelled,
+        }
+    }
+}
+
+impl super::ToFromWasmEvent
+    for lodatium_core::plugin::api::events::player::player_fail_move::PlayerFailMoveEvent
+{
+    type Wit = crate::lodatium::plugin::event::PlayerFailMoveEvent;
+
+    fn to_wasm_event(&self, state: &mut PluginHostState) -> Self::Wit {
+        let player = state
+            .add(self.player.clone())
+            .expect("failed to add player resource");
+        Self::Wit {
+            player,
+            from_position: super::to_wasm_position(self.from),
+            to_position: super::to_wasm_position(self.to),
+            reason: self.reason.clone(),
+        }
+    }
+
+    fn from_wasm_event(data: Self::Wit, state: &mut PluginHostState) -> Self {
+        Self {
+            player: super::consume_player(state, &data.player),
+            from: super::from_wasm_position(data.from_position),
+            to: super::from_wasm_position(data.to_position),
+            reason: data.reason,
+        }
+    }
+}
+
+impl super::ToFromWasmEvent for lodatium_core::plugin::api::events::player::player_inventory_slot_change::PlayerInventorySlotChangeEvent {
+    type Wit = crate::lodatium::plugin::event::PlayerInventorySlotChangeEvent;
+
+    fn to_wasm_event(&self, state: &mut PluginHostState) -> Self::Wit {
+        let player = state.add(self.player.clone()).expect("failed to add player resource"); let old_item = state.add(std::sync::Arc::new(tokio::sync::Mutex::new(self.old_item.clone()))).expect("failed to add item stack resource"); let new_item = state.add(std::sync::Arc::new(tokio::sync::Mutex::new(self.new_item.clone()))).expect("failed to add item stack resource");
+        Self::Wit { player, slot: self.slot, old_item, new_item }
+    }
+
+    fn from_wasm_event(data: Self::Wit, state: &mut PluginHostState) -> Self {
+        Self { player: super::consume_player(state, &data.player), slot: data.slot, old_item: super::enchantment::consume_item_stack(state, &data.old_item), new_item: super::enchantment::consume_item_stack(state, &data.new_item) }
+    }
+}
+
+impl super::ToFromWasmEvent
+    for lodatium_core::plugin::api::events::player::player_item_cooldown::PlayerItemCooldownEvent
+{
+    type Wit = crate::lodatium::plugin::event::PlayerItemCooldownEvent;
+
+    fn to_wasm_event(&self, state: &mut PluginHostState) -> Self::Wit {
+        let player = state
+            .add(self.player.clone())
+            .expect("failed to add player resource");
+        Self::Wit {
+            player,
+            item: self.item.clone(),
+            cooldown_ticks: self.cooldown_ticks,
+            cancelled: self.cancelled,
+        }
+    }
+
+    fn from_wasm_event(data: Self::Wit, state: &mut PluginHostState) -> Self {
+        Self {
+            player: super::consume_player(state, &data.player),
+            item: data.item,
+            cooldown_ticks: data.cooldown_ticks,
+            cancelled: data.cancelled,
+        }
+    }
+}
+
+impl super::ToFromWasmEvent
+    for lodatium_core::plugin::api::events::player::player_jump::PlayerJumpEvent
+{
+    type Wit = crate::lodatium::plugin::event::PlayerJumpEvent;
+
+    fn to_wasm_event(&self, state: &mut PluginHostState) -> Self::Wit {
+        let player = state
+            .add(self.player.clone())
+            .expect("failed to add player resource");
+        Self::Wit {
+            player,
+            from_position: super::to_wasm_position(self.from),
+            to_position: super::to_wasm_position(self.to),
+            cancelled: self.cancelled,
+        }
+    }
+
+    fn from_wasm_event(data: Self::Wit, state: &mut PluginHostState) -> Self {
+        Self {
+            player: super::consume_player(state, &data.player),
+            from: super::from_wasm_position(data.from_position),
+            to: super::from_wasm_position(data.to_position),
+            cancelled: data.cancelled,
+        }
+    }
+}
+
+impl super::ToFromWasmEvent for lodatium_core::plugin::api::events::player::player_launch_projectile::PlayerLaunchProjectileEvent {
+    type Wit = crate::lodatium::plugin::event::PlayerLaunchProjectileEvent;
+
+    fn to_wasm_event(&self, state: &mut PluginHostState) -> Self::Wit {
+        let player = state.add(self.player.clone()).expect("failed to add player resource"); let item = state.add(std::sync::Arc::new(tokio::sync::Mutex::new(self.item.clone()))).expect("failed to add item stack resource");
+        Self::Wit { player, item, projectile_id: self.projectile_id, cancelled: self.cancelled }
+    }
+
+    fn from_wasm_event(data: Self::Wit, state: &mut PluginHostState) -> Self {
+        Self { player: super::consume_player(state, &data.player), item: super::enchantment::consume_item_stack(state, &data.item), projectile_id: data.projectile_id, cancelled: data.cancelled }
+    }
+}
+
+impl super::ToFromWasmEvent for lodatium_core::plugin::api::events::player::player_pickup_experience::PlayerPickupExperienceEvent {
+    type Wit = crate::lodatium::plugin::event::PlayerPickupExperienceEvent;
+
+    fn to_wasm_event(&self, state: &mut PluginHostState) -> Self::Wit {
+        let player = state.add(self.player.clone()).expect("failed to add player resource");
+        Self::Wit { player, orb_id: self.orb_id, amount: self.amount, cancelled: self.cancelled }
+    }
+
+    fn from_wasm_event(data: Self::Wit, state: &mut PluginHostState) -> Self {
+        Self { player: super::consume_player(state, &data.player), orb_id: data.orb_id, amount: data.amount, cancelled: data.cancelled }
+    }
+}
+
+impl super::ToFromWasmEvent
+    for lodatium_core::plugin::api::events::player::player_post_respawn::PlayerPostRespawnEvent
+{
+    type Wit = crate::lodatium::plugin::event::PlayerPostRespawnEvent;
+
+    fn to_wasm_event(&self, state: &mut PluginHostState) -> Self::Wit {
+        let player = state
+            .add(self.player.clone())
+            .expect("failed to add player resource");
+        Self::Wit {
+            player,
+            position: super::to_wasm_position(self.position),
+        }
+    }
+
+    fn from_wasm_event(data: Self::Wit, state: &mut PluginHostState) -> Self {
+        Self {
+            player: super::consume_player(state, &data.player),
+            position: super::from_wasm_position(data.position),
+        }
+    }
+}
+
+impl super::ToFromWasmEvent for lodatium_core::plugin::api::events::player::player_server_full_check::PlayerServerFullCheckEvent {
+    type Wit = crate::lodatium::plugin::event::PlayerServerFullCheckEvent;
+
+    fn to_wasm_event(&self, state: &mut PluginHostState) -> Self::Wit {
+        let kick_message = state.add(self.kick_message.clone()).expect("failed to add text-component resource");
+        Self::Wit { player_name: self.player_name.clone(), player_uuid: self.player_uuid.to_string(), allowed: self.allowed, kick_message }
+    }
+
+    fn from_wasm_event(data: Self::Wit, state: &mut PluginHostState) -> Self {
+        Self { player_name: data.player_name, player_uuid: data.player_uuid.parse().unwrap_or_default(), allowed: data.allowed, kick_message: super::consume_text_component(state, &data.kick_message) }
+    }
+}
+
+impl super::ToFromWasmEvent
+    for lodatium_core::plugin::api::events::player::player_shear_block::PlayerShearBlockEvent
+{
+    type Wit = crate::lodatium::plugin::event::PlayerShearBlockEvent;
+
+    fn to_wasm_event(&self, state: &mut PluginHostState) -> Self::Wit {
+        let player = state
+            .add(self.player.clone())
+            .expect("failed to add player resource");
+        let target_world = state
+            .add(self.world.clone())
+            .expect("failed to add world resource");
+        let item = state
+            .add(std::sync::Arc::new(tokio::sync::Mutex::new(
+                self.item.clone(),
+            )))
+            .expect("failed to add item stack resource");
+        let drops = self
+            .drops
+            .iter()
+            .map(|item| {
+                state
+                    .add(std::sync::Arc::new(tokio::sync::Mutex::new(item.clone())))
+                    .expect("failed to add item stack resource")
+            })
+            .collect();
+        Self::Wit {
+            player,
+            block_pos: super::to_wasm_block_position(self.block_pos),
+            target_world,
+            item,
+            drops,
+            cancelled: self.cancelled,
+        }
+    }
+
+    fn from_wasm_event(data: Self::Wit, state: &mut PluginHostState) -> Self {
+        Self {
+            player: super::consume_player(state, &data.player),
+            block_pos: super::from_wasm_block_position(data.block_pos),
+            world: super::consume_world(state, &data.target_world),
+            item: super::enchantment::consume_item_stack(state, &data.item),
+            drops: data
+                .drops
+                .iter()
+                .map(|item| super::enchantment::consume_item_stack(state, item))
+                .collect(),
+            cancelled: data.cancelled,
+        }
+    }
+}
+
+impl super::ToFromWasmEvent for lodatium_core::plugin::api::events::player::player_sign_command_preprocess::PlayerSignCommandPreprocessEvent {
+    type Wit = crate::lodatium::plugin::event::PlayerSignCommandPreprocessEvent;
+
+    fn to_wasm_event(&self, state: &mut PluginHostState) -> Self::Wit {
+        let player = state.add(self.player.clone()).expect("failed to add player resource");
+        Self::Wit { player, block_pos: super::to_wasm_block_position(self.block_pos), command: self.command.clone(), cancelled: self.cancelled }
+    }
+
+    fn from_wasm_event(data: Self::Wit, state: &mut PluginHostState) -> Self {
+        Self { player: super::consume_player(state, &data.player), block_pos: super::from_wasm_block_position(data.block_pos), command: data.command, cancelled: data.cancelled }
+    }
+}
+
+impl super::ToFromWasmEvent
+    for lodatium_core::plugin::api::events::player::player_stop_using_item::PlayerStopUsingItemEvent
+{
+    type Wit = crate::lodatium::plugin::event::PlayerStopUsingItemEvent;
+
+    fn to_wasm_event(&self, state: &mut PluginHostState) -> Self::Wit {
+        let player = state
+            .add(self.player.clone())
+            .expect("failed to add player resource");
+        let item = state
+            .add(std::sync::Arc::new(tokio::sync::Mutex::new(
+                self.item.clone(),
+            )))
+            .expect("failed to add item stack resource");
+        Self::Wit {
+            player,
+            item,
+            ticks_held: self.ticks_held,
+        }
+    }
+
+    fn from_wasm_event(data: Self::Wit, state: &mut PluginHostState) -> Self {
+        Self {
+            player: super::consume_player(state, &data.player),
+            item: super::enchantment::consume_item_stack(state, &data.item),
+            ticks_held: data.ticks_held,
+        }
+    }
+}
+
+impl super::ToFromWasmEvent
+    for lodatium_core::plugin::api::events::player::player_trade::PlayerTradeEvent
+{
+    type Wit = crate::lodatium::plugin::event::PlayerTradeEvent;
+
+    fn to_wasm_event(&self, state: &mut PluginHostState) -> Self::Wit {
+        let player = state
+            .add(self.player.clone())
+            .expect("failed to add player resource");
+        Self::Wit {
+            player,
+            villager_id: self.villager_id,
+            recipe_index: self.recipe_index,
+            reward_exp: self.reward_exp,
+            increase_uses: self.increase_uses,
+            cancelled: self.cancelled,
+        }
+    }
+
+    fn from_wasm_event(data: Self::Wit, state: &mut PluginHostState) -> Self {
+        Self {
+            player: super::consume_player(state, &data.player),
+            villager_id: data.villager_id,
+            recipe_index: data.recipe_index,
+            reward_exp: data.reward_exp,
+            increase_uses: data.increase_uses,
+            cancelled: data.cancelled,
+        }
+    }
+}
+
+impl super::ToFromWasmEvent for lodatium_core::plugin::api::events::player::pre_player_attack_entity::PrePlayerAttackEntityEvent {
+    type Wit = crate::lodatium::plugin::event::PrePlayerAttackEntityEvent;
+
+    fn to_wasm_event(&self, state: &mut PluginHostState) -> Self::Wit {
+        let player = state.add(self.player.clone()).expect("failed to add player resource");
+        Self::Wit { player, entity_id: self.entity_id, will_attack: self.will_attack, cancelled: self.cancelled }
+    }
+
+    fn from_wasm_event(data: Self::Wit, state: &mut PluginHostState) -> Self {
+        Self { player: super::consume_player(state, &data.player), entity_id: data.entity_id, will_attack: data.will_attack, cancelled: data.cancelled }
+    }
+}
+
+impl super::ToFromWasmEvent
+    for lodatium_core::plugin::api::events::player::player_track_entity::PlayerTrackEntityEvent
+{
+    type Wit = crate::lodatium::plugin::event::PlayerTrackEntityEvent;
+
+    fn to_wasm_event(&self, state: &mut PluginHostState) -> Self::Wit {
+        let player = state
+            .add(self.player.clone())
+            .expect("failed to add player resource");
+        Self::Wit {
+            player,
+            entity_id: self.entity_id,
+            cancelled: self.cancelled,
+        }
+    }
+
+    fn from_wasm_event(data: Self::Wit, state: &mut PluginHostState) -> Self {
+        Self {
+            player: super::consume_player(state, &data.player),
+            entity_id: data.entity_id,
+            cancelled: data.cancelled,
+        }
+    }
+}
+
+impl super::ToFromWasmEvent
+    for lodatium_core::plugin::api::events::player::player_untrack_entity::PlayerUntrackEntityEvent
+{
+    type Wit = crate::lodatium::plugin::event::PlayerUntrackEntityEvent;
+
+    fn to_wasm_event(&self, state: &mut PluginHostState) -> Self::Wit {
+        let player = state
+            .add(self.player.clone())
+            .expect("failed to add player resource");
+        Self::Wit {
+            player,
+            entity_id: self.entity_id,
+        }
+    }
+
+    fn from_wasm_event(data: Self::Wit, state: &mut PluginHostState) -> Self {
+        Self {
+            player: super::consume_player(state, &data.player),
+            entity_id: data.entity_id,
+        }
+    }
+}
+
+impl super::ToFromWasmEvent for lodatium_core::plugin::api::events::player::player_flower_pot_manipulate::PlayerFlowerPotManipulateEvent {
+    type Wit = crate::lodatium::plugin::event::PlayerFlowerPotManipulateEvent;
+
+    fn to_wasm_event(&self, state: &mut PluginHostState) -> Self::Wit {
+        let player = state.add(self.player.clone()).expect("failed to add player resource"); let item = state.add(std::sync::Arc::new(tokio::sync::Mutex::new(self.item.clone()))).expect("failed to add item stack resource");
+        Self::Wit { player, block_pos: super::to_wasm_block_position(self.block_pos), item, placing: self.placing, cancelled: self.cancelled }
+    }
+
+    fn from_wasm_event(data: Self::Wit, state: &mut PluginHostState) -> Self {
+        Self { player: super::consume_player(state, &data.player), block_pos: super::from_wasm_block_position(data.block_pos), item: super::enchantment::consume_item_stack(state, &data.item), placing: data.placing, cancelled: data.cancelled }
+    }
+}
+
+impl super::ToFromWasmEvent for lodatium_core::plugin::api::events::player::player_insert_lectern_book::PlayerInsertLecternBookEvent {
+    type Wit = crate::lodatium::plugin::event::PlayerInsertLecternBookEvent;
+
+    fn to_wasm_event(&self, state: &mut PluginHostState) -> Self::Wit {
+        let player = state.add(self.player.clone()).expect("failed to add player resource"); let book = state.add(std::sync::Arc::new(tokio::sync::Mutex::new(self.book.clone()))).expect("failed to add item stack resource");
+        Self::Wit { player, block_pos: super::to_wasm_block_position(self.block_pos), book, cancelled: self.cancelled }
+    }
+
+    fn from_wasm_event(data: Self::Wit, state: &mut PluginHostState) -> Self {
+        Self { player: super::consume_player(state, &data.player), block_pos: super::from_wasm_block_position(data.block_pos), book: super::enchantment::consume_item_stack(state, &data.book), cancelled: data.cancelled }
+    }
+}
+
+impl super::ToFromWasmEvent for lodatium_core::plugin::api::events::player::player_lectern_page_change::PlayerLecternPageChangeEvent {
+    type Wit = crate::lodatium::plugin::event::PlayerLecternPageChangeEvent;
+
+    fn to_wasm_event(&self, state: &mut PluginHostState) -> Self::Wit {
+        let player = state.add(self.player.clone()).expect("failed to add player resource");
+        Self::Wit { player, block_pos: super::to_wasm_block_position(self.block_pos), old_page: self.old_page, new_page: self.new_page, cancelled: self.cancelled }
+    }
+
+    fn from_wasm_event(data: Self::Wit, state: &mut PluginHostState) -> Self {
+        Self { player: super::consume_player(state, &data.player), block_pos: super::from_wasm_block_position(data.block_pos), old_page: data.old_page, new_page: data.new_page, cancelled: data.cancelled }
+    }
+}
+
+impl super::ToFromWasmEvent for lodatium_core::plugin::api::events::player::player_item_frame_change::PlayerItemFrameChangeEvent {
+    type Wit = crate::lodatium::plugin::event::PlayerItemFrameChangeEvent;
+
+    fn to_wasm_event(&self, state: &mut PluginHostState) -> Self::Wit {
+        let player = state.add(self.player.clone()).expect("failed to add player resource"); let item = state.add(std::sync::Arc::new(tokio::sync::Mutex::new(self.item.clone()))).expect("failed to add item stack resource");
+        Self::Wit { player, frame_id: self.frame_id, item, action: self.action.clone(), cancelled: self.cancelled }
+    }
+
+    fn from_wasm_event(data: Self::Wit, state: &mut PluginHostState) -> Self {
+        Self { player: super::consume_player(state, &data.player), frame_id: data.frame_id, item: super::enchantment::consume_item_stack(state, &data.item), action: data.action, cancelled: data.cancelled }
+    }
+}
+
+impl super::ToFromWasmEvent
+    for lodatium_core::plugin::api::events::player::player_pick_block::PlayerPickBlockEvent
+{
+    type Wit = crate::lodatium::plugin::event::PlayerPickBlockEvent;
+
+    fn to_wasm_event(&self, state: &mut PluginHostState) -> Self::Wit {
+        let player = state
+            .add(self.player.clone())
+            .expect("failed to add player resource");
+        Self::Wit {
+            player,
+            block_pos: super::to_wasm_block_position(self.block_pos),
+            include_data: self.include_data,
+            target_slot: self.target_slot,
+            source_slot: self.source_slot,
+            cancelled: self.cancelled,
+        }
+    }
+
+    fn from_wasm_event(data: Self::Wit, state: &mut PluginHostState) -> Self {
+        Self {
+            player: super::consume_player(state, &data.player),
+            block_pos: super::from_wasm_block_position(data.block_pos),
+            include_data: data.include_data,
+            target_slot: data.target_slot,
+            source_slot: data.source_slot,
+            cancelled: data.cancelled,
+        }
+    }
+}
+
+impl super::ToFromWasmEvent
+    for lodatium_core::plugin::api::events::player::player_pick_entity::PlayerPickEntityEvent
+{
+    type Wit = crate::lodatium::plugin::event::PlayerPickEntityEvent;
+
+    fn to_wasm_event(&self, state: &mut PluginHostState) -> Self::Wit {
+        let player = state
+            .add(self.player.clone())
+            .expect("failed to add player resource");
+        Self::Wit {
+            player,
+            entity_id: self.entity_id,
+            include_data: self.include_data,
+            target_slot: self.target_slot,
+            source_slot: self.source_slot,
+            cancelled: self.cancelled,
+        }
+    }
+
+    fn from_wasm_event(data: Self::Wit, state: &mut PluginHostState) -> Self {
+        Self {
+            player: super::consume_player(state, &data.player),
+            entity_id: data.entity_id,
+            include_data: data.include_data,
+            target_slot: data.target_slot,
+            source_slot: data.source_slot,
+            cancelled: data.cancelled,
+        }
+    }
+}
+
+impl super::ToFromWasmEvent for lodatium_core::plugin::api::events::player::player_loom_pattern_select::PlayerLoomPatternSelectEvent {
+    type Wit = crate::lodatium::plugin::event::PlayerLoomPatternSelectEvent;
+
+    fn to_wasm_event(&self, state: &mut PluginHostState) -> Self::Wit {
+        let player = state.add(self.player.clone()).expect("failed to add player resource");
+        Self::Wit { player, pattern: self.pattern.clone(), cancelled: self.cancelled }
+    }
+
+    fn from_wasm_event(data: Self::Wit, state: &mut PluginHostState) -> Self {
+        Self { player: super::consume_player(state, &data.player), pattern: data.pattern, cancelled: data.cancelled }
+    }
+}
+
+impl super::ToFromWasmEvent for lodatium_core::plugin::api::events::player::player_stonecutter_recipe_select::PlayerStonecutterRecipeSelectEvent {
+    type Wit = crate::lodatium::plugin::event::PlayerStonecutterRecipeSelectEvent;
+
+    fn to_wasm_event(&self, state: &mut PluginHostState) -> Self::Wit {
+        let player = state.add(self.player.clone()).expect("failed to add player resource");
+        Self::Wit { player, recipe: self.recipe.clone(), cancelled: self.cancelled }
+    }
+
+    fn from_wasm_event(data: Self::Wit, state: &mut PluginHostState) -> Self {
+        Self { player: super::consume_player(state, &data.player), recipe: data.recipe, cancelled: data.cancelled }
+    }
+}
+
+impl super::ToFromWasmEvent for lodatium_core::plugin::api::events::player::player_start_spectating_entity::PlayerStartSpectatingEntityEvent {
+    type Wit = crate::lodatium::plugin::event::PlayerStartSpectatingEntityEvent;
+
+    fn to_wasm_event(&self, state: &mut PluginHostState) -> Self::Wit {
+        let player = state.add(self.player.clone()).expect("failed to add player resource");
+        Self::Wit { player, current_target_id: self.current_target_id, new_target_id: self.new_target_id, cancelled: self.cancelled }
+    }
+
+    fn from_wasm_event(data: Self::Wit, state: &mut PluginHostState) -> Self {
+        Self { player: super::consume_player(state, &data.player), current_target_id: data.current_target_id, new_target_id: data.new_target_id, cancelled: data.cancelled }
+    }
+}
+
+impl super::ToFromWasmEvent for lodatium_core::plugin::api::events::player::player_stop_spectating_entity::PlayerStopSpectatingEntityEvent {
+    type Wit = crate::lodatium::plugin::event::PlayerStopSpectatingEntityEvent;
+
+    fn to_wasm_event(&self, state: &mut PluginHostState) -> Self::Wit {
+        let player = state.add(self.player.clone()).expect("failed to add player resource");
+        Self::Wit { player, target_id: self.target_id, cancelled: self.cancelled }
+    }
+
+    fn from_wasm_event(data: Self::Wit, state: &mut PluginHostState) -> Self {
+        Self { player: super::consume_player(state, &data.player), target_id: data.target_id, cancelled: data.cancelled }
+    }
+}
+
+impl super::ToFromWasmEvent
+    for lodatium_core::plugin::api::events::player::player_shield_disable::PlayerShieldDisableEvent
+{
+    type Wit = crate::lodatium::plugin::event::PlayerShieldDisableEvent;
+
+    fn to_wasm_event(&self, state: &mut PluginHostState) -> Self::Wit {
+        let player = state
+            .add(self.player.clone())
+            .expect("failed to add player resource");
+        Self::Wit {
+            player,
+            damager_id: self.damager_id,
+            cooldown_ticks: self.cooldown_ticks,
+            cancelled: self.cancelled,
+        }
+    }
+
+    fn from_wasm_event(data: Self::Wit, state: &mut PluginHostState) -> Self {
+        Self {
+            player: super::consume_player(state, &data.player),
+            damager_id: data.damager_id,
+            cooldown_ticks: data.cooldown_ticks,
+            cancelled: data.cancelled,
+        }
+    }
+}
+
+impl super::ToFromWasmEvent
+    for lodatium_core::plugin::api::events::player::player_map_filled::PlayerMapFilledEvent
+{
+    type Wit = crate::lodatium::plugin::event::PlayerMapFilledEvent;
+
+    fn to_wasm_event(&self, state: &mut PluginHostState) -> Self::Wit {
+        let player = state
+            .add(self.player.clone())
+            .expect("failed to add player resource");
+        let original_item = state
+            .add(std::sync::Arc::new(tokio::sync::Mutex::new(
+                self.original_item.clone(),
+            )))
+            .expect("failed to add item stack resource");
+        let created_map = state
+            .add(std::sync::Arc::new(tokio::sync::Mutex::new(
+                self.created_map.clone(),
+            )))
+            .expect("failed to add item stack resource");
+        Self::Wit {
+            player,
+            original_item,
+            created_map,
+        }
+    }
+
+    fn from_wasm_event(data: Self::Wit, state: &mut PluginHostState) -> Self {
+        Self {
+            player: super::consume_player(state, &data.player),
+            original_item: super::enchantment::consume_item_stack(state, &data.original_item),
+            created_map: super::enchantment::consume_item_stack(state, &data.created_map),
+        }
+    }
+}
+
+impl super::ToFromWasmEvent for lodatium_core::plugin::api::events::player::player_client_loaded_world::PlayerClientLoadedWorldEvent {
+    type Wit = crate::lodatium::plugin::event::PlayerClientLoadedWorldEvent;
+
+    fn to_wasm_event(&self, state: &mut PluginHostState) -> Self::Wit {
+        let player = state.add(self.player.clone()).expect("failed to add player resource");
+        Self::Wit { player, timeout: self.timeout }
+    }
+
+    fn from_wasm_event(data: Self::Wit, state: &mut PluginHostState) -> Self {
+        Self { player: super::consume_player(state, &data.player), timeout: data.timeout }
+    }
+}

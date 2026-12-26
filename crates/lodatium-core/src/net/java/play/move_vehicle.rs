@@ -2,6 +2,9 @@
 use super::*;
 use lodatium_protocol::java::client::play::CMoveVehicle;
 
+use crate::entity::vehicle::boat::BoatEntity;
+use crate::plugin::api::events::vehicle::vehicle_move::VehicleMoveEvent;
+
 /// Vanilla `handleMoveVehicle` rejects a move beyond this much squared distance over the expected one.
 const MOVED_TOO_QUICKLY_VEHICLE_THRESHOLD_SQ: f64 = 100.0;
 
@@ -56,7 +59,7 @@ impl JavaClient {
         }
 
         let last_pos = entity.pos.load();
-        let pos = Vector3::new(
+        let mut pos = Vector3::new(
             Player::clamp_horizontal(packet.x),
             Player::clamp_vertical(packet.y),
             Player::clamp_horizontal(packet.z),
@@ -81,6 +84,25 @@ impl JavaClient {
             self.send_vehicle_position(vehicle_entity);
             return;
         }
+        // Only boats are vehicles to plugins among what a client drives.
+        let mut redirected = false;
+        if pos != old_pos
+            && vehicle.cast_any().is::<BoatEntity>()
+            && let Some(event) = vehicle_entity
+                .world
+                .load()
+                .plugin_event(|| VehicleMoveEvent::new(vehicle_entity.entity_id, old_pos, pos))
+        {
+            if event.cancelled {
+                self.send_vehicle_position(vehicle_entity);
+                return;
+            }
+            let to = event.to;
+            if to != pos && to.x.is_finite() && to.y.is_finite() && to.z.is_finite() {
+                pos = to;
+                redirected = true;
+            }
+        }
         let old_y = old_pos.y;
         vehicle_entity.set_pos(pos);
         // Vanilla `handlePlayerKnownMovement`: the driver moves as its vehicle did.
@@ -89,6 +111,9 @@ impl JavaClient {
         vehicle_entity
             .on_ground
             .store(packet.on_ground, Ordering::Relaxed);
+        if redirected {
+            self.send_vehicle_position(vehicle_entity);
+        }
         vehicle_entity.emit_client_movement(vehicle.as_ref(), pos - old_pos);
         vehicle.check_fall_damage(vehicle.as_ref(), pos.y - old_y, packet.on_ground);
 

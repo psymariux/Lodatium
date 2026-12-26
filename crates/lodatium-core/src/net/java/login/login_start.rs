@@ -1,5 +1,6 @@
 #[allow(clippy::wildcard_imports)]
 use super::*;
+use crate::plugin::api::events::player::player_server_full_check::PlayerServerFullCheckEvent;
 
 impl PendingConnection {
     pub async fn handle_login_start(
@@ -19,7 +20,13 @@ impl PendingConnection {
         self.login_started = true;
 
         let max_players = server.advanced_config.networking.java.max_players;
-        if max_players > 0 && server.get_player_count() >= max_players as usize {
+        // With listeners the check waits for the authenticated profile, see `finish_login`.
+        if max_players > 0
+            && server.get_player_count() >= max_players as usize
+            && !server
+                .plugin_manager
+                .has_handlers::<PlayerServerFullCheckEvent>()
+        {
             self.kick(TextComponent::translate_cross(
                 translation::java::MULTIPLAYER_DISCONNECT_SERVER_FULL,
                 translation::bedrock::DISCONNECTIONSCREEN_SERVERFULL,

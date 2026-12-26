@@ -47,6 +47,7 @@ use crate::item::items::bucket::{dispense_filled_bucket_at, try_pickup_fluid_at}
 use crate::item::items::honeycomb::try_wax_block;
 use crate::item::items::ignite::ignition::Ignition;
 use crate::item::items::spawn_egg::prepare_egg_mob;
+use crate::plugin::api::events::block::block_dispense_armor::BlockDispenseArmorEvent;
 use crate::plugin::api::events::block::block_shear_entity::BlockShearEntityEvent;
 use crate::plugin::api::events::entity::creature_spawn::CreatureSpawnReason;
 use crate::world::World;
@@ -382,7 +383,7 @@ impl DispenserBlock {
             DispenseBehaviorKind::EquipSulfurCube => {
                 (is_swallowable_item(item) && Self::dispense_sulfur_cube_block(ctx, item)).into()
             }
-            DispenseBehaviorKind::Equip => Self::dispense_equipment(ctx, item).into(),
+            DispenseBehaviorKind::Equip => Self::dispense_equipment(ctx, item),
             DispenseBehaviorKind::ChargeRespawnAnchor => {
                 match Self::dispense_glowstone(ctx, item) {
                     Some(true) => DispenseResult::Success,
@@ -653,13 +654,17 @@ impl DispenserBlock {
             return false;
         }
 
+        let kept = item.clone();
         let dispensed = item.split(1);
         let facing = to_normal(ctx.facing);
         let entity = Entity::new(ctx.world.clone(), spawn_pos, entity_type);
         entity.set_rotation(facing.x.atan2(facing.z) as f32 * 57.295_776, 0.0);
         let boat = Arc::new(BoatEntity::new(entity));
         crate::item::items::spawn_egg::apply_entity_variant(&dispensed, boat.as_ref(), None);
-        ctx.world.spawn_entity(boat);
+        if !ctx.world.spawn_entity(boat) {
+            *item = kept;
+            return false;
+        }
         true
     }
 
@@ -1078,6 +1083,7 @@ impl DispenserBlock {
             return false;
         };
 
+        let kept = item.clone();
         let dispensed = item.split(1);
         let normal = to_normal(ctx.facing);
         let center = ctx.position.to_centered_f64();
@@ -1094,7 +1100,10 @@ impl DispenserBlock {
             &dispensed,
             None,
         ));
-        ctx.world.spawn_entity(minecart);
+        if !ctx.world.spawn_entity(minecart) {
+            *item = kept;
+            return false;
+        }
         true
     }
 
@@ -1390,13 +1399,13 @@ impl DispenserBlock {
         true
     }
 
-    fn dispense_equipment(ctx: &DispenseContext<'_>, item: &mut ItemStack) -> bool {
+    fn dispense_equipment(ctx: &DispenseContext<'_>, item: &mut ItemStack) -> DispenseResult {
         let (slot, allowed_entities, equip_sound) = {
             let Some(equippable) = item.get_data_component::<EquippableImpl>() else {
-                return false;
+                return DispenseResult::Failure;
             };
             if !equippable.dispensable {
-                return false;
+                return DispenseResult::Failure;
             }
             (
                 equippable.slot,
@@ -1431,6 +1440,31 @@ impl DispenserBlock {
                 continue;
             }
 
+            if !living
+                .entity_equipment
+                .lock()
+                .unwrap_or_else(std::sync::PoisonError::into_inner)
+                .get(slot)
+                .is_empty()
+            {
+                continue;
+            }
+
+            let mut stack = item.copy_with_count(1);
+            if let Some(server) = ctx.world.server.upgrade() {
+                let event = BlockDispenseArmorEvent::new(
+                    *ctx.position,
+                    ctx.world.clone(),
+                    entity.clone(),
+                    stack,
+                );
+                let event = server.plugin_manager.fire_blocking(&server, event);
+                if event.cancelled {
+                    return DispenseResult::StoppingFailure;
+                }
+                stack = event.item;
+            }
+
             let mut equipment = living
                 .entity_equipment
                 .lock()
@@ -1438,8 +1472,7 @@ impl DispenserBlock {
             if !equipment.get(slot).is_empty() {
                 continue;
             }
-
-            let stack = item.split(1);
+            item.decrement(1);
             equipment.put(slot, stack.clone());
             drop(equipment);
 
@@ -1466,10 +1499,10 @@ impl DispenserBlock {
                     .play_sound_event(equip_sound, SoundCategory::Blocks, &pos);
             }
 
-            return true;
+            return DispenseResult::Success;
         }
 
-        false
+        DispenseResult::Failure
     }
 
     fn consume_with_remainder(

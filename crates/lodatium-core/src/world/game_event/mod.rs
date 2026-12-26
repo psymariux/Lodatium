@@ -13,6 +13,7 @@ pub(crate) mod vibration;
 
 use super::{World, entity_islands};
 use crate::entity::EntityBase;
+use crate::plugin::api::events::block::block_receive_game::BlockReceiveGameEvent;
 pub use vibration::is_occluded as is_vibration_occluded;
 
 pub struct GameEventContext<'a> {
@@ -67,6 +68,35 @@ pub trait GameEventListener {
         context: &GameEventContext<'_>,
         source_position: Vector3<f64>,
     ) -> bool;
+}
+
+/// False when a plugin cancelled `BlockReceiveGameEvent`.
+pub(crate) fn fire_block_receive_game(
+    world: &World,
+    block_pos: BlockPos,
+    event: GameEvent,
+    context: &GameEventContext<'_>,
+) -> bool {
+    let Some(server) = world.server.upgrade().filter(|server| {
+        server
+            .plugin_manager
+            .has_handlers::<BlockReceiveGameEvent>()
+    }) else {
+        return true;
+    };
+    let Some(world) = world.weak_self().and_then(|world| world.upgrade()) else {
+        return true;
+    };
+    let receive = BlockReceiveGameEvent::new(
+        block_pos,
+        world,
+        event.name().to_string(),
+        context.captured_source.clone(),
+    );
+    !server
+        .plugin_manager
+        .fire_blocking(&server, receive)
+        .cancelled
 }
 
 /// Vanilla `VibrationSystem.getRedstoneStrengthForDistance`.

@@ -60,6 +60,7 @@ impl TridentItem {
         slot_index: usize,
         is_creative: bool,
         sound: Sound,
+        entity: Entity,
     ) {
         let world = player.world();
         let thrown_stack = stack.copy_with_count(1);
@@ -77,7 +78,6 @@ impl TridentItem {
         }
 
         let (yaw, pitch) = player.rotation();
-        let entity = Entity::new(world.clone(), player.position(), &EntityType::TRIDENT);
         let pickup = if is_creative {
             ArrowPickup::CreativeOnly
         } else {
@@ -231,13 +231,22 @@ impl ItemBehaviour for TridentItem {
             }
         }
 
+        let trident_entity = (riptide_strength == 0.0)
+            .then(|| Entity::new(world.clone(), player.position(), &EntityType::TRIDENT));
+        if let Some(entity) = &trident_entity
+            && !player.allows_projectile_launch(&stack, entity.entity_id)
+        {
+            player.living_entity.clear_active_hand();
+            return;
+        }
+
         let sound = Self::trident_sound(&stack);
         player.increment_stat(StatisticCategory::Used, i32::from(Item::TRIDENT.id), 1);
         let is_creative = player.gamemode.load() == GameMode::Creative;
         let damage_result = player.hurt_item_stack_without_breaking(&mut stack, 1);
 
-        if riptide_strength == 0.0 {
-            Self::throw_trident(player, stack, slot_index, is_creative, sound);
+        if let Some(entity) = trident_entity {
+            Self::throw_trident(player, stack, slot_index, is_creative, sound, entity);
         } else {
             Self::activate_riptide(
                 player,

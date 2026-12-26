@@ -59,11 +59,16 @@ pub type SyncEntityChunk = Arc<ChunkEntityData>;
 pub trait ChunkSaveHook: Send + Sync {
     fn before_chunk_save(&self, chunk: &ChunkData, unloading: bool);
     fn before_world_save(&self) {}
+    /// A loaded chunk with unsaved changes is about to be written. May run on the chunk
+    /// scheduler thread, so it must not wait for anything that needs that thread.
+    fn chunk_saving(&self, _chunk: &SyncChunk) {}
 }
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum LoadedChunkChange {
     Loaded(Vector2<i32>),
+    /// Follows `Loaded` when world generation has just finished the chunk.
+    Populated(Vector2<i32>),
     Unloaded(Vector2<i32>),
 }
 
@@ -1372,6 +1377,9 @@ impl Level {
             {
                 if let Some(hook) = &hook {
                     hook.before_chunk_save(&chunk, false);
+                    if chunk.is_dirty() {
+                        hook.chunk_saving(&chunk);
+                    }
                 }
                 terrain.push((pos, chunk));
             } else if self

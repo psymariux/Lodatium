@@ -10,6 +10,7 @@ use crate::entity::EntityBase;
 use crate::entity::ai::brain::memory::types;
 use crate::entity::ai::brain::{BrainState, VisibilityContext};
 use crate::entity::mob::Mob;
+use crate::plugin::api::events::entity::villager_reputation_change::VillagerReputationChangeEvent;
 use crate::world::World;
 
 use crate::entity::ai::brain::behavior::poi_walk::release_poi::release_poi;
@@ -28,26 +29,56 @@ pub enum ReputationEventType {
 
 impl VillagerEntity {
     pub fn on_reputation_event_from(&self, event: ReputationEventType, source: Uuid) {
-        {
-            let mut gossips = self
-                .gossips
-                .lock()
-                .unwrap_or_else(std::sync::PoisonError::into_inner);
-            match event {
-                ReputationEventType::ZombieVillagerCured => {
-                    gossips.add(source, GossipType::MajorPositive, 20);
-                    gossips.add(source, GossipType::MinorPositive, 25);
-                }
-                ReputationEventType::Trade => gossips.add(source, GossipType::Trading, 2),
-                ReputationEventType::VillagerHurt => {
-                    gossips.add(source, GossipType::MinorNegative, 25);
-                }
-                ReputationEventType::VillagerKilled => {
-                    gossips.add(source, GossipType::MajorNegative, 25);
-                }
+        let changes: &[(GossipType, i32)] = match event {
+            ReputationEventType::ZombieVillagerCured => &[
+                (GossipType::MajorPositive, 20),
+                (GossipType::MinorPositive, 25),
+            ],
+            ReputationEventType::Trade => &[(GossipType::Trading, 2)],
+            ReputationEventType::VillagerHurt => &[(GossipType::MinorNegative, 25)],
+            ReputationEventType::VillagerKilled => &[(GossipType::MajorNegative, 25)],
+        };
+        for &(gossip_type, value) in changes {
+            if let Some(value) = self.approve_reputation_change(source, gossip_type, value) {
+                self.gossips
+                    .lock()
+                    .unwrap_or_else(std::sync::PoisonError::into_inner)
+                    .add(source, gossip_type, value);
             }
         }
         self.refresh_trading_player_prices(Some(source));
+    }
+
+    /// Fires `VillagerReputationChangeEvent`. `None`: a plugin cancelled, else the gossip value.
+    fn approve_reputation_change(
+        &self,
+        source: Uuid,
+        gossip_type: GossipType,
+        value: i32,
+    ) -> Option<i32> {
+        let entity = self.get_entity();
+        let world = entity.world.load_full();
+        let Some(server) = world.server.upgrade() else {
+            return Some(value);
+        };
+        // The event names an entity, so an absent source changes silently.
+        let Some(target) = world.get_entity_by_uuid(source) else {
+            return Some(value);
+        };
+        let weight = gossip_type.weight();
+        let event = VillagerReputationChangeEvent::new(
+            entity.entity_id,
+            target.get_entity().entity_id,
+            weight * value,
+        );
+        let event = server.plugin_manager.fire_blocking(&server, event);
+        let max = gossip_type.max_value();
+        (!event.cancelled).then(|| {
+            event
+                .reputation_change
+                .saturating_div(weight)
+                .clamp(-max, max)
+        })
     }
 
     pub fn gossip(

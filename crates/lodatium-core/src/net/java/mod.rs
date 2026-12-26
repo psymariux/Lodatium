@@ -1099,6 +1099,7 @@ impl JavaClient {
     /// [`Self::try_enqueue_packet_data_tracked`] for the writer's result.
     pub fn try_send_packet<P: ClientPacket>(&self, packet: &P) -> bool {
         self.serialize_packet(packet)
+            .inspect_err(|err| warn!("Failed to encode packet: {err}"))
             .is_ok_and(|data| self.try_enqueue_packet_data(data))
     }
 

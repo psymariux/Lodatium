@@ -921,7 +921,7 @@ async fn execute_method(
         }
         "minecraft:serversettings/use_allowlist/set" => {
             let use_list: bool = parse_param(params, "use")?;
-            server.white_list.store(use_list, Ordering::Relaxed);
+            server.set_white_list(use_list);
             if use_list
                 && server
                     .management_hub
@@ -1397,6 +1397,23 @@ fn get_gamerules(server: &Server) -> Vec<TypedGameRule> {
     rules
 }
 
+/// Sets a game rule once per level data, which the dimensions of a world share.
+fn set_in_every_level(
+    server: &Server,
+    rule: &GameRule,
+    value: impl Fn() -> GameRuleValue<i64, bool>,
+) {
+    let worlds = server.worlds.load();
+    for (index, world) in worlds.iter().enumerate() {
+        if !worlds[..index]
+            .iter()
+            .any(|other| Arc::ptr_eq(&other.level_info, &world.level_info))
+        {
+            world.set_game_rule(rule, value());
+        }
+    }
+}
+
 fn update_gamerule(
     server: &Server,
     rule: &GameRule,
@@ -1413,20 +1430,26 @@ fn update_gamerule(
                         "Stated type mismatches with actual type of gamerule \"{rule}\""
                     )))
                 })?;
-            let applied = server
-                .worlds
-                .load()
-                .iter()
-                .all(|world| world.set_game_rule(rule, GameRuleValue::Int(int_val)));
-            if !applied {
+            if !level_data.is_game_rule_enabled(rule)
+                || rule
+                    .int_bounds()
+                    .is_some_and(|(min, max)| !(i64::from(min)..=i64::from(max)).contains(&int_val))
+            {
                 return Err(RpcError::invalid_params(Some(format!(
                     "Value {int_val} is out of range for gamerule \"{rule}\""
                 ))));
             }
+            set_in_every_level(server, rule, || GameRuleValue::Int(int_val));
+            // A plugin may cancel or change the value: report what is stored.
+            let level_data = server.level_info.load();
+            let value = match level_data.game_rules.get(rule) {
+                GameRuleValue::Int(value) => json!(value),
+                GameRuleValue::Bool(value) => json!(value),
+            };
             Ok(TypedGameRule {
                 key: rule.to_string(),
                 type_name: "integer".to_string(),
-                value: json!(int_val),
+                value,
             })
         }
         GameRuleValue::Bool(_) => {
@@ -1438,13 +1461,16 @@ fn update_gamerule(
                         "Stated type mismatches with actual type of gamerule \"{rule}\""
                     )))
                 })?;
-            for world in server.worlds.load().iter() {
-                world.set_game_rule(rule, GameRuleValue::Bool(bool_val));
-            }
+            set_in_every_level(server, rule, || GameRuleValue::Bool(bool_val));
+            let level_data = server.level_info.load();
+            let value = match level_data.game_rules.get(rule) {
+                GameRuleValue::Int(value) => json!(value),
+                GameRuleValue::Bool(value) => json!(value),
+            };
             Ok(TypedGameRule {
                 key: rule.to_string(),
                 type_name: "boolean".to_string(),
-                value: json!(bool_val),
+                value,
             })
         }
     }

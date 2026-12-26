@@ -48,6 +48,8 @@ use crate::entity::{
     passive::animal::Animal,
     player::Player,
 };
+use crate::plugin::api::events::entity::entity_place::EntityPlaceEvent;
+use crate::plugin::api::events::entity::turtle_lay_egg::TurtleLayEggEvent;
 use crate::world::World;
 use crate::world::game_event::GameEventContext;
 
@@ -676,27 +678,47 @@ impl TurtleLayEggGoal {
         let entity = turtle.get_entity();
         let world = entity.world.load();
         let turtle_pos = entity.block_pos.load();
-        let pitch = rand::random::<f32>().mul_add(0.2, 0.9);
-        world.play_sound_raw(
-            Sound::EntityTurtleLayEgg as u16,
-            SoundCategory::Blocks,
-            &turtle_pos.to_centered_f64(),
-            LAY_EGG_SOUND_VOLUME,
-            pitch,
-        );
         let egg_pos = self.move_to_target_pos_goal.target_pos.up();
-        let mut properties = TurtleEggLikeProperties::default(&Block::TURTLE_EGG);
-        properties.eggs = turtle
+        let mut eggs = turtle
             .get_random()
             .random_range(TurtleEggBlock::MIN_EGGS..=TurtleEggBlock::MAX_EGGS);
-        let egg_state = properties.to_state_id(&Block::TURTLE_EGG);
-        world.set_block_state(&egg_pos, egg_state, BlockFlags::NOTIFY_ALL);
-        let source: &dyn EntityBase = turtle;
-        world.emit_game_event_with_context(
-            GameEvent::BlockPlace.name(),
-            egg_pos.to_centered_f64(),
-            &GameEventContext::new(Some(source), None),
-        );
+        let mut cancelled = false;
+        if let Some(server) = world.server.upgrade()
+            && server.plugin_manager.has_handlers::<TurtleLayEggEvent>()
+        {
+            let event = TurtleLayEggEvent::new(entity.entity_id, egg_pos, i32::from(eggs));
+            let event = server.plugin_manager.fire_blocking(&server, event);
+            cancelled = event.cancelled;
+            eggs = u8::try_from(event.egg_count.max(0))
+                .unwrap_or(u8::MAX)
+                .clamp(TurtleEggBlock::MIN_EGGS, TurtleEggBlock::MAX_EGGS);
+        }
+        // As in Paper, a cancel still uses up the egg, so the turtle does not ask again.
+        if !cancelled
+            && !world.cancelled_by_plugin(|| {
+                let name = format!("minecraft:{}", Block::TURTLE_EGG.name);
+                EntityPlaceEvent::new(entity.entity_id, egg_pos, name)
+            })
+        {
+            let pitch = rand::random::<f32>().mul_add(0.2, 0.9);
+            world.play_sound_raw(
+                Sound::EntityTurtleLayEgg as u16,
+                SoundCategory::Blocks,
+                &turtle_pos.to_centered_f64(),
+                LAY_EGG_SOUND_VOLUME,
+                pitch,
+            );
+            let mut properties = TurtleEggLikeProperties::default(&Block::TURTLE_EGG);
+            properties.eggs = eggs;
+            let egg_state = properties.to_state_id(&Block::TURTLE_EGG);
+            world.set_block_state(&egg_pos, egg_state, BlockFlags::NOTIFY_ALL);
+            let source: &dyn EntityBase = turtle;
+            world.emit_game_event_with_context(
+                GameEvent::BlockPlace.name(),
+                egg_pos.to_centered_f64(),
+                &GameEventContext::new(Some(source), None),
+            );
+        }
         turtle.set_has_egg(false);
         turtle.set_laying_egg(false);
         turtle

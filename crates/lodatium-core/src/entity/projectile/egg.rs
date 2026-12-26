@@ -2,6 +2,7 @@ use crate::entity::projectile::owner::ProjectileOwner;
 use lodatium_data::damage::DamageType;
 use std::sync::RwLock;
 
+use crate::plugin::api::events::entity::thrown_egg_hatch::ThrownEggHatchEvent;
 use crate::plugin::player::egg_throw::PlayerEggThrowEvent;
 use crate::{
     entity::{Entity, EntityBase, projectile::ThrownItemEntity, r#type::from_type},
@@ -132,6 +133,26 @@ impl EntityBase for EggEntity {
                 .get_data_component::<lodatium_data::data_component_impl::ChickenVariantImpl>()
                 .map(|comp| comp.value.clone())
         };
+
+        if let Some(server) = world.server.upgrade()
+            && server.plugin_manager.has_handlers::<ThrownEggHatchEvent>()
+        {
+            let event = ThrownEggHatchEvent::new(
+                self.get_entity().entity_id,
+                hatching,
+                to_spawn as u8,
+                format!("minecraft:{}", hatching_type.resource_name),
+            );
+            let event = server.plugin_manager.fire_blocking(&server, event);
+            hatching = event.hatching;
+            to_spawn = usize::from(event.num_hatches).min(MAX_EGG_HATCH_EVENT_SPAWNS);
+            let name = event.hatching_type.strip_prefix("minecraft:");
+            if let Some(chosen) = EntityType::from_name(name.unwrap_or(&event.hatching_type))
+                .filter(|chosen| chosen.summonable)
+            {
+                hatching_type = chosen;
+            }
+        }
 
         if let Some(player) = self.thrown.owner.get_player(&world)
             && let Some(server) = world.server.upgrade()

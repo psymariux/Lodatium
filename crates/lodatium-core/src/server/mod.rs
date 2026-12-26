@@ -11,7 +11,11 @@ use crate::item::registry::ItemRegistry;
 use crate::net::authentication::fetch_mojang_public_keys;
 use crate::net::{ClientPlatform, DisconnectReason, EncryptionError, GameProfile, PlayerConfig};
 use crate::plugin::PluginManager;
+use crate::plugin::api::events::player::player_connection_close::PlayerConnectionCloseEvent;
+use crate::plugin::api::events::server::server_resources_reloaded::ServerResourcesReloadedEvent;
+use crate::plugin::api::events::server::whitelist_toggle::WhitelistToggleEvent;
 use crate::plugin::loader::PluginLoader;
+use crate::plugin::player::async_player_chat::AsyncPlayerChatEvent;
 use crate::plugin::player::player_login::PlayerLoginEvent;
 use crate::plugin::server::server_broadcast::ServerBroadcastEvent;
 use crate::server::tick_rate_manager::ServerTickRateManager;
@@ -1048,7 +1052,22 @@ impl Server {
             .write_world_info(&level_data, &self.basic_config.get_world_path())
     }
 
+    /// Turns the whitelist on or off and tells plugins. Returns the previous value.
+    pub fn set_white_list(self: &Arc<Self>, enabled: bool) -> bool {
+        let previous = self.white_list.swap(enabled, Ordering::Relaxed);
+        if previous != enabled && self.plugin_manager.has_handlers::<WhitelistToggleEvent>() {
+            self.plugin_manager
+                .fire_blocking(self, WhitelistToggleEvent::new(enabled));
+        }
+        previous
+    }
+
     pub fn reload_datapacks(&self, server: &Arc<Self>) {
+        self.reload_datapacks_because(server, "command");
+    }
+
+    /// [`Self::reload_datapacks`], where `cause` tells plugins who asked: `command` or `plugin`.
+    pub(crate) fn reload_datapacks_because(&self, server: &Arc<Self>, cause: &str) {
         let enabled_packs = self.level_info.load().data_packs.enabled.clone();
         let world_path = self.basic_config.get_world_path();
         self.datapack_manager
@@ -1070,6 +1089,14 @@ impl Server {
                     java_client.try_enqueue_packet(data);
                 }
             }
+        }
+
+        if self
+            .plugin_manager
+            .has_handlers::<ServerResourcesReloadedEvent>()
+        {
+            self.plugin_manager
+                .fire_blocking(server, ServerResourcesReloadedEvent::new(cause.to_string()));
         }
     }
 
@@ -1258,7 +1285,18 @@ impl Server {
             advancements.player = Arc::downgrade(&player);
         };
 
-        self.admit_new_player(player, world, config)
+        let profile = player.gameprofile.clone();
+        let address = player.client.address();
+        let simulated = matches!(player.client.as_ref(), ClientPlatform::SimulatedPlayer(_));
+        let admitted = self.admit_new_player(player, world, config);
+        // A refused join never reaches `remove_player`.
+        if admitted.is_none() && !simulated {
+            let server = self.clone();
+            self.spawn_task(async move {
+                crate::net::fire_connection_close(&profile, address, &server).await;
+            });
+        }
+        admitted
     }
 
     fn admit_new_player(
@@ -1448,7 +1486,20 @@ impl Server {
         Ok(Arc::new(SimulatedPlayer::new(player, Arc::downgrade(self))))
     }
 
-    pub fn remove_player(&self, player: &Player) {
+    pub fn remove_player(self: &Arc<Self>, player: &Player) {
+        // Both editions call this once their connection has closed.
+        if !matches!(player.client.as_ref(), ClientPlatform::SimulatedPlayer(_))
+            && self
+                .plugin_manager
+                .has_handlers::<PlayerConnectionCloseEvent>()
+        {
+            let event = PlayerConnectionCloseEvent::new(
+                player.gameprofile.name.clone(),
+                player.gameprofile.id,
+                player.client.address(),
+            );
+            self.plugin_manager.fire_blocking(self, event);
+        }
         if self.telemetry_config.enabled {
             self.telemetry_sessions.record_leave(player);
         }
@@ -1649,6 +1700,37 @@ impl Server {
             world.broadcast_message(&event.message, &event.sender, chat_type, target_name);
         }
         Some((event.message, event.sender))
+    }
+
+    /// Fires [`AsyncPlayerChatEvent`] for a player's chat message.
+    ///
+    /// Returns the accepted message, with the format only if a plugin replaced it,
+    /// or [`None`] if a plugin cancelled the event.
+    pub(crate) async fn fire_async_chat_event(
+        self: &Arc<Self>,
+        player: &Arc<Player>,
+        message: String,
+    ) -> Option<(String, Option<TextComponent>)> {
+        if !self.plugin_manager.has_handlers::<AsyncPlayerChatEvent>() {
+            return Some((message, None));
+        }
+        let format = TextComponent::chat_decorated(
+            &self.advanced_config.chat.format,
+            &player.gameprofile.name,
+            &message,
+        );
+        let event = AsyncPlayerChatEvent {
+            player: player.clone(),
+            message,
+            format: format.clone(),
+            cancelled: false,
+        };
+        let event = self.plugin_manager.fire(self, event).await;
+        if event.cancelled {
+            return None;
+        }
+        let custom_format = (event.format != format).then_some(event.format);
+        Some((event.message, custom_format))
     }
 
     pub fn broadcast_chat_message(
@@ -2166,44 +2248,6 @@ impl Server {
             .tick_times_nanos
             .lock()
             .unwrap_or_else(std::sync::PoisonError::into_inner)
-    }
-
-    pub async fn register_service(self: &Arc<Self>, service_name: String) {
-        let service_event =
-            crate::plugin::api::events::server::service_register::ServiceRegisterEvent::new(
-                service_name,
-            );
-        self.plugin_manager.fire(self, service_event).await;
-    }
-
-    pub async fn unregister_service(self: &Arc<Self>, service_name: String) {
-        let service_event =
-            crate::plugin::api::events::server::service_unregister::ServiceUnregisterEvent::new(
-                service_name,
-            );
-        self.plugin_manager.fire(self, service_event).await;
-    }
-
-    pub async fn tab_complete(self: &Arc<Self>, buffer: String, completions: Vec<String>) {
-        let tab_event = crate::plugin::api::events::server::tab_complete::TabCompleteEvent::new(
-            buffer,
-            completions,
-        );
-        self.plugin_manager.fire(self, tab_event).await;
-    }
-
-    pub async fn enable_plugin(self: &Arc<Self>, plugin_name: String) {
-        let enable_event =
-            crate::plugin::api::events::server::plugin_enable::PluginEnableEvent::new(plugin_name);
-        self.plugin_manager.fire(self, enable_event).await;
-    }
-
-    pub async fn disable_plugin(self: &Arc<Self>, plugin_name: String) {
-        let disable_event =
-            crate::plugin::api::events::server::plugin_disable::PluginDisableEvent::new(
-                plugin_name,
-            );
-        self.plugin_manager.fire(self, disable_event).await;
     }
 }
 

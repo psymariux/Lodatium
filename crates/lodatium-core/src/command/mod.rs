@@ -10,6 +10,7 @@ use crate::block::entities::command_block::CommandBlockEntity;
 pub use crate::command::context::command_source::CommandSource;
 use crate::entity::EntityBase;
 use crate::entity::player::Player;
+use crate::plugin::api::events::server::unknown_command::UnknownCommandEvent;
 use crate::server::Server;
 use crate::world::World;
 use lodatium_data::{
@@ -21,9 +22,42 @@ use lodatium_util::math::vector2::Vector2;
 use lodatium_util::math::vector3::Vector3;
 use lodatium_util::permission::{PermissionDefault, PermissionLvl};
 use lodatium_util::text::TextComponent;
+use lodatium_util::text::color::{Color, NamedColor};
 use lodatium_util::translation::Locale;
 
 pub use lodatium_command::*;
+
+/// `CommandDispatcher::handle_command`, letting plugins answer for a command that does not exist.
+pub fn handle_command(server: &Arc<Server>, source: &CommandSource, input: &str) {
+    let dispatcher = server.command_dispatcher.load();
+    if server.plugin_manager.has_handlers::<UnknownCommandEvent>() {
+        let line = input.strip_prefix('/').unwrap_or(input);
+        let exists = [input, line].iter().any(|line| {
+            let name = line.split_whitespace().next().unwrap_or("");
+            dispatcher.has_command(name) && !dispatcher.is_disabled(name)
+        });
+        if !exists {
+            // Nothing runs for a command that does not exist, this only builds the error.
+            let Err(error) = dispatcher.execute_input(line, source) else {
+                return;
+            };
+            let reply = error.message.clone().color(Color::Named(NamedColor::Red));
+            let event = UnknownCommandEvent::new(
+                source.name.clone(),
+                line.to_string(),
+                Some(reply.clone()),
+            );
+            let event = server.plugin_manager.fire_blocking(server, event);
+            if event.message.as_ref() == Some(&reply) {
+                dispatcher::CommandDispatcher::send_error_to_source(source, error, line);
+            } else if let Some(message) = event.message {
+                source.send_message(message);
+            }
+            return;
+        }
+    }
+    dispatcher.handle_command(source, input);
+}
 
 pub mod argument_builder;
 pub mod argument_types;

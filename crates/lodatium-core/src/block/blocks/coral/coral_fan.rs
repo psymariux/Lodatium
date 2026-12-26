@@ -3,6 +3,7 @@ use crate::{
         BlockBehaviour, BlockIsReplacing, BlockMetadata, CanPlaceAtArgs,
         GetStateForNeighborUpdateArgs, OnPlaceArgs, OnScheduledTickArgs, PlacedArgs,
         blocks::coral::{is_dead_coral, scan_for_water, try_schedule_die_tick},
+        fire_block_fade,
     },
     entity::EntityBase,
 };
@@ -128,8 +129,13 @@ impl BlockBehaviour for CoralFanBlock {
                 props.to_state_id(dead_block)
             };
 
-            args.world
-                .set_block_state(args.position, dead_block_state_id, BlockFlags::NOTIFY_ALL);
+            if fire_block_fade(args.world, args.position) {
+                args.world.set_block_state(
+                    args.position,
+                    dead_block_state_id,
+                    BlockFlags::NOTIFY_ALL,
+                );
+            }
         }
     }
 

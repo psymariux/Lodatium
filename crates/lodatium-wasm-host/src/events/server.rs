@@ -540,6 +540,66 @@ impl ToFromWasmEvent for MapInitializeEvent {
     }
 }
 
+impl super::ToFromWasmEvent
+    for lodatium_core::plugin::api::events::server::unknown_command::UnknownCommandEvent
+{
+    type Wit = crate::lodatium::plugin::event::UnknownCommandEvent;
+
+    fn to_wasm_event(&self, state: &mut PluginHostState) -> Self::Wit {
+        let message = self.message.as_ref().map(|text| {
+            state
+                .add(text.clone())
+                .expect("failed to add text-component resource")
+        });
+        Self::Wit {
+            sender_name: self.sender_name.clone(),
+            command_line: self.command_line.clone(),
+            message,
+        }
+    }
+
+    fn from_wasm_event(data: Self::Wit, state: &mut PluginHostState) -> Self {
+        Self {
+            sender_name: data.sender_name,
+            command_line: data.command_line,
+            message: data
+                .message
+                .map(|text| super::consume_text_component(state, &text)),
+        }
+    }
+}
+
+impl super::ToFromWasmEvent for lodatium_core::plugin::api::events::server::server_resources_reloaded::ServerResourcesReloadedEvent {
+    type Wit = crate::lodatium::plugin::event::ServerResourcesReloadedEvent;
+
+    fn to_wasm_event(&self, _state: &mut PluginHostState) -> Self::Wit {
+
+        Self::Wit { cause: self.cause.clone() }
+    }
+
+    fn from_wasm_event(data: Self::Wit, _state: &mut PluginHostState) -> Self {
+        Self { cause: data.cause }
+    }
+}
+
+impl super::ToFromWasmEvent
+    for lodatium_core::plugin::api::events::server::whitelist_toggle::WhitelistToggleEvent
+{
+    type Wit = crate::lodatium::plugin::event::WhitelistToggleEvent;
+
+    fn to_wasm_event(&self, _state: &mut PluginHostState) -> Self::Wit {
+        Self::Wit {
+            enabled: self.enabled,
+        }
+    }
+
+    fn from_wasm_event(data: Self::Wit, _state: &mut PluginHostState) -> Self {
+        Self {
+            enabled: data.enabled,
+        }
+    }
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;

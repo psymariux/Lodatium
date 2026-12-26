@@ -114,7 +114,7 @@ pub fn tick_overworld_conversion(
     mob: &dyn Mob,
     data: &AbstractPiglinData,
     play_converted_sound: impl FnOnce(),
-    finish_conversion: impl FnOnce(),
+    finish_conversion: impl FnOnce() -> bool,
 ) {
     let mob_entity = mob.get_mob_entity();
     if !mob_entity.living_entity.is_alive() {
@@ -128,18 +128,30 @@ pub fn tick_overworld_conversion(
             if world.level_info.load().difficulty != Difficulty::Peaceful {
                 play_converted_sound();
             }
-            finish_conversion();
+            if !finish_conversion() {
+                // Starts over, so a refused conversion is not retried every tick.
+                data.set_time_in_overworld(0);
+            }
         }
     } else {
         data.set_time_in_overworld(0);
     }
 }
 
-pub fn finish_zombification(mob: &dyn Mob) {
-    conversion::convert_to(
+/// `before` runs once the conversion is approved, while `mob` still has its items.
+pub fn finish_zombification(mob: &dyn Mob, before: impl FnOnce()) -> bool {
+    const REASON: &str = "PIGLIN_ZOMBIFIED";
+    conversion::convert_to_if(
         mob,
         &EntityType::ZOMBIFIED_PIGLIN,
-        ConversionParams::single(true, true),
+        ConversionParams::single(true, true, REASON),
+        |zombified| {
+            let approved = conversion::approve_transform(mob, zombified, REASON);
+            if approved {
+                before();
+            }
+            approved
+        },
         |zombified| {
             zombified.get_mob_entity().living_entity.add_effect(Effect {
                 effect_type: &StatusEffect::NAUSEA,
@@ -151,5 +163,6 @@ pub fn finish_zombification(mob: &dyn Mob) {
                 blend: false,
             });
         },
-    );
+    )
+    .is_some()
 }

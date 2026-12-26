@@ -1,3 +1,4 @@
+use crate::block::blocks::anvil::{AnvilBlock, AnvilUse};
 use crate::world::portal::TeleportTransition;
 pub mod advancement;
 pub mod client_move;
@@ -17,9 +18,27 @@ use std::sync::atomic::{AtomicBool, AtomicI8, AtomicI32, AtomicU8, AtomicU32, Or
 use std::sync::{Arc, Mutex, Weak};
 use std::time::{Duration, Instant};
 
+use crate::block::entities::lectern::LecternBlockEntity;
 use crate::entity::ai::brain::memory::codec::{block_pos_from_tag, block_pos_to_tag};
 use crate::entity::passive::abstract_horse::player_jump_pending_scale;
+use crate::plugin::api::events::Payload;
 use crate::plugin::api::events::enchantment::{EnchantItemEvent, PrepareItemEnchantEvent};
+use crate::plugin::api::events::player::{
+    player_armor_change::PlayerArmorChangeEvent, player_chunk_load::PlayerChunkLoadEvent,
+    player_chunk_unload::PlayerChunkUnloadEvent,
+    player_client_loaded_world::PlayerClientLoadedWorldEvent,
+    player_deep_sleep::PlayerDeepSleepEvent,
+    player_inventory_slot_change::PlayerInventorySlotChangeEvent,
+    player_item_cooldown::PlayerItemCooldownEvent,
+    player_launch_projectile::PlayerLaunchProjectileEvent,
+    player_lectern_page_change::PlayerLecternPageChangeEvent,
+    player_loom_pattern_select::PlayerLoomPatternSelectEvent,
+    player_post_respawn::PlayerPostRespawnEvent,
+    player_start_spectating_entity::PlayerStartSpectatingEntityEvent,
+    player_stonecutter_recipe_select::PlayerStonecutterRecipeSelectEvent,
+    player_stop_spectating_entity::PlayerStopSpectatingEntityEvent, player_trade::PlayerTradeEvent,
+    pre_player_attack_entity::PrePlayerAttackEntityEvent,
+};
 use crate::world::scoreboard::{BedrockScoreboard, Scoreboard, criteria::ObjectiveCriterion};
 use advancement::PlayerAdvancement;
 use arc_swap::ArcSwap;
@@ -29,7 +48,11 @@ use crossbeam::queue::SegQueue;
 type PendingKills = SegQueue<advancement::trigger::AdvancementTrigger>;
 use lodatium_data::dimension::Dimension;
 use lodatium_inventory::Inventory;
+use lodatium_inventory::lectern_screen_handler::LecternScreenHandler;
+use lodatium_inventory::loom_screen_handler::LoomScreenHandler;
+use lodatium_inventory::merchant::merchant_screen_handler::{MerchantScreenHandler, TradeTerms};
 use lodatium_inventory::player::ender_chest_inventory::EnderChestInventory;
+use lodatium_inventory::stonecutter_screen_handler::StonecutterScreenHandler;
 use lodatium_protocol::RawPacket;
 use lodatium_protocol::bedrock::client::play_status::CPlayStatus;
 use lodatium_protocol::bedrock::client::set_time::CSetTime;
@@ -56,6 +79,59 @@ use lodatium_world::chunk::ChunkData;
 use tokio::task::JoinHandle;
 use tracing::{debug, warn};
 use uuid::Uuid;
+
+/// A container button that selects something plugins hear about.
+enum ButtonChoice {
+    /// Old and new lectern page.
+    Page(i32, i32),
+    /// The selectable banner patterns and the clicked one.
+    Pattern(Vec<String>, usize),
+    /// The stonecutter results and the clicked one.
+    Recipe(Vec<String>, usize),
+}
+
+impl ButtonChoice {
+    // `LecternScreenHandler` button ids.
+    const PREVIOUS_PAGE: i32 = 1;
+    const NEXT_PAGE: i32 = 2;
+    const JUMP_TO_PAGE: i32 = 100;
+
+    /// `None` when the click selects nothing new.
+    fn read(handler: &dyn std::any::Any, button: i32) -> Option<Self> {
+        let index = usize::try_from(button).ok();
+        if let Some(lectern) = handler.downcast_ref::<LecternScreenHandler>() {
+            let old = lectern.controller().current_page();
+            let last = LecternBlockEntity::page_count_of(&lectern.current_book()) - 1;
+            let new = match button {
+                Self::PREVIOUS_PAGE => old - 1,
+                Self::NEXT_PAGE => old + 1,
+                Self::JUMP_TO_PAGE.. => button - Self::JUMP_TO_PAGE,
+                _ => return None,
+            }
+            .clamp(0, last.max(0));
+            (new != old).then_some(Self::Page(old, new))
+        } else if let Some(loom) = handler.downcast_ref::<LoomScreenHandler>() {
+            index
+                .filter(|index| *index < loom.selectable_patterns.len())
+                .map(|index| Self::Pattern(loom.selectable_patterns.clone(), index))
+        } else if let Some(stonecutter) = handler.downcast_ref::<StonecutterScreenHandler>() {
+            let recipes: Vec<String> = stonecutter
+                .get_available_recipes(&stonecutter.input_inventory.get_stack(0))
+                .into_iter()
+                .map(|recipe| recipe.result_id)
+                .collect();
+            let selected = stonecutter
+                .state
+                .selected_recipe_index
+                .load(Ordering::Relaxed);
+            index
+                .filter(|index| *index < recipes.len() && button != selected)
+                .map(|index| Self::Recipe(recipes, index))
+        } else {
+            None
+        }
+    }
+}
 
 #[derive(Clone, Debug)]
 pub enum CustomScoreboard {
@@ -339,10 +415,10 @@ use lodatium_protocol::java::client::play::{
     CEntityAnimation, CEntityPositionSync, CEntityVelocity, CGameEvent, CHurtAnimation,
     CItemCooldown, CMapItemData, COpenBook, COpenMountScreen, COpenScreen, COpenSignEditor,
     CParticle, CPlayServerLinks, CPlayerAbilities, CPlayerInfoUpdate, CPlayerPosition,
-    CPlayerSpawnPosition, CRespawn, CSetCamera, CSetContainerContent, CSetContainerProperty,
-    CSetContainerSlot, CSetCursorItem, CSetExperience, CSetHealth, CSetPlayerInventory,
-    CSetSelectedSlot, CSoundEffect, CStopSound, CSubtitle, CSystemChatMessage, CTabList,
-    CTitleAnimation, CTitleText, CUnloadChunk, CUpdateTime, GameEvent, MapIcon, MapPatch,
+    CPlayerSpawnPosition, CRemovePlayerInfo, CRespawn, CSetCamera, CSetContainerContent,
+    CSetContainerProperty, CSetContainerSlot, CSetCursorItem, CSetExperience, CSetHealth,
+    CSetPlayerInventory, CSetSelectedSlot, CSoundEffect, CStopSound, CSubtitle, CSystemChatMessage,
+    CTabList, CTitleAnimation, CTitleText, CUnloadChunk, CUpdateTime, GameEvent, MapIcon, MapPatch,
     PlayerAction, PlayerInfoFlags, PlayerSpawnData, PreviousMessage, Statistic,
 };
 use lodatium_protocol::java::server::play::{
@@ -379,7 +455,9 @@ use crate::plugin::player::inventory_interact::InventoryClickEvent;
 use crate::plugin::player::item_held::PlayerItemHeldEvent;
 use crate::plugin::player::player_change_world::PlayerChangeWorldEvent;
 use crate::plugin::player::player_gamemode_change::PlayerGamemodeChangeEvent;
+use crate::plugin::player::player_hide_entity::PlayerHideEntityEvent;
 use crate::plugin::player::player_permission_check::PlayerPermissionCheckEvent;
+use crate::plugin::player::player_show_entity::PlayerShowEntityEvent;
 use crate::plugin::player::player_teleport::{PlayerTeleportEvent, TeleportCause};
 use crate::plugin::player::player_transfer::PlayerTransferEvent;
 use crate::plugin::server::packet::PacketSentEvent;
@@ -722,6 +800,12 @@ pub struct Player {
     pub last_death_location: std::sync::Mutex<Option<(ResourceLocation, BlockPos)>>,
     /// The player's sleep status
     pub sleeping_since: AtomicCell<Option<u8>>,
+    /// A plugin refused the deep sleep of the current rest.
+    deep_sleep_cancelled: AtomicBool,
+    /// Tells the item registry that a plugin cancelled a launch, so no cooldown starts.
+    pub(crate) launch_cancelled: AtomicBool,
+    /// The inventory as plugins last saw it, `None` while none listens.
+    reported_inventory: Mutex<Option<Vec<ItemStack>>>,
     /// Head position of the bed the player is currently sleeping in.
     pub sleeping_bed_pos: AtomicCell<Option<BlockPos>>,
     /// Whether the player is ignored when calculating the percentage of sleeping players needed to skip the night.
@@ -1134,6 +1218,9 @@ impl Player {
             respawn_point: std::sync::Mutex::new(None),
             last_death_location: std::sync::Mutex::new(None),
             sleeping_since: AtomicCell::new(None),
+            deep_sleep_cancelled: AtomicBool::new(false),
+            launch_cancelled: AtomicBool::new(false),
+            reported_inventory: Mutex::new(None),
             sleeping_bed_pos: AtomicCell::new(None),
             sleeping_ignored: AtomicBool::new(false),
             firing_bed_leave_event: AtomicBool::new(false),
@@ -1334,13 +1421,150 @@ impl Player {
         self.try_send_client_packet(&CTabList::new(header, footer));
     }
 
+    /// Fires the event built by `event`, or returns `None` without building it when no plugin
+    /// listens. See `World::plugin_event`.
+    pub(crate) fn plugin_event<E: Payload + 'static>(
+        &self,
+        event: impl FnOnce(Arc<Self>) -> E,
+    ) -> Option<E> {
+        let world = self.world();
+        let server = world.server.upgrade()?;
+        if !server.plugin_manager.has_handlers::<E>() {
+            return None;
+        }
+        let player = world.get_player_by_uuid(self.gameprofile.id)?;
+        Some(server.plugin_manager.fire_blocking(&server, event(player)))
+    }
+
+    /// Fires the spectating event for a camera change, `None` being the player itself.
+    /// Returns `false` when a plugin cancels it.
+    pub(crate) fn allows_camera_change(&self, target: Option<i32>) -> bool {
+        let current = self.camera_target_id.load();
+        let target = target.filter(|id| *id != self.entity_id());
+        if current == target {
+            return true;
+        }
+        if let Some(target) = target {
+            let current = current.unwrap_or_else(|| self.entity_id());
+            return self
+                .plugin_event(|player| {
+                    PlayerStartSpectatingEntityEvent::new(player, current, target)
+                })
+                .is_none_or(|event| !event.cancelled);
+        }
+        current
+            .and_then(|current| {
+                self.plugin_event(|player| PlayerStopSpectatingEntityEvent::new(player, current))
+            })
+            .is_none_or(|event| !event.cancelled)
+    }
+
+    /// Sends both hand slots again, after a plugin cancelled a use the client predicted.
+    pub(crate) fn resync_hands(&self) {
+        for slot in [
+            self.inventory.get_selected_slot() as usize,
+            PlayerInventory::OFF_HAND_SLOT,
+        ] {
+            self.sync_hand_slot(slot, self.inventory.get_slot(slot));
+        }
+    }
+
+    /// Whether plugins let `item` launch the projectile.
+    pub(crate) fn allows_projectile_launch(&self, item: &ItemStack, projectile_id: i32) -> bool {
+        let cancelled = self
+            .plugin_event(|player| {
+                PlayerLaunchProjectileEvent::new(player, item.clone(), projectile_id)
+            })
+            .is_some_and(|event| event.cancelled);
+        if cancelled {
+            self.launch_cancelled.store(true, Ordering::Relaxed);
+            self.resync_hands();
+        }
+        !cancelled
+    }
+
+    /// Fires the slot and armor events for what changed since the last tick.
+    fn report_inventory_changes(&self) {
+        let Some(server) = self.world().server.upgrade() else {
+            return;
+        };
+        let listening = server
+            .plugin_manager
+            .has_handlers::<PlayerInventorySlotChangeEvent>()
+            || server
+                .plugin_manager
+                .has_handlers::<PlayerArmorChangeEvent>();
+        let current = listening.then(|| {
+            (0..=PlayerInventory::OFF_HAND_SLOT)
+                .map(|slot| self.inventory.get_slot(slot))
+                .collect::<Vec<_>>()
+        });
+        let previous = std::mem::replace(
+            &mut *self
+                .reported_inventory
+                .lock()
+                .unwrap_or_else(std::sync::PoisonError::into_inner),
+            current.clone(),
+        );
+        let (Some(previous), Some(current)) = (previous, current) else {
+            return;
+        };
+        for (slot, (old, new)) in previous.into_iter().zip(current).enumerate() {
+            if old.are_equal(&new) {
+                continue;
+            }
+            let armor = match self.inventory.equipment_slots.get(&slot) {
+                Some(EquipmentSlot::Feet(_)) => Some("feet"),
+                Some(EquipmentSlot::Legs(_)) => Some("legs"),
+                Some(EquipmentSlot::Chest(_)) => Some("chest"),
+                Some(EquipmentSlot::Head(_)) => Some("head"),
+                _ => None,
+            };
+            if let Some(armor) = armor {
+                self.plugin_event(|player| {
+                    PlayerArmorChangeEvent::new(player, armor.to_string(), old.clone(), new.clone())
+                });
+            }
+            self.plugin_event(|player| {
+                PlayerInventorySlotChangeEvent::new(player, slot as i32, old, new)
+            });
+        }
+    }
+
+    /// The chunk sender runs under a lock, so it only records what the client forgot.
+    fn report_forgotten_chunks(&self) {
+        let forgotten = self.chunk_sender.try_lock().map_or_else(
+            |_| Vec::new(),
+            |mut sender| std::mem::take(&mut sender.forgotten),
+        );
+        for chunk in forgotten {
+            self.plugin_event(|player| PlayerChunkUnloadEvent::new(player, chunk.x, chunk.y));
+        }
+    }
+
+    /// [`Self::start_cooldown`] for a use in game, which plugins may change or cancel.
+    pub(crate) fn start_item_cooldown(&self, group: String, duration: i32) {
+        let duration = match self
+            .plugin_event(|player| PlayerItemCooldownEvent::new(player, group.clone(), duration))
+        {
+            Some(event) if event.cancelled => {
+                // The client started its own cooldown.
+                self.try_send_client_packet(&CItemCooldown::new(group, VarInt(0)));
+                return;
+            }
+            Some(event) => event.cooldown_ticks.max(0),
+            None => duration,
+        };
+        self.start_cooldown(group, duration);
+    }
+
     pub(crate) fn apply_use_cooldown(&self, stack: &ItemStack) {
         if let Some(cooldown) = stack.get_use_cooldown() {
             let group = cooldown
                 .cooldown_group
                 .clone()
                 .unwrap_or_else(|| stack.item.registry_key.to_string());
-            self.start_cooldown(group, (cooldown.seconds * 20.0) as i32);
+            self.start_item_cooldown(group, (cooldown.seconds * 20.0) as i32);
         }
     }
 
@@ -1502,6 +1726,9 @@ impl Player {
             world
                 .entity_tracker
                 .update_player_chunks(&player, world, chunks);
+            for chunk in chunks {
+                world.plugin_event(|| PlayerChunkLoadEvent::new(player.clone(), chunk.x, chunk.y));
+            }
         }
     }
 
@@ -1886,6 +2113,14 @@ impl Player {
         let victim_entity = victim.get_entity();
         let attacker_entity = &self.living_entity.entity;
         let config = &server.advanced_config.pvp;
+        if self
+            .plugin_event(|player| {
+                PrePlayerAttackEntityEvent::new(player, victim_entity.entity_id, true)
+            })
+            .is_some_and(|event| event.cancelled)
+        {
+            return;
+        }
 
         let is_spin_attack = self.living_entity.is_auto_spin_attack();
         let spin_weapon = if is_spin_attack {
@@ -1917,30 +2152,12 @@ impl Player {
             self.living_entity
                 .get_attribute_value(&Attributes::ATTACK_DAMAGE)
         };
-        let base_attack_speed = 4.0;
-
         let mut damage_multiplier = 1.0;
-        let mut add_speed = 0.0;
         let mut extra_ench_damage = 0.0;
         let mut knockback_level = 0u32;
 
         {
             let stack = &item_stack;
-            if stack.is_empty() {
-                // Vanilla fist: base_attack_speed = -2.4
-                add_speed = -2.4;
-            } else if let Some(modifiers) = stack.get_data_component::<AttributeModifiersImpl>() {
-                // Only attack speed is read from the item here.
-                // Attack damage is already  part of `base_damage` via the held item's live
-                // ATTACK_DAMAGE modifier, re-adding it here would double it.
-                for item_mod in modifiers.attribute_modifiers.iter() {
-                    if item_mod.operation == Operation::AddValue
-                        && item_mod.id == "minecraft:base_attack_speed"
-                    {
-                        add_speed = item_mod.amount;
-                    }
-                }
-            }
             knockback_level +=
                 crate::enchantment::EnchantmentHelper::modify_melee_knockback(stack, 0.0) as u32;
             if let Some(enchantments) = stack.get_data_component::<EnchantmentsImpl>() {
@@ -1954,7 +2171,7 @@ impl Player {
             }
         }
 
-        let attack_speed = base_attack_speed + add_speed;
+        let attack_speed = Self::attack_speed(&item_stack);
 
         let is_bedrock = matches!(self.client.as_ref(), ClientPlatform::Bedrock(_));
         if !is_bedrock
@@ -2780,6 +2997,7 @@ impl Player {
         self.get_entity().set_velocity(Vector3::default());
 
         self.sleeping_since.store(Some(0));
+        self.deep_sleep_cancelled.store(false, Ordering::Relaxed);
         self.sleeping_bed_pos.store(Some(bed_head_pos));
         self.reset_custom_stat(statistics::CustomStatistic::TimeSinceRest);
         // Vanilla `connection.teleport` in `ServerPlayer.startSleeping`.
@@ -3045,6 +3263,9 @@ impl Player {
 
     #[must_use]
     pub fn get_sleep_timer(&self) -> u8 {
+        if self.deep_sleep_cancelled.load(Ordering::Relaxed) {
+            return 0;
+        }
         self.sleeping_since.load().unwrap_or(0)
     }
 
@@ -3631,6 +3852,8 @@ impl Player {
         }
         self.tick_shoulders();
         self.living_entity.report_equipment_changes(self);
+        self.report_inventory_changes();
+        self.report_forgotten_chunks();
 
         // Vanilla ServerGamePacketListenerImpl#tick: floating player and vehicle kicks.
         if let ClientPlatform::Java(client) = self.client.as_ref() {
@@ -3768,6 +3991,8 @@ impl Player {
                     }
                 } else {
                     // Target no longer exists, reset camera back to player
+                    // Forced: a cancel cannot keep the camera on nothing.
+                    self.allows_camera_change(None);
                     self.camera_target_id.store(None);
                     self.try_send_client_packet(&CSetCamera::new(self.entity_id().into()));
                 }
@@ -3958,6 +4183,13 @@ impl Player {
             .fetch_add(1, Ordering::Relaxed);
         if let Some(sleeping_since) = self.sleeping_since.load() {
             if self.is_sleeping() {
+                if sleeping_since.saturating_add(1) == Self::FULL_SLEEP_TICKS
+                    && self
+                        .plugin_event(PlayerDeepSleepEvent::new)
+                        .is_some_and(|event| event.cancelled)
+                {
+                    self.deep_sleep_cancelled.store(true, Ordering::Relaxed);
+                }
                 self.sleeping_since.store(Some(
                     sleeping_since.saturating_add(1).min(Self::FULL_SLEEP_TICKS),
                 ));
@@ -4053,7 +4285,8 @@ impl Player {
             }
 
             if tick_count % 10 == 0 && self.hunger_manager.level.load() < 20 {
-                self.hunger_manager.add_hunger(1);
+                self.hunger_manager
+                    .add_hunger(1, |level| HungerManager::approve_level(self, level));
             }
         }
 
@@ -4563,6 +4796,35 @@ impl Player {
         if self.living_entity.health.load() <= 0.0 {
             self.send_bedrock_respawn_state(RespawnState::SearchingForSpawn);
         }
+    }
+
+    /// Attacks per second with `stack` in the main hand.
+    fn attack_speed(stack: &ItemStack) -> f64 {
+        let base_attack_speed = 4.0;
+        if stack.is_empty() {
+            // Vanilla fist: base_attack_speed = -2.4
+            return base_attack_speed - 2.4;
+        }
+        let mut add_speed = 0.0;
+        // Only attack speed is read from the item here. Attack damage already comes from the
+        // held item's live ATTACK_DAMAGE modifier.
+        if let Some(modifiers) = stack.get_data_component::<AttributeModifiersImpl>() {
+            for item_mod in modifiers.attribute_modifiers.iter() {
+                if item_mod.operation == Operation::AddValue
+                    && item_mod.id == "minecraft:base_attack_speed"
+                {
+                    add_speed = item_mod.amount;
+                }
+            }
+        }
+        base_attack_speed + add_speed
+    }
+
+    /// Vanilla `getAttackStrengthScale(0.5)` for the held item, from `0.0` to `1.0`.
+    #[must_use]
+    pub fn attack_cooldown(&self, tps: f64) -> f64 {
+        let attack_speed = Self::attack_speed(&self.inventory().held_item());
+        self.get_attack_cooldown_progress(tps, 0.5, attack_speed)
     }
 
     pub fn get_attack_cooldown_progress(&self, tps: f64, base_time: f64, attack_speed: f64) -> f64 {
@@ -5442,18 +5704,91 @@ impl Player {
         self.respawn_location.load()
     }
 
-    pub fn hide_player(&self, other_id: uuid::Uuid) {
-        self.hidden_players
-            .lock()
-            .unwrap_or_else(std::sync::PoisonError::into_inner)
-            .insert(other_id);
+    pub fn hide_player(self: &Arc<Self>, other_id: uuid::Uuid) {
+        self.set_player_hidden(other_id, true);
     }
 
-    pub fn show_player(&self, other_id: uuid::Uuid) {
-        self.hidden_players
-            .lock()
-            .unwrap_or_else(std::sync::PoisonError::into_inner)
-            .remove(&other_id);
+    pub fn show_player(self: &Arc<Self>, other_id: uuid::Uuid) {
+        self.set_player_hidden(other_id, false);
+    }
+
+    /// Bukkit's `hidePlayer` and `showPlayer`. The tracker reads the set when it pairs.
+    fn set_player_hidden(self: &Arc<Self>, other_id: uuid::Uuid, hidden: bool) {
+        if other_id == self.gameprofile.id || self.can_see(&other_id) != hidden {
+            return;
+        }
+        let world = self.world();
+        let server = world.server.upgrade();
+        let other = server
+            .as_ref()
+            .and_then(|server| server.get_player_by_uuid(other_id));
+        if let (Some(server), Some(other)) = (&server, &other) {
+            let player = self.clone();
+            let entity_id = other.entity_id();
+            let cancelled = if hidden {
+                let event = PlayerHideEntityEvent {
+                    player,
+                    entity_id,
+                    cancelled: false,
+                };
+                server.plugin_manager.fire_blocking(server, event).cancelled
+            } else {
+                let event = PlayerShowEntityEvent {
+                    player,
+                    entity_id,
+                    cancelled: false,
+                };
+                server.plugin_manager.fire_blocking(server, event).cancelled
+            };
+            if cancelled {
+                return;
+            }
+            // The tab entry goes back before the spawn, or the client drops the spawn.
+            if !hidden {
+                match self.client.as_ref() {
+                    ClientPlatform::Java(client) => World::enqueue_java_player_list_snapshot(
+                        server,
+                        client,
+                        std::slice::from_ref(other),
+                        server.basic_config.allow_chat_reports,
+                    ),
+                    ClientPlatform::Bedrock(client) => World::enqueue_bedrock_player_list_entry(
+                        server,
+                        client,
+                        other,
+                        &other.bedrock_player_list(),
+                    ),
+                    ClientPlatform::SimulatedPlayer(_) => {}
+                }
+            }
+        }
+        {
+            let mut hidden_players = self
+                .hidden_players
+                .lock()
+                .unwrap_or_else(std::sync::PoisonError::into_inner);
+            if hidden {
+                hidden_players.insert(other_id);
+            } else {
+                hidden_players.remove(&other_id);
+            }
+        }
+        let Some(other) = other else {
+            return;
+        };
+        if let Some(tracked) = world.entity_tracker.get_tracked_entity(other.entity_id()) {
+            if hidden {
+                tracked.remove_player(self);
+            } else {
+                tracked.update_player(self, &world);
+            }
+        }
+        if hidden {
+            self.try_enqueue_packet_editioned(
+                &CRemovePlayerInfo::new(&[other_id]),
+                &other.bedrock_player_list_removal(),
+            );
+        }
     }
 
     pub fn can_see(&self, other_id: &uuid::Uuid) -> bool {
@@ -5498,6 +5833,17 @@ impl Player {
 
     pub fn set_total_experience(&self, points: i32) {
         self.set_experience_points(points);
+    }
+
+    /// Vanilla `totalExperience`, saved as `XpTotal`.
+    #[must_use]
+    pub fn experience_total(&self) -> i32 {
+        self.experience_total.load(Ordering::Relaxed)
+    }
+
+    /// Sets only the total. The level and the bar stay as they are.
+    pub fn set_experience_total(&self, total: i32) {
+        self.experience_total.store(total.max(0), Ordering::Relaxed);
     }
 
     // --- Item Cooldown System ---
@@ -5629,7 +5975,7 @@ impl Player {
         closest_entity
     }
 
-    pub async fn unload_watched_chunks(&self, world: &Arc<World>) {
+    pub async fn unload_watched_chunks(self: &Arc<Self>, world: &Arc<World>) {
         let radial_chunks = self.watched_section.load().all_chunks_within();
         let level = &world.level;
         let chunks_to_clean = level.mark_chunks_as_not_watched(radial_chunks);
@@ -5644,6 +5990,14 @@ impl Player {
         for chunk in &chunks_to_clean {
             self.send_client_packet(&CUnloadChunk::new(chunk.x, chunk.y))
                 .await;
+            if let Some(server) = world.server.upgrade()
+                && server
+                    .plugin_manager
+                    .has_handlers::<PlayerChunkUnloadEvent>()
+            {
+                let event = PlayerChunkUnloadEvent::new(self.clone(), chunk.x, chunk.y);
+                server.plugin_manager.fire(&server, event).await;
+            }
         }
 
         self.watched_section.store(Cylindrical::new(
@@ -7114,9 +7468,24 @@ impl Player {
         self.client.address().to_string()
     }
 
+    /// `World::respawn_player` for a dead player, then tells plugins it is done.
+    pub(crate) async fn respawn_after_death(self: &Arc<Self>) {
+        self.world().respawn_player(self, false).await;
+        // Still dead: the respawn was given up.
+        if self.living_entity.health.load() > 0.0
+            && let Some(server) = self.world().server.upgrade()
+            && server
+                .plugin_manager
+                .has_handlers::<PlayerPostRespawnEvent>()
+        {
+            let event = PlayerPostRespawnEvent::new(self.clone(), self.position());
+            server.plugin_manager.fire(&server, event).await;
+        }
+    }
+
     pub async fn respawn(self: &Arc<Self>) {
         self.reset_mining();
-        self.world().respawn_player(self, false).await;
+        self.respawn_after_death().await;
         // The client rebuilt its attribute state on respawn, so send the held
         // weapon modifiers again.
         crate::entity::attributes::send_attribute_updates_for_living(
@@ -7268,6 +7637,9 @@ impl Player {
             let timeout = self.client_loaded_timeout.load(Ordering::Relaxed);
             self.client_loaded_timeout
                 .store(timeout.saturating_sub(1), Ordering::Relaxed);
+            if timeout == 1 {
+                self.plugin_event(|player| PlayerClientLoadedWorldEvent::new(player, true));
+            }
         }
     }
 
@@ -7417,6 +7789,8 @@ impl Player {
         }
 
         if gamemode != GameMode::Spectator && self.camera_target_id.load().is_some() {
+            // Forced: only spectators can watch through another entity.
+            self.allows_camera_change(None);
             self.camera_target_id.store(None);
             self.try_send_client_packet(&CSetCamera::new(self.entity_id().into()));
         }
@@ -9001,6 +9375,28 @@ impl Player {
             .lock()
             .unwrap_or_else(std::sync::PoisonError::into_inner)
             .clone();
+
+        // Asked before the screen handler is locked, so a plugin can read the inventory.
+        let trade = server
+            .plugin_manager
+            .has_handlers::<PlayerTradeEvent>()
+            .then(|| {
+                let button = i32::from(packet.button);
+                self.pending_click_trade(&screen_handler_arc, slot.into(), button, &packet.mode)
+            })
+            .flatten();
+        let trade_terms = if let Some((merchant_id, offer, _)) = &trade {
+            let Some(terms) = self.approve_trade(*merchant_id, *offer) else {
+                cancel_screen();
+                return;
+            };
+            Some(terms)
+        } else {
+            None
+        };
+        let shift_click = packet.mode == SlotActionType::QuickMove;
+        let button = i32::from(packet.button);
+
         let mut screen_handler = screen_handler_arc
             .lock()
             .unwrap_or_else(std::sync::PoisonError::into_inner);
@@ -9011,6 +9407,13 @@ impl Player {
                 .revision
                 .load(Ordering::Relaxed) as i32);
 
+        if let Some(terms) = trade_terms
+            && let Some(merchant) = screen_handler
+                .as_any_mut()
+                .downcast_mut::<MerchantScreenHandler>()
+        {
+            merchant.approve_trade(terms);
+        }
         screen_handler.disable_sync();
         screen_handler.on_slot_click(
             i32::from(slot),
@@ -9031,6 +9434,104 @@ impl Player {
         } else {
             screen_handler.send_content_updates();
         }
+
+        let traded = screen_handler
+            .as_any_mut()
+            .downcast_mut::<MerchantScreenHandler>()
+            .is_some_and(MerchantScreenHandler::finish_approved_trade);
+        drop(screen_handler);
+        if traded
+            && shift_click
+            && let Some((_, _, result)) = trade
+        {
+            self.repeat_trade(&screen_handler_arc, button, &result);
+        }
+    }
+
+    /// Fires `PlayerTradeEvent`. `None`: a plugin cancelled, else what the trade changes.
+    pub(crate) fn approve_trade(&self, merchant_id: i32, offer: usize) -> Option<TradeTerms> {
+        let event = self.plugin_event(|player| {
+            PlayerTradeEvent::new(player, merchant_id, offer as i32, true, true)
+        });
+        match event {
+            None => Some(TradeTerms::default()),
+            Some(event) => (!event.cancelled).then_some(TradeTerms {
+                increase_uses: event.increase_uses,
+                reward_exp: event.reward_exp,
+            }),
+        }
+    }
+
+    /// The merchant, offer and result of the trade this click would complete.
+    fn pending_click_trade(
+        &self,
+        screen: &SharedScreenHandler,
+        slot: i32,
+        button: i32,
+        mode: &SlotActionType,
+    ) -> Option<(i32, usize, ItemStack)> {
+        let mut screen = screen
+            .lock()
+            .unwrap_or_else(std::sync::PoisonError::into_inner);
+        let merchant = screen
+            .as_any_mut()
+            .downcast_mut::<MerchantScreenHandler>()?;
+        let merchant_id = merchant.merchant_id?;
+        let (offer, result) = merchant.trade_for_click(slot, button, mode, self)?;
+        Some((merchant_id, offer, result))
+    }
+
+    /// Wears down the anvil at `pos` after a use, unless a plugin refuses.
+    pub(crate) fn damage_anvil(&self, world: &Arc<World>, pos: BlockPos) {
+        let state_id = world.get_block_state_id(&pos);
+        if !lodatium_data::Block::from_state_id(state_id)
+            .has_tag(&lodatium_data::tag::Block::MINECRAFT_ANVIL)
+        {
+            return;
+        }
+        let (new_state, sound) = match AnvilBlock::damage_from_use(self, pos, state_id) {
+            AnvilUse::Cancelled => return,
+            AnvilUse::Damaged(new_state) => {
+                (new_state, lodatium_data::world::WorldEvent::SoundAnvilUsed)
+            }
+            AnvilUse::Broken => (
+                lodatium_data::BlockStateId::AIR,
+                lodatium_data::world::WorldEvent::SoundAnvilBroken,
+            ),
+        };
+        world.set_block_state(
+            &pos,
+            new_state,
+            lodatium_world::world::BlockFlags::NOTIFY_ALL,
+        );
+        world.sync_world_event(sound, pos, 0);
+    }
+
+    /// The rest of a shift click on a trade result, each trade approved with no lock held.
+    fn repeat_trade(&self, screen: &SharedScreenHandler, button: i32, result: &ItemStack) {
+        let mode = SlotActionType::QuickMove;
+        while let Some((merchant_id, offer, next)) =
+            self.pending_click_trade(screen, 2, button, &mode)
+            // Vanilla stops once the result slot offers something else.
+            && next.are_items_and_components_equal(result)
+        {
+            let terms = self.approve_trade(merchant_id, offer);
+            let mut screen = screen
+                .lock()
+                .unwrap_or_else(std::sync::PoisonError::into_inner);
+            let Some(terms) = terms else {
+                screen.cancel();
+                return;
+            };
+            let Some(merchant) = screen.as_any_mut().downcast_mut::<MerchantScreenHandler>() else {
+                return;
+            };
+            merchant.approve_trade(terms);
+            merchant.on_slot_click(2, button, mode.clone(), self);
+            if !merchant.finish_approved_trade() {
+                return;
+            }
+        }
     }
 
     /// Handles when the player clicks a button in a container (e.g. Enchantment Table)
@@ -9041,6 +9542,12 @@ impl Player {
             .unwrap_or_else(std::sync::PoisonError::into_inner)
             .clone();
 
+        let Some(button_id) =
+            self.fire_button_events(&screen_handler_arc, packet.window_id.0, packet.button_id.0)
+        else {
+            return;
+        };
+
         let lectern_take = {
             let mut screen_handler = screen_handler_arc
                 .lock()
@@ -9050,7 +9557,7 @@ impl Player {
                 return;
             }
 
-            if packet.button_id.0
+            if button_id
                 == lodatium_inventory::lectern_screen_handler::LecternScreenHandler::TAKE_BOOK_BUTTON_ID
                 && let Some(lectern) = screen_handler
                     .as_any()
@@ -9062,7 +9569,7 @@ impl Player {
                 }
                 Some((lectern.controller(), book))
             } else {
-                screen_handler.on_button_click(self, packet.button_id.0);
+                screen_handler.on_button_click(self, button_id);
                 return;
             }
         };
@@ -9088,7 +9595,87 @@ impl Player {
             if i32::from(screen_handler.sync_id()) != packet.window_id.0 {
                 return;
             }
-            screen_handler.on_button_click(self, packet.button_id.0);
+            screen_handler.on_button_click(self, button_id);
+        }
+    }
+
+    /// Fires the event of the selection or page turn that `button` makes. Returns the button to
+    /// click, which a plugin may have changed, or `None` when it cancelled.
+    fn fire_button_events(
+        &self,
+        screen: &SharedScreenHandler,
+        window_id: i32,
+        button: i32,
+    ) -> Option<i32> {
+        let choice = {
+            let handler = screen
+                .lock()
+                .unwrap_or_else(std::sync::PoisonError::into_inner);
+            if i32::from(handler.sync_id()) != window_id {
+                return Some(button);
+            }
+            ButtonChoice::read(handler.as_any(), button)
+        };
+
+        // The client already shows its own choice, so a cancel sends the screen again.
+        let resync = || {
+            screen
+                .lock()
+                .unwrap_or_else(std::sync::PoisonError::into_inner)
+                .sync_state();
+        };
+        let position_of = |names: &[String], name: &str| {
+            names
+                .iter()
+                .position(|other| other == name)
+                .and_then(|index| i32::try_from(index).ok())
+                .unwrap_or(button)
+        };
+
+        match choice {
+            None => Some(button),
+            Some(ButtonChoice::Page(old, new)) => {
+                let Some(position) = self.open_container_pos.load() else {
+                    return Some(button);
+                };
+                match self.plugin_event(|player| {
+                    PlayerLecternPageChangeEvent::new(player, position, old, new)
+                }) {
+                    Some(event) if event.cancelled => None,
+                    Some(event) if event.new_page != new => {
+                        let last = i32::MAX - ButtonChoice::JUMP_TO_PAGE;
+                        Some(event.new_page.clamp(0, last) + ButtonChoice::JUMP_TO_PAGE)
+                    }
+                    _ => Some(button),
+                }
+            }
+            Some(ButtonChoice::Pattern(patterns, index)) => {
+                match self.plugin_event(|player| {
+                    PlayerLoomPatternSelectEvent::new(player, patterns[index].clone())
+                }) {
+                    Some(event) if event.cancelled => {
+                        resync();
+                        None
+                    }
+                    Some(event) => Some(position_of(&patterns, &event.pattern)),
+                    None => Some(button),
+                }
+            }
+            Some(ButtonChoice::Recipe(recipes, index)) => {
+                match self.plugin_event(|player| {
+                    PlayerStonecutterRecipeSelectEvent::new(player, recipes[index].clone())
+                }) {
+                    Some(event) if event.cancelled => {
+                        resync();
+                        None
+                    }
+                    // Two recipes can give the same item; keep the one clicked.
+                    Some(event) if event.recipe != recipes[index] => {
+                        Some(position_of(&recipes, &event.recipe))
+                    }
+                    _ => Some(button),
+                }
+            }
         }
     }
 
@@ -11080,41 +11667,15 @@ impl InventoryPlayer for Player {
     fn use_anvil(&self) {
         if let Some(pos) = self.open_container_pos.load() {
             let world = self.world();
-            let state = world.get_block_state(&pos);
-            let block = lodatium_data::Block::from_state_id(state.id);
-            if block.has_tag(&lodatium_data::tag::Block::MINECRAFT_ANVIL) {
-                if !self.has_infinite_materials() && rand::random::<f32>() < 0.12 {
-                    if let Some(new_state) =
-                        crate::block::blocks::anvil::AnvilBlock::damage(state.id)
-                    {
-                        world.set_block_state(
-                            &pos,
-                            new_state,
-                            lodatium_world::world::BlockFlags::NOTIFY_ALL,
-                        );
-                        world.sync_world_event(
-                            lodatium_data::world::WorldEvent::SoundAnvilUsed,
-                            pos,
-                            0,
-                        );
-                    } else {
-                        world.set_block_state(
-                            &pos,
-                            lodatium_data::BlockStateId::AIR,
-                            lodatium_world::world::BlockFlags::NOTIFY_ALL,
-                        );
-                        world.sync_world_event(
-                            lodatium_data::world::WorldEvent::SoundAnvilBroken,
-                            pos,
-                            0,
-                        );
-                    }
-                } else {
-                    world.sync_world_event(
-                        lodatium_data::world::WorldEvent::SoundAnvilUsed,
-                        pos,
-                        0,
-                    );
+            if world
+                .get_block(&pos)
+                .has_tag(&lodatium_data::tag::Block::MINECRAFT_ANVIL)
+                && !self.has_infinite_materials()
+                && rand::random::<f32>() < 0.12
+            {
+                // The slot click holds the screen handler, which a plugin may want to close.
+                if !world.queue_anvil_damage(self, pos) {
+                    self.damage_anvil(&world, pos);
                 }
             } else {
                 world.sync_world_event(lodatium_data::world::WorldEvent::SoundAnvilUsed, pos, 0);

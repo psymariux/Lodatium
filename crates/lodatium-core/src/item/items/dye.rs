@@ -42,6 +42,9 @@ impl ItemBehaviour for DyeItem {
             if color == sheep.get_color() {
                 return true;
             }
+            let Some(color) = sheep.approve_dye(color, Some(player.entity_id())) else {
+                return false;
+            };
             let ent = entity.get_entity();
             ent.world.load().play_sound_expect(
                 player,

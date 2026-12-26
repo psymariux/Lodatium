@@ -1742,7 +1742,7 @@ impl DatapackManager {
             tracing::error!("Failed to save world info: {err}");
         }
 
-        server.reload_datapacks(server);
+        server.reload_datapacks_because(server, "plugin");
         Ok(())
     }
 
@@ -1787,12 +1787,12 @@ impl DatapackManager {
             tracing::error!("Failed to save world info: {err}");
         }
 
-        server.reload_datapacks(server);
+        server.reload_datapacks_because(server, "plugin");
         Ok(())
     }
 
     pub fn reload(server: &Arc<Server>) -> Result<(), String> {
-        server.reload_datapacks(server);
+        server.reload_datapacks_because(server, "plugin");
         Ok(())
     }
 

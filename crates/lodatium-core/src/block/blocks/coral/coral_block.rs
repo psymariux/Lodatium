@@ -1,6 +1,7 @@
 use crate::block::{
     BlockBehaviour, BlockMetadata, GetStateForNeighborUpdateArgs, OnScheduledTickArgs, PlacedArgs,
     blocks::coral::{is_dead_coral, scan_for_water, try_schedule_die_tick},
+    fire_block_fade,
 };
 use lodatium_data::{Block, BlockId, BlockStateId, tag};
 use lodatium_world::world::BlockFlags;
@@ -40,8 +41,13 @@ impl BlockBehaviour for CoralBlock {
                 return;
             };
             let dead_block_state_id = dead_block.default_state.id;
-            args.world
-                .set_block_state(args.position, dead_block_state_id, BlockFlags::NOTIFY_ALL);
+            if fire_block_fade(args.world, args.position) {
+                args.world.set_block_state(
+                    args.position,
+                    dead_block_state_id,
+                    BlockFlags::NOTIFY_ALL,
+                );
+            }
         }
     }
 }

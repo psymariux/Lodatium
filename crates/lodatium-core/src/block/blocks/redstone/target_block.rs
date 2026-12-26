@@ -10,6 +10,7 @@ use crate::block::{
     OnScheduledTickArgs, PlacedArgs,
 };
 use crate::entity::projectile::abstract_arrow::is_abstract_arrow;
+use crate::plugin::api::events::block::target_hit::TargetHitEvent;
 
 fn get_redstone_strength(hit_pos: &Vector3<f64>) -> u8 {
     let dist_x = ((hit_pos.x - hit_pos.x.floor()) - 0.5).abs();
@@ -45,6 +46,18 @@ impl BlockBehaviour for TargetBlock {
     }
 
     fn on_projectile_hit(&self, args: OnProjectileHitArgs<'_>) {
+        let event = TargetHitEvent::new(
+            *args.position,
+            args.world.clone(),
+            args.projectile.get_entity().entity_id,
+            i32::from(get_redstone_strength(args.hit_pos)),
+        );
+        let Some(event) = args
+            .world
+            .fire_block_event(args.position, args.block, event)
+        else {
+            return;
+        };
         if let Some(player) = args
             .projectile
             .get_projectile_owner()
@@ -60,7 +73,7 @@ impl BlockBehaviour for TargetBlock {
             .world
             .is_block_tick_scheduled(args.position, args.block)
         {
-            let power = get_redstone_strength(args.hit_pos);
+            let power = event.signal_strength.clamp(0, 15) as u8;
             let mut props = TargetProperties::from_state_id(args.state.id);
             props.r#power = power;
             args.world.set_block_state(

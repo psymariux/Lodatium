@@ -1,18 +1,17 @@
 use crate::world::World;
 use lodatium_macros::{Event, cancellable};
-use lodatium_world::chunk::ChunkData;
+use lodatium_world::level::SyncChunk;
 use std::sync::Arc;
-use tokio::sync::RwLock;
 
-/// An event that occurs when a chunk is loaded in a world.
+/// An event that occurs after a chunk is loaded in a world.
 ///
-/// This event contains information about the world and the chunk being loaded.
+/// The chunk is already loaded, so cancelling has no effect.
 #[cancellable]
 #[derive(Event, Clone)]
 pub struct ChunkLoad {
-    /// The world in which the chunk is being loaded.
+    /// The world in which the chunk was loaded.
     pub world: Arc<World>,
 
-    /// The chunk data being loaded, wrapped in a read-write lock for safe concurrent access.
-    pub chunk: Arc<RwLock<ChunkData>>,
+    /// The loaded chunk.
+    pub chunk: SyncChunk,
 }

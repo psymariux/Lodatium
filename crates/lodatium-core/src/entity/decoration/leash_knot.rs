@@ -124,6 +124,9 @@ impl EntityBase for LeashKnotEntity {
         if self.entity.is_removed() || block.has_tag(&lodatium_data::tag::Block::MINECRAFT_FENCES) {
             return;
         }
+        if !super::may_break_hanging(&self.entity, None) {
+            return;
+        }
         self.entity.remove();
         self.drop_item();
     }
@@ -183,6 +186,9 @@ impl EntityBase for LeashKnotEntity {
             return false;
         }
         if super::mob_damage_blocked(&self.entity, cause) {
+            return false;
+        }
+        if !self.entity.is_removed() && !super::may_break_hanging(&self.entity, cause) {
             return false;
         }
         if super::kill_with_damage(self, &self.last_damage, cause) {

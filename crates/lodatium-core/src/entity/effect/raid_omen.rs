@@ -20,10 +20,7 @@ impl MobEffect for RaidOmenMobEffect {
             return true;
         };
         let triggered = world
-            .raids
-            .lock()
-            .unwrap_or_else(std::sync::PoisonError::into_inner)
-            .create_or_extend_raid(&player, raid_pos, &world, Some(amplifier))
+            .create_or_extend_raid(&player, raid_pos, Some(amplifier))
             .is_some_and(|(_, triggered)| triggered);
         if triggered {
             player.increment_custom_stat(lodatium_data::statistic::CustomStatistic::RaidTrigger, 1);

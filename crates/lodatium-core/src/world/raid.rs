@@ -18,6 +18,10 @@ use crate::entity::EntityBase;
 use crate::entity::mob::raider::create_ominous_banner;
 use crate::entity::player::Player;
 use crate::entity::r#type::from_type;
+use crate::plugin::api::events::raid::{
+    raid_finish::RaidFinishEvent, raid_spawn_wave::RaidSpawnWaveEvent, raid_stop::RaidStopEvent,
+    raid_trigger::RaidTriggerEvent,
+};
 use crate::world::World;
 use crate::world::bossbar::{Bossbar, BossbarColor, BossbarDivisions};
 
@@ -93,6 +97,18 @@ impl RaiderType {
     }
 }
 
+/// What a raid tick leaves to announce once the raid locks are released.
+pub enum RaidNotice {
+    Wave {
+        raid_id: i32,
+        wave: u32,
+        pos: BlockPos,
+    },
+    Finished,
+    Stopped(&'static str),
+    Spawned(Arc<dyn EntityBase>),
+}
+
 pub struct Raid {
     pub id: i32,
     pub center: BlockPos,
@@ -113,6 +129,8 @@ pub struct Raid {
     pub heroes_of_the_village: HashSet<Uuid>,
     pub players_in_raid: HashSet<Uuid>,
     pub wave_spawn_pos: Option<BlockPos>,
+    /// Plugins let the waiting wave spawn.
+    wave_approved: bool,
     /// True after loading a started raid from disk until entity chunks in raid range are loaded.
     pub restoring_entities: bool,
 }
@@ -124,6 +142,7 @@ impl Raid {
     pub const VALID_RAID_RADIUS_SQR: f64 = 9216.0;
     pub const RAID_REMOVAL_THRESHOLD_SQR: f64 = 12544.0;
     pub const MAX_RAID_OMEN_LEVEL: i32 = 5;
+    const DEFAULT_PRE_RAID_TICKS: i32 = 300;
 
     #[must_use]
     fn default_bossbar() -> Bossbar {
@@ -149,7 +168,7 @@ impl Raid {
             raid_omen_level: 0,
             groups_spawned: 0,
             num_groups,
-            raid_cooldown_ticks: 300,
+            raid_cooldown_ticks: Self::DEFAULT_PRE_RAID_TICKS,
             post_raid_ticks: 0,
             celebration_ticks: 0,
             total_health: 0.0,
@@ -159,6 +178,7 @@ impl Raid {
             heroes_of_the_village: HashSet::new(),
             players_in_raid: HashSet::new(),
             wave_spawn_pos: None,
+            wave_approved: false,
             restoring_entities: false,
         }
     }
@@ -186,6 +206,7 @@ impl Raid {
             heroes_of_the_village: entry.heroes_of_the_village.into_iter().collect(),
             players_in_raid: HashSet::new(),
             wave_spawn_pos: None,
+            wave_approved: false,
             restoring_entities: entry.started
                 && entry.groups_spawned > 0
                 && entry.total_health > 0.0,
@@ -342,6 +363,10 @@ impl Raid {
         self.players_in_raid.clear();
     }
 
+    const fn can_absorb_raid_omen(&self) -> bool {
+        !self.is_started() || self.raid_omen_level < Self::MAX_RAID_OMEN_LEVEL
+    }
+
     /// `omen_amplifier` is the amplifier of the player's Raid Omen, if they have one.
     /// Returns whether the omen counts as triggering the raid.
     pub fn absorb_raid_omen(&mut self, omen_amplifier: Option<u8>) -> bool {
@@ -455,7 +480,12 @@ impl Raid {
         }
     }
 
-    pub fn spawn_group(&mut self, world: &Arc<World>, pos: BlockPos) {
+    pub fn spawn_group(
+        &mut self,
+        world: &Arc<World>,
+        pos: BlockPos,
+        notices: &mut Vec<RaidNotice>,
+    ) {
         let mut leader_set = false;
         let group_number = self.groups_spawned + 1;
         self.total_health = 0.0;
@@ -498,7 +528,8 @@ impl Raid {
                 }
 
                 self.join_raid(group_number, uuid, &entity_base);
-                world.spawn_entity_non_save(entity_base.clone());
+                world.add_unannounced_entity(&entity_base);
+                notices.push(RaidNotice::Spawned(entity_base.clone()));
 
                 if *raider_type.entity_type() == EntityType::RAVAGER {
                     let mut riding_type: Option<&'static EntityType> = None;
@@ -522,7 +553,8 @@ impl Raid {
                             raider.apply_raid_buffs(self, group_number, false);
                         }
                         self.join_raid(group_number, rider_uuid, &rider_base);
-                        world.spawn_entity_non_save(rider_base.clone());
+                        world.add_unannounced_entity(&rider_base);
+                        notices.push(RaidNotice::Spawned(rider_base.clone()));
                         entity_base
                             .get_entity()
                             .add_passenger(entity_base.clone(), rider_base);
@@ -738,7 +770,7 @@ impl Raid {
     }
 
     #[allow(clippy::too_many_lines)]
-    pub fn tick(&mut self, world: &Arc<World>) {
+    pub fn tick(&mut self, world: &Arc<World>, notices: &mut Vec<RaidNotice>) {
         if self.is_stopped() {
             return;
         }
@@ -748,6 +780,7 @@ impl Raid {
             self.active = self.are_raid_entity_chunks_loaded(world);
             if world.level_info.load().difficulty == Difficulty::Peaceful {
                 self.stop(world);
+                notices.push(RaidNotice::Stopped("peace"));
                 return;
             }
             if was_active && !self.active {
@@ -766,14 +799,15 @@ impl Raid {
             self.ticks_active += 1;
             if self.ticks_active >= 48000 {
                 self.stop(world);
+                notices.push(RaidNotice::Stopped("timeout"));
                 return;
             }
 
             let raiders_alive = self.get_total_raiders_alive();
             if raiders_alive == 0 && self.has_more_waves() {
                 if self.raid_cooldown_ticks <= 0 {
-                    if self.groups_spawned > 0 {
-                        self.raid_cooldown_ticks = 300;
+                    if self.groups_spawned > 0 && !self.wave_approved {
+                        self.raid_cooldown_ticks = Self::DEFAULT_PRE_RAID_TICKS;
                         self.bossbar.title = TextComponent::translate("event.minecraft.raid", []);
                     }
                 } else {
@@ -781,13 +815,17 @@ impl Raid {
                         self.wave_spawn_pos = self.find_random_spawn_pos(8);
                     }
 
-                    if self.raid_cooldown_ticks == 300 || self.raid_cooldown_ticks % 20 == 0 {
+                    if self.raid_cooldown_ticks == Self::DEFAULT_PRE_RAID_TICKS
+                        || self.raid_cooldown_ticks % 20 == 0
+                    {
                         self.update_players(world);
                     }
 
                     self.raid_cooldown_ticks -= 1;
                     self.bossbar.health =
-                        ((300 - self.raid_cooldown_ticks) as f32 / 300.0).clamp(0.0, 1.0);
+                        ((Self::DEFAULT_PRE_RAID_TICKS - self.raid_cooldown_ticks) as f32
+                            / Self::DEFAULT_PRE_RAID_TICKS as f32)
+                            .clamp(0.0, 1.0);
                 }
             }
 
@@ -812,8 +850,19 @@ impl Raid {
                     .or_else(|| self.find_random_spawn_pos(20))
                     .unwrap_or(self.center);
 
+                if !self.wave_approved && world.has_listeners::<RaidSpawnWaveEvent>() {
+                    // The wave waits for `World::fire_raid_notices` to release it.
+                    self.wave_spawn_pos = Some(spawn_pos);
+                    notices.push(RaidNotice::Wave {
+                        raid_id: self.id,
+                        wave: self.groups_spawned.unsigned_abs() + 1,
+                        pos: spawn_pos,
+                    });
+                    break;
+                }
+                self.wave_approved = false;
                 self.started = true;
-                self.spawn_group(world, spawn_pos);
+                self.spawn_group(world, spawn_pos, notices);
                 self.play_sound(world, spawn_pos);
             }
 
@@ -823,6 +872,7 @@ impl Raid {
                     self.post_raid_ticks += 1;
                 } else {
                     self.status = RaidStatus::Victory;
+                    notices.push(RaidNotice::Finished);
                     let effect = Effect {
                         effect_type: &StatusEffect::HERO_OF_THE_VILLAGE,
                         duration: 48000,
@@ -852,6 +902,7 @@ impl Raid {
             self.celebration_ticks += 1;
             if self.celebration_ticks >= 600 {
                 self.stop(world);
+                notices.push(RaidNotice::Stopped("finished"));
                 return;
             }
 
@@ -961,60 +1012,139 @@ impl Raids {
         world: &Arc<World>,
         omen_amplifier: Option<u8>,
     ) -> Option<(i32, bool)> {
-        if player.is_spectator()
-            || !world.level_info.load().game_rules.raids
-            || !world
-                .environment_attributes()
-                .get_value_bool(EnvironmentAttribute::GameplayCanStartRaid, &raid_position)
-        {
+        if !Self::can_start_raid(player, &raid_position, world) {
             return None;
         }
-        let raid_center_pos = raid_position;
-
-        let existing_id = self.raid_map.iter().find_map(|(&id, r)| {
-            let dist = r
-                .center
-                .to_f64()
-                .squared_distance_to_vec(&raid_center_pos.to_f64());
-            (r.is_active() && dist <= Raid::VALID_RAID_RADIUS_SQR).then_some(id)
-        });
-
-        // TODO: fire the cancellable `RaidTriggerEvent` before the callers take the raids lock.
-        let id = existing_id.unwrap_or_else(|| {
+        let id = self.existing_raid_id(&raid_position).unwrap_or_else(|| {
             self.next_id += 1;
             let id = self.next_id;
             self.raid_map.insert(
                 id,
-                Raid::new(id, raid_center_pos, world.level_info.load().difficulty),
+                Raid::new(id, raid_position, world.level_info.load().difficulty),
             );
             id
         });
         let raid = self.raid_map.get_mut(&id)?;
-        let triggered = (!raid.is_started() || raid.raid_omen_level < Raid::MAX_RAID_OMEN_LEVEL)
-            && raid.absorb_raid_omen(omen_amplifier);
+        let triggered = raid.can_absorb_raid_omen() && raid.absorb_raid_omen(omen_amplifier);
         Some((id, triggered))
     }
 
-    pub fn tick(&mut self, world: &Arc<World>) {
+    fn can_start_raid(player: &Player, raid_position: &BlockPos, world: &World) -> bool {
+        !player.is_spectator()
+            && world.level_info.load().game_rules.raids
+            && world
+                .environment_attributes()
+                .get_value_bool(EnvironmentAttribute::GameplayCanStartRaid, raid_position)
+    }
+
+    /// The raid a new trigger at `pos` would extend.
+    fn existing_raid_id(&self, pos: &BlockPos) -> Option<i32> {
+        self.raid_map.iter().find_map(|(&id, r)| {
+            let dist = r.center.to_f64().squared_distance_to_vec(&pos.to_f64());
+            (r.is_active() && dist <= Raid::VALID_RAID_RADIUS_SQR).then_some(id)
+        })
+    }
+
+    /// Whether `create_or_extend_raid` would start a raid or add to one.
+    fn would_trigger(&self, player: &Player, pos: &BlockPos, world: &World) -> bool {
+        Self::can_start_raid(player, pos, world)
+            && self
+                .existing_raid_id(pos)
+                .and_then(|id| self.raid_map.get(&id))
+                .is_none_or(Raid::can_absorb_raid_omen)
+    }
+
+    pub fn tick(&mut self, world: &Arc<World>, notices: &mut Vec<RaidNotice>) {
         self.tick_counter += 1;
 
         let raids_enabled = world.level_info.load().game_rules.raids;
         let mut stopped_ids = Vec::new();
         for (&id, raid) in &mut self.raid_map {
-            if !raids_enabled {
+            if !raids_enabled && !raid.is_stopped() {
                 raid.stop(world);
+                notices.push(RaidNotice::Stopped("raids_disabled"));
             }
             // Like vanilla, a raid that stops during its tick is removed on the next one.
             if raid.is_stopped() {
                 stopped_ids.push(id);
             } else {
-                raid.tick(world);
+                raid.tick(world, notices);
             }
         }
 
         for id in stopped_ids {
             if let Some(mut raid) = self.raid_map.remove(&id) {
                 raid.remove_all_players(world);
+            }
+        }
+    }
+}
+
+impl World {
+    /// Vanilla `Raids.createOrExtendRaid` behind `RaidTriggerEvent`. Takes the raid locks, so
+    /// the caller must not hold them.
+    pub fn create_or_extend_raid(
+        self: &Arc<Self>,
+        player: &Player,
+        raid_position: BlockPos,
+        omen_amplifier: Option<u8>,
+    ) -> Option<(i32, bool)> {
+        if self.has_listeners::<RaidTriggerEvent>() {
+            let would_trigger = self
+                .raids
+                .lock()
+                .unwrap_or_else(std::sync::PoisonError::into_inner)
+                .would_trigger(player, &raid_position, self);
+            if would_trigger && self.cancelled_by_plugin(|| RaidTriggerEvent::new(raid_position)) {
+                return None;
+            }
+        }
+        let _raids_tick = self
+            .raids_tick_lock
+            .lock()
+            .unwrap_or_else(std::sync::PoisonError::into_inner);
+        self.raids
+            .lock()
+            .unwrap_or_else(std::sync::PoisonError::into_inner)
+            .create_or_extend_raid(player, raid_position, self, omen_amplifier)
+    }
+
+    /// Announces what the raid tick found, now that no raid lock is held, and releases or
+    /// postpones the waiting waves.
+    pub(in crate::world) fn fire_raid_notices(&self, notices: Vec<RaidNotice>) {
+        for notice in notices {
+            match notice {
+                RaidNotice::Spawned(entity) => self.announce_entity(entity.as_ref()),
+                RaidNotice::Finished => {
+                    self.plugin_event(|| RaidFinishEvent::new(true));
+                }
+                RaidNotice::Stopped(reason) => {
+                    self.plugin_event(|| RaidStopEvent::new(reason.to_string()));
+                }
+                RaidNotice::Wave { raid_id, wave, pos } => {
+                    let event = self.plugin_event(|| RaidSpawnWaveEvent::new(wave, pos));
+                    let _raids_tick = self
+                        .raids_tick_lock
+                        .lock()
+                        .unwrap_or_else(std::sync::PoisonError::into_inner);
+                    let mut raids = self
+                        .raids
+                        .lock()
+                        .unwrap_or_else(std::sync::PoisonError::into_inner);
+                    let Some(raid) = raids.get_mut(raid_id) else {
+                        continue;
+                    };
+                    if event.as_ref().is_some_and(|event| event.cancelled) {
+                        // Ask again after the next countdown, not on every tick.
+                        raid.raid_cooldown_ticks = Raid::DEFAULT_PRE_RAID_TICKS;
+                        raid.wave_spawn_pos = None;
+                    } else {
+                        raid.wave_approved = true;
+                        if let Some(event) = event {
+                            raid.wave_spawn_pos = Some(event.pos);
+                        }
+                    }
+                }
             }
         }
     }

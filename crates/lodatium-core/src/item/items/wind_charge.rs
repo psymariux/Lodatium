@@ -48,6 +48,10 @@ impl ItemBehaviour for WindChargeItem {
 
         let world = player.world();
         let position = player.eye_position();
+        let entity = Entity::new(world.clone(), position, &EntityType::WIND_CHARGE);
+        if !player.allows_projectile_launch(&stack, entity.entity_id) {
+            return;
+        }
 
         world.play_sound_fine(
             Sound::EntityWindChargeThrow,
@@ -56,8 +60,6 @@ impl ItemBehaviour for WindChargeItem {
             THROW_SOUND_VOLUME,
             0.4 / (rng().random::<f32>() * 0.4 + 0.8),
         );
-
-        let entity = Entity::new(world.clone(), position, &EntityType::WIND_CHARGE);
 
         let wind_charge = ThrownItemEntity::new(entity, player.get_entity(), WIND_CHARGE_GRAVITY);
         wind_charge.entity.pos.store(position);

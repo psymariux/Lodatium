@@ -5,6 +5,7 @@ use crate::command::context::command_context::CommandContext;
 use crate::command::errors::error_types::LiteralCommandErrorType;
 use crate::command::node::dispatcher::CommandDispatcher;
 use crate::command::node::{CommandExecutor, CommandExecutorResult};
+use crate::plugin::api::events::dialog::dialog_clear::DialogClearEvent;
 use lodatium_protocol::IdOr;
 use lodatium_protocol::java::client::dialog::DialogNBT;
 use lodatium_protocol::java::client::play::{CPlayClearDialog, CPlayShowDialog};
@@ -26,8 +27,14 @@ impl CommandExecutor for DialogClearExecutor {
 
         let count = targets.len();
         let packet = CPlayClearDialog::new();
+        let server = context.server();
         for player in &targets {
-            player.try_send_client_packet(&packet);
+            let event = server
+                .plugin_manager
+                .fire_blocking(server, DialogClearEvent::new(player.clone()));
+            if !event.cancelled {
+                player.try_send_client_packet(&packet);
+            }
         }
 
         let msg = if count == 1 {

@@ -3,6 +3,7 @@ use crate::block::registry::BlockActionResult;
 use crate::block::{
     BlockBehaviour, NormalUseArgs, PathComputationType, RandomTickArgs, UseWithItemArgs,
 };
+use crate::plugin::api::events::player::player_flower_pot_manipulate::PlayerFlowerPotManipulateEvent;
 use lodatium_data::flower_pot_transformations::get_potted_item;
 use lodatium_data::game_event::GameEvent;
 use lodatium_data::item::Item;
@@ -37,6 +38,20 @@ impl BlockBehaviour for FlowerPotBlock {
             return BlockActionResult::Consume;
         }
 
+        if args.world.cancelled_by_plugin(|| {
+            PlayerFlowerPotManipulateEvent::new(
+                args.player.clone(),
+                *args.position,
+                args.item_stack.clone(),
+                true,
+            )
+        }) {
+            // The client predicts the plant in the pot and one item less.
+            args.player.sync_block_state(args.world, *args.position);
+            args.player.resync_hands();
+            return BlockActionResult::Consume;
+        }
+
         args.world.set_block_state(
             args.position,
             Block::from_id(potted_block_id).default_state.id,
@@ -61,7 +76,16 @@ impl BlockBehaviour for FlowerPotBlock {
             return BlockActionResult::Consume;
         }
 
-        if let Some(plant_item) = get_plant_item_from_potted_block(args.block) {
+        let plant_item = get_plant_item_from_potted_block(args.block);
+        if args.world.cancelled_by_plugin(|| {
+            let plant =
+                plant_item.map_or_else(|| ItemStack::EMPTY.clone(), |item| ItemStack::new(1, item));
+            PlayerFlowerPotManipulateEvent::new(args.player.clone(), *args.position, plant, false)
+        }) {
+            args.player.sync_block_state(args.world, *args.position);
+            return BlockActionResult::Consume;
+        }
+        if let Some(plant_item) = plant_item {
             let mut stack = ItemStack::new(1, plant_item);
             args.player.inventory.insert_stack_anywhere(&mut stack);
             args.player.sync_inventory_to_client();

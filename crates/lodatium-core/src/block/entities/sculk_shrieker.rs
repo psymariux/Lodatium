@@ -2,7 +2,7 @@ use super::BlockEntity;
 use crate::block::blocks::sculk::sculk_shrieker::SculkShriekerBlock;
 use crate::world::{
     World,
-    game_event::{GameEventContext, GameEventListener},
+    game_event::{GameEventContext, GameEventListener, fire_block_receive_game},
     vibration::{
         VibrationData, VibrationInfo, is_occluded, is_valid_vibration, tick_block_listener,
     },
@@ -197,6 +197,7 @@ impl GameEventListener for SculkShriekerBlockEntity {
                 )
                 .is_none()
             || is_occluded(world, source_position, self.listener_position())
+            || !fire_block_receive_game(world, self.position, event, context)
         {
             return false;
         }

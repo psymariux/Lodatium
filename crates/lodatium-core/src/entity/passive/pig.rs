@@ -34,13 +34,15 @@ use crate::entity::{
     },
     mob::{
         Mob, MobEntity,
-        conversion::{ConversionParams, convert_to},
+        conversion::{ConversionParams, approve_transform, convert_to_if},
         equipment::{RegionalDifficulty, equip_on_target},
         spawn::{EntitySpawnReason, SpawnGroupData},
     },
     passive::animal::Animal,
     player::Player,
 };
+use crate::plugin::api::events::entity::entity_zap::EntityZapEvent;
+use crate::plugin::api::events::entity::pig_zap::PigZapEvent;
 use crate::world::World;
 use lodatium_util::Difficulty;
 
@@ -338,12 +340,38 @@ impl Mob for PigEntity {
 
     fn mob_on_lightning_strike(&self, caller: &dyn EntityBase, lightning: &LightningBoltEntity) {
         let world = self.get_entity().world.load_full();
+        let mut cancelled = false;
         let converted = (world.level_info.load().difficulty != Difficulty::Peaceful)
             .then(|| {
-                convert_to(
+                convert_to_if(
                     self,
                     &EntityType::ZOMBIFIED_PIGLIN,
-                    ConversionParams::single(false, true),
+                    ConversionParams::single(false, true, "LIGHTNING"),
+                    |zp| {
+                        if let Some(server) = world.server.upgrade() {
+                            let event = EntityZapEvent::new(
+                                self.get_entity().entity_id,
+                                lightning.get_entity().entity_id,
+                                "minecraft:zombified_piglin".to_string(),
+                            );
+                            cancelled = server
+                                .plugin_manager
+                                .fire_blocking(&server, event)
+                                .cancelled;
+                            if !cancelled {
+                                let event = PigZapEvent::new(
+                                    self.get_entity().entity_id,
+                                    lightning.get_entity().entity_id,
+                                    zp.get_entity().entity_id,
+                                );
+                                cancelled = server
+                                    .plugin_manager
+                                    .fire_blocking(&server, event)
+                                    .cancelled;
+                            }
+                        }
+                        !cancelled && approve_transform(self, zp, "LIGHTNING")
+                    },
                     |zp| {
                         let difficulty =
                             RegionalDifficulty::at(&world, self.get_entity().pos.load());
@@ -355,7 +383,7 @@ impl Mob for PigEntity {
                 )
             })
             .flatten();
-        if converted.is_none() {
+        if converted.is_none() && !cancelled {
             self.mob_entity
                 .living_entity
                 .on_lightning_strike(caller, lightning);

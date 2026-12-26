@@ -718,7 +718,7 @@ impl StructurePiecesCollector {
         block_registry: &dyn WorldPortalExt,
         random: &mut RandomGenerator,
         seed: i64,
-    ) {
+    ) -> bool {
         let chunk = cache.get_center_chunk();
         let chunk_x = start_block_x(chunk.x);
         let chunk_z = start_block_z(chunk.z);
@@ -731,8 +731,10 @@ impl StructurePiecesCollector {
             chunk_z + 15,
         );
 
+        let mut placed = false;
         for piece in &mut self.pieces {
             if piece.bounding_box().intersects(&chunk_box) {
+                placed = true;
                 // PoolElementStructurePiece::place normally has just the center chunk.
                 // A city patch needs the region for its spread and offset growths.
                 if let Some(pool) = piece
@@ -766,6 +768,7 @@ impl StructurePiecesCollector {
                 }
             }
         }
+        placed
     }
 
     pub fn shift(&mut self, y_offset: i32) {

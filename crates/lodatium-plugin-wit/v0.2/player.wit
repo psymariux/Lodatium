@@ -122,6 +122,17 @@ interface player {
         hat,
     }
 
+    /// Movement keys a player is holding.
+    flags player-input {
+        forward,
+        backward,
+        left,
+        right,
+        jump,
+        sneak,
+        sprint,
+    }
+
     /// Represents the various abilities a Bedrock Edition player can have.
     enum bedrock-ability {
         /// Whether the player can build.
@@ -1299,9 +1310,9 @@ interface player {
         get-client-view-distance: func() -> u8;
 
         /// Hides another player from this player's view (vanish).
-        hide-player: func(other: player);
+        hide-player: async func(other: player);
         /// Shows a previously hidden player to this player.
-        show-player: func(other: player);
+        show-player: async func(other: player);
         /// Checks if this player can see another specified player.
         can-see: func(other: player) -> bool;
         /// Checks if this player can see another specified player.
@@ -1417,6 +1428,41 @@ interface player {
 
         /// Sends a low-level bossbar update packet keyed by UUID (0=add, 1=remove, 2=health, 3=title, 4=style, 5=flags).
         send-bossbar-raw: func(id: uuid, action: u8, title: option<text-component>, health: f32, color: u8, division: u8, bossbar-flags: u8);
+
+        /// Total experience ever earned (Bukkit `getTotalExperience`). `get-experience-points` is only
+        /// the progress inside the current level.
+        get-total-experience: func() -> s32;
+
+        /// Sets the total without changing level or bar. Negative values become 0.
+        set-total-experience: func(total: s32);
+
+        /// Attack charge from 0 to 1 (Bukkit `getAttackCooldown`).
+        get-attack-cooldown: func() -> f32;
+
+        /// Restarts the server-side attack charge. The client's own indicator is not reset.
+        reset-attack-cooldown: func();
+
+        /// Resends the command tree to this player (Bukkit `updateCommands`).
+        update-commands: async func();
+
+        /// Keys held, as last reported by a Java client (Bukkit `getCurrentInput`).
+        get-current-input: func() -> player-input;
+
+        /// Ticks before this player can pick up the next experience orb (Bukkit `getExpCooldown`).
+        get-experience-cooldown: func() -> u32;
+
+        /// Sets the experience orb pickup delay (Bukkit `setExpCooldown`).
+        set-experience-cooldown: func(ticks: u32);
+
+        /// Milliseconds since the player last did something (Paper `getIdleDuration`).
+        get-idle-duration: func() -> u64;
+
+        /// Writes this player's data file now (Bukkit `saveData`). Does nothing if saving is disabled.
+        save-data: async func() -> result<_, string>;
+
+        /// Opens another inventory as a chest-like screen (Bukkit `openInventory`).
+        /// Returns false unless it has 5, 9, 27 or 54 slots, so player main inventories are refused.
+        open-inventory: async func(inventory: inventory, title: text-component) -> bool;
     }
 
     /// Represents a resource pack sent to a Java Edition player.
@@ -1590,4 +1636,14 @@ interface player {
 
     /// Returns a list of all players in a specific world.
     get-world-players: func(world-ref: %world) -> list<player>;
+
+    /// Players within `radius` blocks of `center` (Bukkit `getNearbyPlayers`). The radius is capped at 512.
+    get-nearby-players: func(world-ref: %world, center: position, radius: f64) -> list<player>;
+
+    /// Players whose client currently tracks `entity` (Paper `getTrackedBy`).
+    get-tracking-players: func(entity: entity) -> list<player>;
+
+    /// Players with `inventory` on their open screen (Bukkit `getViewers`).
+    /// The two halves of an open double chest report none.
+    get-inventory-viewers: func(inventory: inventory) -> list<player>;
 }

@@ -8,9 +8,10 @@ use rustc_hash::FxHashSet;
 use super::super::OneShot;
 use crate::block::blocks::doors::DoorBlock;
 use crate::entity::EntityBase;
-use crate::entity::ai::brain::BrainState;
 use crate::entity::ai::brain::memory::{GlobalPos, MemoryStatus, types};
+use crate::entity::ai::brain::{BrainState, BrainTick, VetoBackoff};
 use crate::entity::mob::Mob;
+use crate::plugin::api::events::entity::entity_interact::EntityInteractEvent;
 use crate::world::World;
 
 const COOLDOWN_BEFORE_RERUNNING_IN_SAME_NODE: i32 = 20;
@@ -21,6 +22,8 @@ const MAX_DISTANCE_TO_HOLD_DOOR_OPEN_FOR_OTHER_MOBS: f64 = 2.0;
 pub fn create() -> OneShot {
     let mut last_checked_node: Option<BlockPos> = None;
     let mut remaining_cooldown = 0;
+    let mut from_backoff = VetoBackoff::default();
+    let mut to_backoff = VetoBackoff::default();
 
     OneShot::new(
         "InteractWithDoor",
@@ -64,7 +67,7 @@ pub fn create() -> OneShot {
             let from_block = tick.world.get_block_and_state_id(&from_pos).0;
             if is_mob_interactable_door(from_block) {
                 if !DoorBlock::is_open(tick.world, &from_pos) {
-                    DoorBlock::set_open(tick.world, &from_pos, true);
+                    open_door(tick, from_pos, &mut from_backoff);
                 }
                 doors = Some(remember_door_to_close(
                     tick.state, doors, dimension, from_pos,
@@ -74,7 +77,7 @@ pub fn create() -> OneShot {
             let to_pos = next_pos;
             let to_block = tick.world.get_block_and_state_id(&to_pos).0;
             if is_mob_interactable_door(to_block) && !DoorBlock::is_open(tick.world, &to_pos) {
-                DoorBlock::set_open(tick.world, &to_pos, true);
+                open_door(tick, to_pos, &mut to_backoff);
                 doors = Some(remember_door_to_close(tick.state, doors, dimension, to_pos));
             }
 
@@ -96,6 +99,32 @@ pub fn create() -> OneShot {
             true
         },
     )
+}
+
+/// Opens the door after `EntityInteractEvent`. Plugins run outside the Brain lock.
+fn open_door(tick: &mut BrainTick<'_>, pos: BlockPos, backoff: &mut VetoBackoff<BlockPos>) {
+    let has_listeners = tick
+        .world
+        .server
+        .upgrade()
+        .is_some_and(|server| server.plugin_manager.has_handlers::<EntityInteractEvent>());
+    if !has_listeners {
+        DoorBlock::set_open(tick.world, &pos, true);
+        return;
+    }
+    if !backoff.try_attempt(pos, tick.time, COOLDOWN_BEFORE_RERUNNING_IN_SAME_NODE) {
+        return;
+    }
+    tick.defer_with_update(
+        move |mob| {
+            let entity = mob.get_entity();
+            let world = entity.world.load_full();
+            if !world.cancelled_by_plugin(|| EntityInteractEvent::new(entity.entity_id, pos)) {
+                DoorBlock::set_open(&world, &pos, true);
+            }
+        },
+        |_, ()| {},
+    );
 }
 
 const fn cooldown_decision(same_node: bool, remaining_cooldown: i32) -> (i32, bool) {

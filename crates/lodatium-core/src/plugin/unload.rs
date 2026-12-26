@@ -9,6 +9,11 @@ use std::{
 use futures::FutureExt;
 use tracing::{error, warn};
 
+use crate::server::Server;
+
+use super::api::events::server::{
+    plugin_disable::PluginDisableEvent, service_unregister::ServiceUnregisterEvent,
+};
 use super::{
     BoxFuture, Context, DynEventHandler, HANDLER_DRAIN_POLL, HANDLER_DRAIN_TIMEOUT,
     INITIALIZING_PLUGIN, LoadedPlugin, ManagerError, Payload, Plugin, PluginId, PluginManager,
@@ -398,18 +403,27 @@ impl PluginManager {
             token,
         };
 
+        let mut unloading = UNLOADING_PLUGINS.try_with(Clone::clone).unwrap_or_default();
+        unloading.push((self.id, token));
+        // Fired before anything is taken away, so the plugin hears of it too. A cancel is not
+        // honoured: shutdown and reload have to be able to unload
+        UNLOADING_PLUGINS
+            .scope(
+                unloading.clone(),
+                self.fire(&context.server, PluginDisableEvent::new(name.to_string())),
+            )
+            .await;
+
         // Closed first: the owner can't add a loader the children snapshot misses
         context.close();
         let children_unloading = !self.unload_children(name).await;
         let owner = self.loader_owner(&loader).await;
-        let mut registrations = self.take_registrations(name).await;
+        let mut registrations = self.take_registrations(&context.server, name).await;
         context.unregister_commands();
         context.unregister_permissions();
         context.unregister_worldgen_overlays();
 
         if let Some(instance) = &instance {
-            let mut unloading = UNLOADING_PLUGINS.try_with(Clone::clone).unwrap_or_default();
-            unloading.push((self.id, token));
             match UNLOADING_PLUGINS
                 .scope(
                     unloading,
@@ -423,7 +437,7 @@ impl PluginManager {
                 Err(_) => error!("Plugin {name} panicked in on_unload"),
             }
             // on_unload can register again, that must not outlive the library
-            registrations.extend(self.take_registrations(name).await);
+            registrations.extend(self.take_registrations(&context.server, name).await);
         }
         // Last sweep: the plugin's own tasks can't register past it
         context.seal();
@@ -586,11 +600,23 @@ impl PluginManager {
 
     /// Takes a plugin's handlers, services and loaders off and returns them, and drops its
     /// client version registrations.
-    pub(super) async fn take_registrations(&self, source: &str) -> Registrations {
+    pub(super) async fn take_registrations(
+        &self,
+        server: &Arc<Server>,
+        source: &str,
+    ) -> Registrations {
         // Plain data, nothing to hold back for the library
         self.java_versions.unregister(source);
         self.bedrock_versions.unregister(source);
-        let services = self.services.write().await.take_owned(source);
+        let (service_names, services) = {
+            let mut services = self.services.write().await;
+            (services.names_owned_by(source), services.take_owned(source))
+        };
+        // Before the handlers go, so the plugin hears of it too. A cancel is not honoured: the
+        // provider's code is about to leave
+        for name in service_names {
+            self.fire(server, ServiceUnregisterEvent::new(name)).await;
+        }
         let mut loaders = Vec::new();
         self.loaders.write().await.retain(|registered| {
             let keep = registered.owner.as_deref() != Some(source);

@@ -413,6 +413,7 @@ impl ZombieEntityBase {
             afflicted,
             converts_to,
             conversion_sound,
+            "DROWNED",
             Self::reroll_conversion_attributes,
         );
     }
@@ -430,6 +431,7 @@ impl ZombieEntityBase {
             afflicted,
             converts_to,
             conversion_sound,
+            "FROZEN",
             Self::reroll_conversion_attributes,
         );
     }
@@ -582,7 +584,7 @@ impl ZombieEntityBase {
             && entity.is_on_fire()
             && mob.get_random().random::<f32>() < difficulty * 0.3
         {
-            target.set_on_fire_for((2 * difficulty as i32) as f32);
+            target.set_on_fire_by_entity(entity, (2 * difficulty as i32) as f32);
         }
         true
     }
@@ -655,7 +657,7 @@ fn convert_villager_to_zombie_villager(
     convert_to(
         villager,
         &EntityType::ZOMBIE_VILLAGER,
-        ConversionParams::single(true, true),
+        ConversionParams::single(true, true, "INFECTION"),
         |converted| {
             let zombie_villager = converted.cast_any().downcast_ref::<ZombieVillagerEntity>();
             if let Some(zombie_villager) = zombie_villager {

@@ -726,6 +726,10 @@ impl Mob for WolfEntity {
                         .get_data_component::<lodatium_data::data_component_impl::DyeImpl>()
                         && dye.color.id() != self.get_collar_color()
                     {
+                        let Some(color) = self.approve_entity_dye(dye.color.id(), Some(player))
+                        else {
+                            return true;
+                        };
                         let entity = self.get_entity();
                         entity.world.load().play_sound_expect(
                             player,
@@ -733,7 +737,7 @@ impl Mob for WolfEntity {
                             lodatium_data::sound::SoundCategory::Players,
                             &entity.pos.load(),
                         );
-                        self.set_collar_color(dye.color.id());
+                        self.set_collar_color(color);
                         item_stack.decrement_unless_creative(player.gamemode.load(), 1);
                         return true;
                     }

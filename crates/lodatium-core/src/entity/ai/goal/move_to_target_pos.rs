@@ -2,6 +2,7 @@ use super::{Controls, Goal, to_goal_ticks};
 
 use crate::entity::ai::pathfinder::NavigatorGoal;
 use crate::entity::{ai::goal::ParentHandle, mob::Mob};
+use crate::plugin::api::events::entity::entity_target_block::EntityTargetBlockEvent;
 use crate::world::World;
 use lodatium_util::math::position::BlockPos;
 use lodatium_util::math::vector3::Vector3;
@@ -85,8 +86,7 @@ impl<M: MoveToTargetPos> MoveToTargetPosGoal<M> {
                             .is_in_position_target_range_pos(&block_pos_mut)
                             && can_target
                         {
-                            self.target_pos = block_pos_mut;
-                            return true;
+                            return self.approve_target(mob, block_pos_mut);
                         }
 
                         n = if n > 0 { -n } else { 1 - n };
@@ -98,6 +98,28 @@ impl<M: MoveToTargetPos> MoveToTargetPosGoal<M> {
         }
 
         false
+    }
+
+    /// Takes the found block through `EntityTargetBlockEvent`.
+    fn approve_target(&mut self, mob: &dyn Mob, mut block_pos: BlockPos) -> bool {
+        if !self
+            .move_to_target_pos
+            .get()
+            .is_some_and(|target| target.may_use_target(mob))
+        {
+            return false;
+        }
+        let entity = mob.get_entity();
+        if let Some(server) = entity.world.load().server.upgrade() {
+            let event = EntityTargetBlockEvent::new(entity.entity_id, block_pos);
+            let event = server.plugin_manager.fire_blocking(&server, event);
+            if event.cancelled {
+                return false;
+            }
+            block_pos = event.block_pos;
+        }
+        self.target_pos = block_pos;
+        true
     }
 
     #[must_use]
@@ -133,6 +155,11 @@ impl<M: MoveToTargetPos> MoveToTargetPosGoal<M> {
 // Contains overridable functions
 pub trait MoveToTargetPos: Send + Sync {
     fn is_target_pos(&self, world: &World, block_pos: BlockPos) -> bool;
+
+    /// Conditions on the mob, checked once a block is found.
+    fn may_use_target(&self, _mob: &dyn Mob) -> bool {
+        true
+    }
 
     fn get_move_to_target(&self, target_pos: BlockPos) -> BlockPos {
         target_pos.up()

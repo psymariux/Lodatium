@@ -1,6 +1,8 @@
 //! World settings and metadata: generator type, name, spawn, difficulty and game rules.
 
 use crate::entity::player::Player;
+use crate::plugin::api::events::world::world_difficulty_change::WorldDifficultyChangeEvent;
+use crate::plugin::api::events::world::world_game_rule_change::WorldGameRuleChangeEvent;
 use crate::world::World;
 use lodatium_config::lighting::LightingEngineConfig;
 use lodatium_data::dimension::Dimension;
@@ -94,12 +96,18 @@ impl World {
         dx <= radius && dz <= radius
     }
 
-    pub fn set_difficulty(&self, difficulty: Difficulty) {
+    pub fn set_difficulty(self: &Arc<Self>, difficulty: Difficulty) {
         self.level_info.rcu(|current_info| {
             let mut new_info = (**current_info).clone();
             new_info.difficulty = difficulty;
             new_info
         });
+        if let Some(server) = self.server.upgrade() {
+            server.plugin_manager.fire_blocking(
+                &server,
+                WorldDifficultyChangeEvent::new(self.clone(), difficulty),
+            );
+        }
     }
 
     pub fn get_game_rule(&self, rule: &GameRule) -> GameRuleValue<i64, bool> {
@@ -110,28 +118,56 @@ impl World {
         }
     }
 
-    /// Vanilla `GameRules.set`. Returns whether `value` was applied.
-    pub fn set_game_rule(&self, rule: &GameRule, value: GameRuleValue<i64, bool>) -> bool {
-        let current_info = self.level_info.load();
-        if !current_info.is_game_rule_enabled(rule) {
-            warn!("Tried to set invalid game rule '{rule}' to value '{value}'");
+    /// Vanilla `GameRules.set`. Returns whether a value was applied.
+    pub fn set_game_rule(
+        self: &Arc<Self>,
+        rule: &GameRule,
+        value: GameRuleValue<i64, bool>,
+    ) -> bool {
+        self.set_game_rule_by(rule, value, None)
+    }
+
+    /// [`Self::set_game_rule`], telling plugins who asked for the change.
+    pub fn set_game_rule_by(
+        self: &Arc<Self>,
+        rule: &GameRule,
+        mut value: GameRuleValue<i64, bool>,
+        sender_name: Option<String>,
+    ) -> bool {
+        if !self.accepts_game_rule(rule, &value) {
             return false;
         }
-        let mut new_info = (**current_info).clone();
-        match (new_info.game_rules.get_mut(rule), value) {
-            (GameRuleValue::Int(target), GameRuleValue::Int(val)) => {
-                if rule
-                    .int_bounds()
-                    .is_some_and(|(min, max)| !(i64::from(min)..=i64::from(max)).contains(&val))
-                {
-                    warn!("Game rule {rule} value {val} is out of range");
+        if let Some(server) = self.server.upgrade() {
+            let requested = value.to_string();
+            let event = server.plugin_manager.fire_blocking(
+                &server,
+                WorldGameRuleChangeEvent::new(
+                    self.clone(),
+                    rule.to_string(),
+                    requested.clone(),
+                    sender_name,
+                ),
+            );
+            if event.cancelled {
+                return false;
+            }
+            if event.value != requested {
+                let changed: Option<GameRuleValue<i64, bool>> = match value {
+                    GameRuleValue::Int(_) => event.value.parse().ok().map(GameRuleValue::Int),
+                    GameRuleValue::Bool(_) => event.value.parse().ok().map(GameRuleValue::Bool),
+                };
+                let Some(changed) = changed.filter(|value| self.accepts_game_rule(rule, value))
+                else {
+                    warn!("A plugin set game rule {rule} to an invalid value");
                     return false;
-                }
-                *target = val;
+                };
+                value = changed;
             }
-            (GameRuleValue::Bool(target), GameRuleValue::Bool(val)) => {
-                *target = val;
-            }
+        }
+        let mut new_info = (**self.level_info.load()).clone();
+        match (new_info.game_rules.get_mut(rule), value) {
+            (GameRuleValue::Int(target), GameRuleValue::Int(val)) => *target = val,
+            (GameRuleValue::Bool(target), GameRuleValue::Bool(val)) => *target = val,
             _ => return false,
         }
         self.level_info.store(Arc::new(new_info));
@@ -144,6 +180,27 @@ impl World {
             level_time.send_time(self);
         }
         true
+    }
+
+    fn accepts_game_rule(&self, rule: &GameRule, value: &GameRuleValue<i64, bool>) -> bool {
+        let level_info = self.level_info.load();
+        if !level_info.is_game_rule_enabled(rule) {
+            warn!("Tried to set invalid game rule '{rule}' to value '{value}'");
+            return false;
+        }
+        match (level_info.game_rules.get(rule), value) {
+            (GameRuleValue::Int(_), GameRuleValue::Int(val)) => {
+                let in_range = rule
+                    .int_bounds()
+                    .is_none_or(|(min, max)| (i64::from(min)..=i64::from(max)).contains(val));
+                if !in_range {
+                    warn!("Game rule {rule} value {val} is out of range");
+                }
+                in_range
+            }
+            (GameRuleValue::Bool(_), GameRuleValue::Bool(_)) => true,
+            _ => false,
+        }
     }
 
     pub fn is_spawning_monsters(&self) -> bool {

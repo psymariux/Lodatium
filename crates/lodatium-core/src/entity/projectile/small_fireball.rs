@@ -98,7 +98,7 @@ impl EntityBase for SmallFireballEntity {
             } => {
                 let target = entity.get_entity();
                 let fire_ticks = target.fire_ticks.load(Ordering::Relaxed);
-                target.set_on_fire_for(5.0);
+                target.set_on_fire_by_entity(self.get_entity(), 5.0);
                 let damage_type = if owner.is_some() {
                     DamageType::FIREBALL
                 } else {

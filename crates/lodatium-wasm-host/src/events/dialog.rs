@@ -41,7 +41,13 @@ pub(crate) fn protocol_dialog_from_wasm(
             DialogBody::PlainMessage(c) => ProtocolDialogBody::PlainMessage {
                 contents: text_component_from_resource(state, c),
             },
-            DialogBody::Item(_i) => ProtocolDialogBody::Item { item: 0 },
+            DialogBody::Item(stack) => ProtocolDialogBody::Item {
+                item: state
+                    .get(stack)
+                    .ok()
+                    .and_then(|stack| stack.try_lock().ok())
+                    .map_or(0, |stack| i32::from(stack.item.id)),
+            },
         })
         .collect();
 
@@ -184,13 +190,14 @@ pub(crate) fn protocol_dialog_to_wasm(
                     .expect("failed to add text component");
                 DialogBody::PlainMessage(comp)
             }
-            ProtocolDialogBody::Item { item: _ } => {
+            ProtocolDialogBody::Item { item } => {
+                let item = u16::try_from(*item)
+                    .ok()
+                    .and_then(lodatium_data::item::Item::from_id)
+                    .unwrap_or(&lodatium_data::item::Item::AIR);
                 let item_res = state
                     .add(Arc::new(Mutex::new(
-                        lodatium_data::item_stack::ItemStack::new(
-                            0,
-                            &lodatium_data::item::Item::AIR,
-                        ),
+                        lodatium_data::item_stack::ItemStack::new(1, item),
                     )))
                     .expect("failed to add item stack resource");
                 DialogBody::Item(item_res)

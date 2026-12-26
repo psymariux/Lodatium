@@ -33,6 +33,12 @@ impl ItemBehaviour for ExperienceBottleItem {
     fn normal_use_with_hand(&self, item: &Item, player: &Player, yaw: f32, pitch: f32, hand: Hand) {
         let world = player.world();
         let pos = player.position();
+        let inventory = player.inventory();
+        let mut stack = inventory.get_stack_in_hand(hand);
+        let entity = Entity::new(world.clone(), pos, &EntityType::EXPERIENCE_BOTTLE);
+        if !player.allows_projectile_launch(&stack, entity.entity_id) {
+            return;
+        }
         world.play_sound_fine(
             Sound::EntityExperienceBottleThrow,
             SoundCategory::Neutral,
@@ -41,9 +47,6 @@ impl ItemBehaviour for ExperienceBottleItem {
             0.4 / (rand::rng().random::<f32>() * 0.4 + 0.8),
         );
 
-        let inventory = player.inventory();
-        let mut stack = inventory.get_stack_in_hand(hand);
-        let entity = Entity::new(world.clone(), pos, &EntityType::EXPERIENCE_BOTTLE);
         let bottle = ExperienceBottleEntity::new_shot(entity, player.get_entity());
         bottle.set_item_stack(stack.copy_with_count(1));
 

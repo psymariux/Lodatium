@@ -18,6 +18,7 @@ fn attachment_ignores_explosion(
 }
 
 use super::EntityBase;
+use crate::plugin::api::events::hanging::{HangingBreakByEntityEvent, HangingBreakEvent};
 use crate::world::game_event::GameEventContext;
 use lodatium_data::game_event::GameEvent;
 use std::sync::{Arc, OnceLock};
@@ -36,6 +37,30 @@ fn mob_damage_blocked(entity: &super::Entity, cause: Option<&dyn EntityBase>) ->
             .load()
             .game_rules
             .mob_griefing
+}
+
+/// Fires Bukkit's hanging break events. Returns false if a plugin cancelled.
+fn may_break_hanging(hanging: &super::Entity, remover: Option<&dyn EntityBase>) -> bool {
+    let world = hanging.world.load();
+    let Some(server) = world.server.upgrade() else {
+        return true;
+    };
+    let Some(entity) = world.get_entity_by_id(hanging.entity_id) else {
+        return true;
+    };
+    let remover =
+        remover.and_then(|remover| world.get_entity_by_id(remover.get_entity().entity_id));
+    let event = server.plugin_manager.fire_blocking(
+        &server,
+        HangingBreakEvent::new(entity.clone(), remover.clone()),
+    );
+    !event.cancelled
+        && remover.is_none_or(|remover| {
+            !server
+                .plugin_manager
+                .fire_blocking(&server, HangingBreakByEntityEvent::new(entity, remover))
+                .cancelled
+        })
 }
 
 fn kill_with_damage(

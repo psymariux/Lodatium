@@ -47,6 +47,7 @@ impl ToFromWasmEvent for RaidSpawnWaveEvent {
 
     fn apply_wasm_event(&mut self, data: Self::Wit, state: &mut PluginHostState) {
         data.cleanup_event(state);
+        self.pos = from_wasm_block_position(data.pos);
         self.cancelled = data.cancelled;
     }
 

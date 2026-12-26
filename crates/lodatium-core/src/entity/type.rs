@@ -135,6 +135,7 @@ use crate::entity::projectile::wither_skull::WitherSkullEntity;
 use crate::entity::tnt::TNTEntity;
 use crate::entity::vehicle::boat::BoatEntity;
 use crate::entity::vehicle::minecart::{AbstractMinecart, MinecartType};
+use crate::entity::vehicle::vehicle::mark_existing;
 use crate::entity::{Entity, EntityBase, mob};
 use crate::world::World;
 use lodatium_data::Block;
@@ -445,12 +446,11 @@ pub fn load_entity_from_nbt(
     position: Vector3<f64>,
     world: &Arc<World>,
 ) -> Option<Arc<dyn EntityBase>> {
-    Some(load_entity(
-        entity_type_from_nbt(nbt)?,
-        position,
-        nbt,
-        world,
-    ))
+    let root = load_entity(entity_type_from_nbt(nbt)?, position, nbt, world);
+    for entity in self_and_passengers(&root) {
+        mark_existing(entity.as_ref());
+    }
+    Some(root)
 }
 
 pub fn load_static_entity_from_nbt(

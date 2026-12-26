@@ -40,11 +40,18 @@ impl JavaClient {
             return;
         }
 
+        let Some((message, custom_format)) = server
+            .fire_async_chat_event(player, chat_message.message.to_string())
+            .await
+        else {
+            return;
+        };
+
         send_cancellable! {{
             server;
             PlayerChatEvent::new(
                 player.clone(),
-                chat_message.message.to_string(),
+                message,
                 vec![],
                 chat_message.signature.map(<[u8]>::to_vec),
             );
@@ -59,11 +66,13 @@ impl JavaClient {
                     None => event.message.clone(),
                 };
 
-                let decorated_message = TextComponent::chat_decorated(
-                    &config.chat.format,
-                    &gameprofile.name,
-                    &message,
-                );
+                let decorated_message = custom_format.unwrap_or_else(|| {
+                    TextComponent::chat_decorated(
+                        &config.chat.format,
+                        &gameprofile.name,
+                        &message,
+                    )
+                });
 
                 if server.basic_config.allow_chat_reports {
                     player.world().broadcast_secure_player_chat(player, &chat_message, &decorated_message);

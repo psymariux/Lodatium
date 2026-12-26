@@ -1,6 +1,8 @@
 use crate::generation::proto_chunk::GenerationCache;
 use bitflags::bitflags;
-use lodatium_data::{Block, BlockState, BlockStateId, Mirror, Rotation, chunk::Biome};
+use lodatium_data::{
+    Block, BlockState, BlockStateId, Mirror, Rotation, chunk::Biome, structures::StructureKeys,
+};
 use lodatium_nbt::compound::NbtCompound;
 use lodatium_util::math::position::BlockPos;
 use thiserror::Error;
@@ -83,6 +85,13 @@ pub trait WorldPortalExt: Send + Sync {
     );
 
     fn spawn_structure_entities(&self, _entities: Vec<(NbtCompound, &'static Biome, bool)>) {}
+
+    /// A chunk generated a structure start at `pos`. Runs on a generation worker, so it must
+    /// not wait for plugins.
+    fn structure_started(&self, _structure: StructureKeys, _pos: BlockPos) {}
+
+    /// Pieces of a structure were placed into the chunk at `pos`, under the same rule.
+    fn structure_placed(&self, _structure: StructureKeys, _pos: BlockPos) {}
 }
 
 pub trait BlockAccessor: Send + Sync {

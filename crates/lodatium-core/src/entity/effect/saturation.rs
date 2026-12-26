@@ -1,4 +1,5 @@
 use crate::entity::effect::MobEffect;
+use crate::entity::hunger::HungerManager;
 use crate::entity::living::LivingEntity;
 
 pub struct SaturationMobEffect;
@@ -14,10 +15,14 @@ impl MobEffect for SaturationMobEffect {
             && let Some(player) = entity.get_player()
         {
             let hunger = amplifier.saturating_add(1);
-            player.hunger_manager.add_hunger(hunger);
-            player
+            if player
                 .hunger_manager
-                .add_saturation(f32::from(hunger) * 2.0);
+                .add_hunger(hunger, |level| HungerManager::approve_level(player, level))
+            {
+                player
+                    .hunger_manager
+                    .add_saturation(f32::from(hunger) * 2.0);
+            }
         }
         true
     }

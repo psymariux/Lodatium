@@ -176,7 +176,7 @@ impl Mob for PiglinBruteEntity {
             self,
             &self.abstract_piglin,
             || Self::make_sound(self, Sound::EntityPiglinBruteConvertedToZombified),
-            || abstract_piglin::finish_zombification(self),
+            || abstract_piglin::finish_zombification(self, || {}),
         );
     }
 }

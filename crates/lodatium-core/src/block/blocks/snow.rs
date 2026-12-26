@@ -9,6 +9,7 @@ use lodatium_world::world::{BlockAccessor, BlockFlags};
 use crate::block::{
     BlockBehaviour, BlockIsReplacing, CanPlaceAtArgs, CanUpdateAtArgs,
     GetStateForNeighborUpdateArgs, OnPlaceArgs, PathComputationType, RandomTickArgs,
+    fire_block_fade,
 };
 
 #[lodatium_block("minecraft:snow")]
@@ -47,7 +48,9 @@ impl BlockBehaviour for LayeredSnowBlock {
     fn random_tick(&self, args: RandomTickArgs<'_>) {
         // Snow layers melt when lit by block light above level 11,
         // e.g. from a nearby torch.
-        if args.world.get_block_light_level(args.position).unwrap_or(0) > 11 {
+        if args.world.get_block_light_level(args.position).unwrap_or(0) > 11
+            && fire_block_fade(args.world, args.position)
+        {
             args.world
                 .break_block(args.position, None, BlockFlags::NOTIFY_ALL);
         }

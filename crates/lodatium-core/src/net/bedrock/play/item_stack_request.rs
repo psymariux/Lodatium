@@ -1,6 +1,7 @@
 #[allow(clippy::wildcard_imports)]
 use super::*;
 use lodatium_data::screen::WindowType;
+use lodatium_inventory::merchant::merchant_screen_handler::{MerchantScreenHandler, TradeTerms};
 use lodatium_inventory::mount_screen_handler::MountScreenHandler;
 use lodatium_inventory::{
     anvil::anvil_screen_handler::AnvilScreenHandler, beacon_screen_handler::BeaconScreenHandler,
@@ -9,7 +10,91 @@ use lodatium_inventory::{
     smithing_table_screen_handler::SmithingTableScreenHandler,
     stonecutter_screen_handler::StonecutterScreenHandler,
 };
-use lodatium_protocol::bedrock::server::item_stack_request::ItemStackRequestSlotInfo;
+use lodatium_protocol::bedrock::server::item_stack_request::{
+    ItemStackRequest, ItemStackRequestSlotInfo,
+};
+
+use crate::plugin::api::events::player::player_trade::PlayerTradeEvent;
+
+/// What plugins said about the trade a request would complete.
+#[derive(Clone, Copy)]
+enum TradeAnswer {
+    /// Nobody listens.
+    NotAsked,
+    /// The request had nothing to trade when plugins were asked.
+    NoTrade,
+    /// This offer may be traded once.
+    Approved(usize, TradeTerms),
+    Refused,
+}
+
+/// Asks plugins about the trade each request would complete, before the screen handler is locked.
+fn approve_trades(player: &Arc<Player>, requests: &[ItemStackRequest]) -> Vec<TradeAnswer> {
+    use lodatium_protocol::bedrock::server::item_stack_request::ItemStackRequestAction;
+
+    let listening = player
+        .world()
+        .server
+        .upgrade()
+        .is_some_and(|server| server.plugin_manager.has_handlers::<PlayerTradeEvent>());
+    // The merchant and offer the request would trade with, if any.
+    let pending_trade = |request: &ItemStackRequest| {
+        let takes_result = request.actions.iter().any(|action| {
+            matches!(
+                action,
+                ItemStackRequestAction::Take { source, .. }
+                    | ItemStackRequestAction::Place { source, .. }
+                    if matches!(
+                        source.container_name.container_name,
+                        ContainerName::CreatedOutput
+                            | ContainerName::TradeResultPreview
+                            | ContainerName::Trade2ResultPreview
+                    )
+            )
+        });
+        if !takes_result {
+            return None;
+        }
+        let recipe = request.actions.iter().find_map(|action| match action {
+            ItemStackRequestAction::CraftRecipe { recipe_id, .. }
+            | ItemStackRequestAction::CraftRecipeAuto { recipe_id, .. } => {
+                Some(recipe_id.0.saturating_sub(1) as usize)
+            }
+            _ => None,
+        });
+        let (merchant_id, offer) = {
+            let screen = player
+                .current_screen_handler
+                .lock()
+                .unwrap_or_else(std::sync::PoisonError::into_inner)
+                .clone();
+            let mut screen = screen
+                .lock()
+                .unwrap_or_else(std::sync::PoisonError::into_inner);
+            let merchant = screen
+                .as_any_mut()
+                .downcast_mut::<MerchantScreenHandler>()?;
+            let offer = recipe.or_else(|| merchant.pending_trade().map(|(offer, _)| offer))?;
+            (merchant.merchant_id?, offer)
+        };
+        Some((merchant_id, offer))
+    };
+    requests
+        .iter()
+        .map(|request| {
+            if !listening {
+                return TradeAnswer::NotAsked;
+            }
+            pending_trade(request).map_or(TradeAnswer::NoTrade, |(merchant_id, offer)| {
+                player
+                    .approve_trade(merchant_id, offer)
+                    .map_or(TradeAnswer::Refused, |terms| {
+                        TradeAnswer::Approved(offer, terms)
+                    })
+            })
+        })
+        .collect()
+}
 
 fn can_insert_stack(handler: &dyn ScreenHandler, index: usize, stack: &ItemStack) -> bool {
     let slot = &handler.get_behaviour().slots[index];
@@ -71,6 +156,7 @@ impl BedrockClient {
         };
         use lodatium_protocol::bedrock::server::item_stack_request::ItemStackRequestAction;
 
+        let trades = approve_trades(player, &packet.requests);
         let (responses, inventory_updated) = {
             let current_screen_handler = player
                 .current_screen_handler
@@ -83,7 +169,7 @@ impl BedrockClient {
 
             let mut responses = Vec::with_capacity(packet.requests.len());
 
-            for mut request in packet.requests {
+            for (mut request, mut trade) in packet.requests.into_iter().zip(trades) {
                 let mut created_item: Option<ItemStack> = None;
                 let mut crafting_inputs_consumed = false;
                 let mut updates = Vec::new();
@@ -95,6 +181,10 @@ impl BedrockClient {
                     .any(|action| touches_unroutable_slot(&*screen_handler, action))
                 {
                     tracing::debug!("Item stack request targets a slot outside the open screen");
+                    result = 1;
+                    request.actions.clear();
+                }
+                if matches!(trade, TradeAnswer::Refused) {
                     result = 1;
                     request.actions.clear();
                 }
@@ -231,7 +321,25 @@ impl BedrockClient {
                                     result = 1;
                                     break;
                                 };
-                                    if !handler.complete_bedrock_trade(player.as_ref()) {
+                                    // An earlier request can change what this one trades.
+                                    let active = handler.pending_trade().map(|(offer, _)| offer);
+                                    match trade {
+                                        TradeAnswer::NotAsked => {}
+                                        TradeAnswer::Approved(offer, terms)
+                                            if active == Some(offer) =>
+                                        {
+                                            handler.approve_trade(terms);
+                                            trade = TradeAnswer::NoTrade;
+                                        }
+                                        _ if handler.merchant_id.is_none() => {}
+                                        _ => {
+                                            result = 1;
+                                            break;
+                                        }
+                                    }
+                                    let completed = handler.complete_bedrock_trade(player.as_ref());
+                                    handler.finish_approved_trade();
+                                    if !completed {
                                         result = 1;
                                         break;
                                     }

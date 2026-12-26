@@ -53,6 +53,9 @@ impl CommandExecutor for StopSpectateExecutor {
             return Err(ERROR_NOT_SPECTATOR.create_without_context(display_name));
         }
 
+        if !player.allows_camera_change(None) {
+            return Ok(0);
+        }
         player.camera_target_id.store(None);
         player.try_send_client_packet(&CSetCamera::new(player.entity_id().into()));
 
@@ -109,6 +112,9 @@ impl CommandExecutor for SpectateTargetExecutor {
         // TODO: vanilla setCamera keeps the player's own yaw/pitch
         let yaw = target_entity.yaw.load();
         let pitch = target_entity.pitch.load();
+        if !player.allows_camera_change(Some(target_id)) {
+            return Ok(0);
+        }
         // A cancelled teleport leaves the camera on the player.
         if player
             .teleport_with_cause(

@@ -18,6 +18,9 @@ use lodatium_util::text::TextComponent;
 
 use crate::entity::{EntityBase, MoverType};
 use crate::net::{ClientPlatform, DisconnectReason};
+use crate::plugin::api::events::player::{
+    player_fail_move::PlayerFailMoveEvent, player_jump::PlayerJumpEvent,
+};
 use crate::plugin::player::player_input::PlayerInputEvent;
 use crate::plugin::player::player_move::PlayerMoveEvent;
 use crate::plugin::player::player_toggle_flight_event::PlayerToggleFlightEvent;
@@ -77,6 +80,7 @@ impl Player {
         if sneak
             && self.gamemode.load() == GameMode::Spectator
             && self.camera_target_id.load().is_some()
+            && self.allows_camera_change(None)
         {
             self.camera_target_id.store(None);
             self.try_send_client_packet(&CSetCamera::new(self.entity_id().into()));
@@ -147,6 +151,10 @@ impl Player {
                 self.send_abilities_update();
             }
         }}
+    }
+
+    fn fail_client_move(&self, from: Vector3<f64>, to: Vector3<f64>, reason: &str) {
+        self.plugin_event(|player| PlayerFailMoveEvent::new(player, from, to, reason.to_string()));
     }
 
     /// Snap the client back. Vanilla `ServerGamePacketListenerImpl.teleport` used when a move is refused.
@@ -226,6 +234,9 @@ impl Player {
         });
 
         if self.is_movement_locked.load(Ordering::Relaxed) {
+            if let Some(to) = target.filter(|to| *to != last_pos) {
+                self.fail_client_move(last_pos, to, "movement_locked");
+            }
             self.apply_and_broadcast_look(requested);
             self.reject_client_move();
             return ClientMoveOutcome::Rejected;
@@ -248,6 +259,7 @@ impl Player {
             && let Some(pos) = target
             && (pos - last_pos).length_squared() > 1.0
         {
+            self.fail_client_move(last_pos, pos, "moved_while_sleeping");
             self.reject_client_move();
             return ClientMoveOutcome::Rejected;
         }
@@ -259,6 +271,7 @@ impl Player {
             if let ClientPlatform::Java(client) = self.client.as_ref() {
                 client.reset_flying_ticks();
             }
+            self.fail_client_move(last_pos, pos, "moved_into_unloaded_chunk");
             self.reject_client_move();
             return ClientMoveOutcome::Rejected;
         }
@@ -288,7 +301,17 @@ impl Player {
         }
 
         let pos = target.unwrap_or(last_pos);
-        let was_on_ground = entity.on_ground.load(Ordering::Relaxed);
+        // Vanilla `onGround && !isOnGround && movedUpwards` -> `jumpFromGround`
+        let jumped =
+            entity.on_ground.load(Ordering::Relaxed) && !requested.on_ground && pos.y > last_pos.y;
+        if jumped
+            && self
+                .plugin_event(|player| PlayerJumpEvent::new(player, last_pos, pos))
+                .is_some_and(|event| event.cancelled)
+        {
+            self.reject_client_move();
+            return ClientMoveOutcome::Rejected;
+        }
         entity.set_pos(pos);
 
         let delta = Vector3::new(pos.x - last_pos.x, pos.y - last_pos.y, pos.z - last_pos.z);
@@ -299,8 +322,7 @@ impl Player {
             self.increment_stat(StatisticCategory::Custom, stat as i32, cm);
         }
 
-        // Vanilla `onGround && !isOnGround && movedUpwards` -> `jumpFromGround`
-        if was_on_ground && !requested.on_ground && delta.y > 0.0 {
+        if jumped {
             self.jump();
         }
 

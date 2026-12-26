@@ -384,6 +384,8 @@ fn new_engine(cache_dir: &Path) -> Result<Engine, PluginInitError> {
 
 fn setup_linker(engine: &Engine) -> wasmtime::Result<Linker<PluginHostState>> {
     let mut linker = Linker::<PluginHostState>::new(engine);
+    // Several language toolchains still build components for WASI 0.2.
+    wasmtime_wasi::p2::add_to_linker_async(&mut linker)?;
     wasmtime_wasi::p3::add_to_linker(&mut linker)?;
     wasmtime_wasi_http::p3::add_to_linker(&mut linker)?;
     crate::add_to_linker(&mut linker)?;

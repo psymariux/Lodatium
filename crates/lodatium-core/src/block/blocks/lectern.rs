@@ -8,6 +8,7 @@ use crate::block::{
     GetScreenHandlerFactoryArgs, NormalUseArgs, OnPlaceArgs, OnScheduledTickArgs,
     OnStateReplacedArgs, PathComputationType, UseWithItemArgs,
 };
+use crate::plugin::api::events::player::player_insert_lectern_book::PlayerInsertLecternBookEvent;
 use crate::world::World;
 use lodatium_data::block_properties::LecternLikeProperties;
 use lodatium_data::game_event::GameEvent;
@@ -247,8 +248,23 @@ impl BlockBehaviour for LecternBlock {
             return BlockActionResult::PassToDefaultBlockAction;
         };
 
+        let replacement = match args.world.plugin_event(|| {
+            PlayerInsertLecternBookEvent::new(
+                args.player.clone(),
+                *args.position,
+                item_stack.copy_with_count(1),
+            )
+        }) {
+            Some(event) if event.cancelled => {
+                args.player.resync_hands();
+                return BlockActionResult::Consume;
+            }
+            Some(event) => (!event.book.is_empty()).then_some(event.book),
+            None => None,
+        };
+
         let book = item_stack.split_unless_creative(args.player.gamemode.load(), 1);
-        lectern.set_stack(0, book);
+        lectern.set_stack(0, replacement.unwrap_or(book));
 
         Self::set_has_book(args.world, args.position, true);
         args.world

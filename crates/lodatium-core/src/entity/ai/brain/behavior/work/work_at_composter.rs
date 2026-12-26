@@ -28,15 +28,22 @@ pub fn create() -> WorkAtPoi {
     WorkAtPoi::with_workstation(use_workstation)
 }
 
-fn use_workstation(tick: &mut BrainTick<'_>, villager: &VillagerEntity) {
+fn use_workstation(tick: &mut BrainTick<'_>, _villager: &VillagerEntity) {
     let Some(job_site) = tick.state.get(types::JOB_SITE).copied() else {
         return;
     };
-    let (block, state) = tick.world.get_block_and_state(&job_site.pos);
-    if block == &Block::COMPOSTER {
-        make_bread(villager);
-        compost_items(tick.world, villager, job_site.pos, state.id);
-    }
+    // Plugins run while composting, so leave the brain lock first.
+    tick.defer(move |mob| {
+        let Some(villager) = mob.cast_any().downcast_ref::<VillagerEntity>() else {
+            return;
+        };
+        let world = villager.get_entity().world.load_full();
+        let (block, state) = world.get_block_and_state(&job_site.pos);
+        if block == &Block::COMPOSTER {
+            make_bread(villager);
+            compost_items(&world, villager, job_site.pos, state.id);
+        }
+    });
 }
 
 fn make_bread(villager: &VillagerEntity) {
@@ -89,18 +96,21 @@ fn compost_items(
     let original_state_id = state_id;
     let mut total_items_to_use = TOTAL_ITEMS_TO_USE;
     let mut items_seen_so_far = [0i32; COMPOSTABLE_ITEMS.len()];
-    let mut inventory = villager
-        .inventory
-        .lock()
-        .unwrap_or_else(std::sync::PoisonError::into_inner);
-    let container_size = inventory.len();
+    // Not held while composting, which plugins can observe.
+    let inventory = || {
+        villager
+            .inventory
+            .lock()
+            .unwrap_or_else(std::sync::PoisonError::into_inner)
+    };
+    let container_size = inventory().len();
     let mut temp_state_id = state_id;
 
     for i in (0..container_size).rev() {
         if total_items_to_use <= 0 {
             break;
         }
-        let item_stack = &mut inventory[i];
+        let mut item_stack = inventory()[i].clone();
         let Some(item_index) = COMPOSTABLE_ITEMS
             .iter()
             .position(|item| item.id == item_stack.item.id)
@@ -118,9 +128,10 @@ fn compost_items(
                     Some(villager),
                     temp_state_id,
                     world,
-                    item_stack,
+                    &mut item_stack,
                     &pos,
                 );
+                inventory()[i] = item_stack.clone();
                 if ComposterLikeProperties::from_state_id(temp_state_id).level == 7 {
                     spawn_composter_fill_effects(world, &pos, original_state_id, temp_state_id);
                     return;

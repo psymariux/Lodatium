@@ -45,6 +45,7 @@ use crate::entity::{
     shearable::{Shearable, shear_by_player},
 };
 use crate::item::items::bucket::{create_filled_result, fill_bucket_stack};
+use crate::plugin::api::events::entity::entity_zap::EntityZapEvent;
 use crate::world::loot::{LootContextParameters, generate_loot_from_handle};
 
 const MUTATE_CHANCE: i32 = 1024;
@@ -236,10 +237,10 @@ impl Shearable for MooshroomEntity {
         let entity = self.get_entity();
         let world = entity.world.load_full();
         world.play_sound(Sound::EntityMooshroomShear, category, &entity.pos.load());
-        convert_to(
+        let converted = convert_to(
             self,
             &EntityType::COW,
-            ConversionParams::single(false, false),
+            ConversionParams::single(false, false, "SHEARED"),
             |_| {
                 let pos = entity.pos.load();
                 world.spawn_particle(
@@ -273,6 +274,10 @@ impl Shearable for MooshroomEntity {
                 }
             },
         );
+        if converted.is_none() {
+            self.sheared.store(false, Ordering::Relaxed);
+            return false;
+        }
         true
     }
 
@@ -346,6 +351,22 @@ impl Mob for MooshroomEntity {
     fn mob_on_lightning_strike(&self, _caller: &dyn EntityBase, lightning: &LightningBoltEntity) {
         let lightning_uuid = lightning.get_entity().entity_uuid;
         if self.last_lightning_bolt_uuid.load() != Some(lightning_uuid) {
+            if let Some(server) = self.get_entity().world.load().server.upgrade()
+                && server.plugin_manager.has_handlers::<EntityZapEvent>()
+            {
+                let event = EntityZapEvent::new(
+                    self.get_entity().entity_id,
+                    lightning.get_entity().entity_id,
+                    "minecraft:mooshroom".to_string(),
+                );
+                if server
+                    .plugin_manager
+                    .fire_blocking(&server, event)
+                    .cancelled
+                {
+                    return;
+                }
+            }
             self.set_variant(if self.get_variant() == MooshroomVariant::Red {
                 MooshroomVariant::Brown
             } else {

@@ -1,6 +1,7 @@
 use super::unload::Registrations;
 use super::*;
 use crate::plugin::api::PluginFuture;
+use crate::plugin::api::events::server::server_broadcast::ServerBroadcastEvent;
 use crate::test_support::TestServer;
 
 type Hook = Box<dyn Fn(Arc<Context>) -> PluginFuture<'static, Result<(), String>> + Send + Sync>;
@@ -1336,4 +1337,39 @@ async fn topological_sort_skips_only_the_broken_plugin() {
             "Plugin Broken depends on missing plugin: NotInstalled".to_string()
         )]
     );
+}
+
+struct NoopHandler;
+
+impl EventRwHandler<ServerBroadcastEvent> for NoopHandler {
+    fn handle<'a>(
+        &'a self,
+        _server: &'a Arc<Server>,
+        _event: &'a mut ServerBroadcastEvent,
+    ) -> BoxFuture<'a, ()> {
+        Box::pin(async {})
+    }
+}
+
+#[test]
+fn handlers_run_from_the_lowest_priority_to_the_highest() {
+    let manager = PluginManager::default();
+    for (source, priority) in [
+        ("last", EventPriority::Highest),
+        ("second", EventPriority::Normal),
+        ("first", EventPriority::Lowest),
+        ("third", EventPriority::Normal),
+    ] {
+        manager.register_blocking::<ServerBroadcastEvent, _>(
+            Arc::new(NoopHandler),
+            priority,
+            Some(source.to_owned()),
+        );
+    }
+    let handlers = manager.handlers.load();
+    let order: Vec<_> = handlers[ServerBroadcastEvent::get_name_static()]
+        .iter()
+        .filter_map(|handler| handler.source())
+        .collect();
+    assert_eq!(order, ["first", "second", "third", "last"]);
 }

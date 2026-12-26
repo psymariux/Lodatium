@@ -942,7 +942,7 @@ impl ArrowEntity {
 
         let fire_ticks = target_entity.fire_ticks.load(Ordering::Relaxed);
         if self.is_on_fire() {
-            target_entity.set_on_fire_for(Self::IGNITE_SECONDS);
+            target_entity.set_on_fire_by_entity(entity, Self::IGNITE_SECONDS);
         }
 
         let shooter = self.owner.get_player(&world);

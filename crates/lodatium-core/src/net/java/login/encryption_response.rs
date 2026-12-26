@@ -195,23 +195,26 @@ impl PendingConnection {
         self.finish_login(server, &profile).await
     }
 
-    /// Fires the pre login event and sends the login success packet.
+    /// Fires the pre login events and sends the login success packet.
     pub(super) async fn finish_login(
         &mut self,
         server: &Arc<Server>,
         profile: &GameProfile,
     ) -> Option<PacketHandlerResult> {
-        let mut pre_login_event =
-            crate::plugin::api::events::player::async_player_pre_login::AsyncPlayerPreLoginEvent {
-                player_name: profile.name.clone(),
-                player_uuid: profile.id,
-                ip_address: self.address,
-                kick_message: TextComponent::text("Disconnected"),
-                cancelled: false,
-            };
-        pre_login_event = server.plugin_manager.fire(server, pre_login_event).await;
-        if pre_login_event.cancelled {
-            self.kick(pre_login_event.kick_message).await;
+        if let Some(reason) = crate::net::fire_pre_login_events(profile, self.address, server).await
+        {
+            self.kick(reason).await;
+            return Some(PacketHandlerResult::Stop);
+        }
+
+        let max_players = server.advanced_config.networking.java.max_players;
+        if server
+            .plugin_manager
+            .has_handlers::<crate::plugin::api::events::player::player_server_full_check::PlayerServerFullCheckEvent>()
+            && let Some(reason) =
+                crate::net::server_full_reason(profile, server, max_players).await
+        {
+            self.kick(reason).await;
             return Some(PacketHandlerResult::Stop);
         }
 

@@ -17,7 +17,7 @@ use lodatium_core::plugin::enchantment::{
     enchant_item::EnchantItemEvent, prepare_item_enchant::PrepareItemEnchantEvent,
 };
 
-fn consume_item_stack(
+pub(super) fn consume_item_stack(
     state: &mut PluginHostState,
     item: &Resource<crate::lodatium::plugin::item_stack::ItemStack>,
 ) -> ItemStack {

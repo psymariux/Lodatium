@@ -174,10 +174,10 @@ impl FluidBehaviour for FlowingLava {
         }
     }
 
-    fn on_entity_collision(&self, entity: &dyn EntityBase) {
+    fn on_entity_collision(&self, entity: &dyn EntityBase, pos: BlockPos) {
         let base_entity = entity.get_entity();
         if !base_entity.is_fire_immune() {
-            entity.set_on_fire_for(15.0);
+            entity.set_on_fire_by_block(pos, 15.0);
 
             // Also apply lava damage
             base_entity.damage(entity, 4.0, DamageType::LAVA);

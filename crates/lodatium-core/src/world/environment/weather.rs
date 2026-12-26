@@ -1,4 +1,5 @@
 use crate::entity::EntityBase;
+use crate::plugin::api::events::world::weather_change::{ThunderChangeEvent, WeatherChangeEvent};
 use crate::world::World;
 use lodatium_data::dimension::Dimension;
 use lodatium_data::poi_type::PoiType;
@@ -87,12 +88,24 @@ impl Weather {
         }
     }
 
-    pub fn tick_weather(&mut self, world: &World) {
+    /// Returns the states the cycle moved to when plugins listen for the change, leaving them
+    /// unapplied for `World::apply_cycle_weather`.
+    pub fn tick_weather(&mut self, world: &World) -> Option<(bool, bool)> {
         if !world.can_have_weather() {
-            return;
+            return None;
         }
+        let mut pending = None;
         if self.should_advance_cycle(world) {
+            let before = (self.raining, self.thundering);
             self.advance_weather_cycle();
+            let wanted = (self.raining, self.thundering);
+            if wanted != before
+                && (world.has_listeners::<WeatherChangeEvent>()
+                    || world.has_listeners::<ThunderChangeEvent>())
+            {
+                (self.raining, self.thundering) = before;
+                pending = Some(wanted);
+            }
         }
 
         // Update visual transitions
@@ -125,6 +138,7 @@ impl Weather {
                 self.thunder_level,
             ));
         }
+        pending
     }
 
     pub(in crate::world) fn should_advance_cycle(&self, world: &World) -> bool {
@@ -524,18 +538,26 @@ impl World {
         true
     }
 
-    pub fn set_raining(&self, raining: bool) {
-        if let Some(server) = self.server.upgrade() {
-            let world_arc = server.get_world_from_dimension(&self.dimension);
-            let mut event =
-                crate::plugin::api::events::world::weather_change::WeatherChangeEvent::new(
-                    world_arc, raining,
-                );
-            event = server.plugin_manager.fire_blocking(&server, event);
-            if event.cancelled {
-                return;
-            }
+    pub(in crate::world) fn apply_cycle_weather(self: &Arc<Self>, raining: bool, thundering: bool) {
+        let (allowed_rain, allowed_thunder) = self.allowed_weather(raining, thundering);
+        let mut weather = self
+            .weather
+            .lock()
+            .unwrap_or_else(std::sync::PoisonError::into_inner);
+        if allowed_rain == raining {
+            weather.raining = raining;
         }
+        if allowed_thunder == thundering {
+            weather.thundering = thundering;
+        }
+        if (allowed_rain, allowed_thunder) != (raining, thundering) {
+            // A clear spell would ask for the refused change again on every tick.
+            weather.clear_weather_time = 0;
+        }
+    }
+
+    pub fn set_raining(self: &Arc<Self>, raining: bool) {
+        let (raining, _) = self.allowed_weather(raining, self.is_thundering());
         let mut weather = self
             .weather
             .lock()
@@ -564,18 +586,13 @@ impl World {
         self.can_have_weather() && self.is_raining() && self.is_thundering()
     }
 
-    pub fn set_thundering(&self, thundering: bool) {
-        if let Some(server) = self.server.upgrade() {
-            let world_arc = server.get_world_from_dimension(&self.dimension);
-            let mut event =
-                crate::plugin::api::events::world::weather_change::ThunderChangeEvent::new(
-                    world_arc, thundering,
-                );
-            event = server.plugin_manager.fire_blocking(&server, event);
-            if event.cancelled {
-                return;
-            }
-        }
+    pub fn set_thundering(self: &Arc<Self>, thundering: bool) {
+        let raining = self
+            .weather
+            .lock()
+            .unwrap_or_else(std::sync::PoisonError::into_inner)
+            .raining;
+        let (_, thundering) = self.allowed_weather(raining, thundering);
         let mut weather = self
             .weather
             .lock()

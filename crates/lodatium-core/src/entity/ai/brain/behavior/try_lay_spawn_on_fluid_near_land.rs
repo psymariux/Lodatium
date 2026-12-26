@@ -6,6 +6,7 @@ use lodatium_world::world::BlockFlags;
 use super::super::memory::{MemoryStatus, types};
 use super::OneShot;
 use crate::entity::EntityBase;
+use crate::plugin::api::events::entity::entity_place::EntityPlaceEvent;
 use crate::world::game_event::GameEventContext;
 
 /// Places `spawn_block` on a free fluid or supporting block next to where a pregnant mob stands.
@@ -42,6 +43,16 @@ pub fn create(spawn_block: &'static Block) -> OneShot {
                         let world = tick.world.clone();
                         tick.defer_with_update(
                             move |mob| {
+                                // A refused clutch still ends the pregnancy, so it is not retried.
+                                if world.cancelled_by_plugin(|| {
+                                    EntityPlaceEvent::new(
+                                        mob.get_entity().entity_id,
+                                        spawn_pos,
+                                        format!("minecraft:{}", spawn_block.name),
+                                    )
+                                }) {
+                                    return;
+                                }
                                 world.set_block_state(
                                     &spawn_pos,
                                     spawn_block.default_state.id,

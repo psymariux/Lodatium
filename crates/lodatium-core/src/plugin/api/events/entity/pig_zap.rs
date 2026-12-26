@@ -1,6 +1,8 @@
 use lodatium_macros::{Event, cancellable};
 
 /// An event that occurs when a pig is struck by lightning and transforms.
+///
+/// The zombified piglin is not in the world yet. Cancelling leaves the pig unharmed.
 #[cancellable]
 #[derive(Event, Clone)]
 pub struct PigZapEvent {

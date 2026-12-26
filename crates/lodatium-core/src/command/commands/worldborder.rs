@@ -16,6 +16,7 @@ use crate::command::errors::command_syntax_error::CommandSyntaxError;
 use crate::command::errors::error_types::CommandErrorType;
 use crate::command::node::dispatcher::CommandDispatcher;
 use crate::command::node::{CommandExecutor, CommandExecutorResult};
+use crate::world::border::{MAX_CENTER_COORDINATE, MAX_SIZE};
 
 const DESCRIPTION: &str = "Manages the world border.";
 const PERMISSION: &str = "minecraft:command.worldborder";
@@ -32,14 +33,10 @@ const ERROR_TOO_SMALL: CommandErrorType<0> = CommandErrorType::new(
     translation::java::COMMANDS_WORLDBORDER_SET_FAILED_SMALL,
     translation::java::COMMANDS_WORLDBORDER_SET_FAILED_SMALL,
 );
-const MAX_SIZE: f64 = 5.999_997e7;
-
 const ERROR_TOO_BIG: CommandErrorType<1> = CommandErrorType::new(
     translation::java::COMMANDS_WORLDBORDER_SET_FAILED_BIG,
     translation::java::COMMANDS_WORLDBORDER_SET_FAILED_BIG,
 );
-/// Vanilla `WorldBorder.MAX_CENTER_COORDINATE`.
-const MAX_CENTER_COORDINATE: f64 = 2.999_998_4e7;
 
 const ERROR_TOO_FAR_OUT: CommandErrorType<1> = CommandErrorType::new(
     translation::java::COMMANDS_WORLDBORDER_SET_FAILED_FAR,
@@ -68,8 +65,8 @@ fn set_size(
     time_in_ticks: i64,
 ) -> Result<i32, CommandSyntaxError> {
     let world = source.world().clone();
-    let (current, diff) = {
-        let mut border = world
+    let current = {
+        let border = world
             .worldborder
             .lock()
             .unwrap_or_else(std::sync::PoisonError::into_inner);
@@ -87,11 +84,15 @@ fn set_size(
             );
         }
 
-        let speed = (time_in_ticks > 0).then_some(time_in_ticks);
-
-        border.set_diameter(&world, distance, speed);
-        (current, (distance - current) as i32)
+        current
     };
+
+    // A cancelled change reports the size as it still is.
+    let speed = (time_in_ticks > 0).then_some(time_in_ticks);
+    let (distance, time_in_ticks) = world
+        .set_border_size(distance, speed)
+        .map_or((current, 0), |(size, ticks)| (size, ticks.unwrap_or(0)));
+    let diff = (distance - current) as i32;
 
     let formatted_distance = format!("{distance:.1}");
     if time_in_ticks > 0 {
@@ -137,14 +138,15 @@ fn set_size(
 
 fn set_center(source: &CommandSource, center: Vector2<f64>) -> Result<i32, CommandSyntaxError> {
     let world = source.world().clone();
-    let mut border = world
-        .worldborder
-        .lock()
-        .unwrap_or_else(std::sync::PoisonError::into_inner);
+    let (center_x, center_z) = {
+        let border = world
+            .worldborder
+            .lock()
+            .unwrap_or_else(std::sync::PoisonError::into_inner);
+        (border.center_x, border.center_z)
+    };
 
-    if (border.center_x - center.x).abs() < f64::EPSILON
-        && (border.center_z - center.y).abs() < f64::EPSILON
-    {
+    if (center_x - center.x).abs() < f64::EPSILON && (center_z - center.y).abs() < f64::EPSILON {
         return Err(ERROR_SAME_CENTER.create_without_context());
     }
 
@@ -153,15 +155,16 @@ fn set_center(source: &CommandSource, center: Vector2<f64>) -> Result<i32, Comma
             .create_without_context(TextComponent::text(format!("{MAX_CENTER_COORDINATE:.0}"))));
     }
 
-    border.set_center(&world, center.x, center.y);
+    // A cancelled move reports the center as it still is.
+    let (x, z) = world.set_border_center(center.x, center.y);
 
     source.send_feedback(
         TextComponent::translate_cross(
             translation::java::COMMANDS_WORLDBORDER_CENTER_SUCCESS,
             translation::java::COMMANDS_WORLDBORDER_CENTER_SUCCESS,
             [
-                TextComponent::text(format!("{:.2}", center.x)),
-                TextComponent::text(format!("{:.2}", center.y)),
+                TextComponent::text(format!("{x:.2}")),
+                TextComponent::text(format!("{z:.2}")),
             ],
         ),
         true,

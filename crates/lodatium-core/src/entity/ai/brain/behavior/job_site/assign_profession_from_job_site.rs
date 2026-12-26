@@ -9,7 +9,7 @@ use super::super::OneShot;
 use super::super::utils::world_for_dimension;
 use super::validate_nearby_poi::closer_to_center_than;
 use crate::entity::mob::Mob;
-use crate::entity::passive::villager::{VillagerData, VillagerEntity};
+use crate::entity::passive::villager::VillagerEntity;
 use crate::world::World;
 
 #[must_use]
@@ -83,10 +83,5 @@ fn assign_profession(world: &Arc<World>, mob: &dyn Mob, site: GlobalPos) -> bool
     let Some(profession) = poi_type.and_then(VillagerProfession::from_held_job_site) else {
         return false;
     };
-    villager.set_villager_data(VillagerData::new(
-        data.type_enum(),
-        profession,
-        data.level.0,
-    ));
-    true
+    villager.change_career(profession, "employed")
 }

@@ -38,6 +38,9 @@ impl JavaClient {
                 return;
             }
             if player.gamemode.load() == GameMode::Spectator {
+                if !player.allows_camera_change(Some(entity_id.0)) {
+                    return;
+                }
                 player.camera_target_id.store(Some(entity_id.0));
                 player.try_send_client_packet(&CSetCamera::new(entity_id));
                 return;

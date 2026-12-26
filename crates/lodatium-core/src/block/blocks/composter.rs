@@ -12,6 +12,9 @@ use crate::{
         PathComputationType, PlacedArgs, UseWithItemArgs, registry::BlockActionResult,
     },
     entity::{Entity, EntityBase, item::ItemEntity},
+    plugin::api::events::block::{
+        compost_item::CompostItemEvent, entity_compost_item::EntityCompostItemEvent,
+    },
     world::{World, game_event::GameEventContext},
 };
 use lodatium_data::{
@@ -61,8 +64,13 @@ impl BlockBehaviour for ComposterBlock {
         if item_stack.get_data_component::<CompostableImpl>().is_some() && level < 8 {
             if level < 7 {
                 let count = item_stack.item_count;
-                let new_state_id =
-                    Self::insert_item(None, state_id, args.world, item_stack, args.position);
+                let new_state_id = Self::insert_item(
+                    Some(args.player.as_ref()),
+                    state_id,
+                    args.world,
+                    item_stack,
+                    args.position,
+                );
                 if args.player.has_infinite_materials() {
                     item_stack.set_count(count);
                 }
@@ -112,6 +120,35 @@ impl ComposterBlock {
         stack: &mut ItemStack,
         pos: &BlockPos,
     ) -> BlockStateId {
+        Self::insert_item_with(source, state_id, world, stack, pos, |item, raise| {
+            let (Some(source), Some(server)) = (source, world.server.upgrade()) else {
+                return Some(raise);
+            };
+            let event = server.plugin_manager.fire_blocking(
+                &server,
+                EntityCompostItemEvent::new(
+                    source.get_entity().entity_id,
+                    *pos,
+                    world.clone(),
+                    item.clone(),
+                    raise,
+                ),
+            );
+            // A handler may have replaced the composter.
+            (!event.cancelled && world.get_block_state_id(pos) == state_id)
+                .then_some(event.will_raise_level)
+        })
+    }
+
+    /// `confirm` sees the rolled outcome before the item is used up, `None` leaves both as they are.
+    fn insert_item_with(
+        source: Option<&dyn EntityBase>,
+        state_id: BlockStateId,
+        world: &Arc<World>,
+        stack: &mut ItemStack,
+        pos: &BlockPos,
+        confirm: impl FnOnce(&ItemStack, bool) -> Option<bool>,
+    ) -> BlockStateId {
         let level = ComposterLikeProperties::from_state_id(state_id).level;
         let Some(chance) = stack
             .get_data_component::<CompostableImpl>()
@@ -124,6 +161,9 @@ impl ComposterBlock {
         }
 
         let increased = level == 0 || rand::rng().random_bool(f64::from(chance));
+        let Some(increased) = confirm(stack, increased) else {
+            return state_id;
+        };
         stack.decrement(1);
         if !increased {
             return state_id;
@@ -414,12 +454,23 @@ impl Inventory for ComposterInputContainer {
         };
         if contents.get_data_component::<CompostableImpl>().is_some() {
             self.changed.store(true, Ordering::Relaxed);
-            let new_state_id = ComposterBlock::insert_item(
+            let new_state_id = ComposterBlock::insert_item_with(
                 None,
                 self.state_id,
                 &self.world,
                 &mut contents,
                 &self.pos,
+                |item, raise| {
+                    let Some(server) = self.world.server.upgrade() else {
+                        return Some(raise);
+                    };
+                    let event =
+                        CompostItemEvent::new(self.pos, self.world.clone(), item.clone(), raise);
+                    let event = server.plugin_manager.fire_blocking(&server, event);
+                    // A handler may have replaced the composter.
+                    (self.world.get_block_state_id(&self.pos) == self.state_id)
+                        .then_some(event.will_raise_level)
+                },
             );
             self.world.sync_world_event(
                 WorldEvent::ComposterFill,

@@ -53,6 +53,21 @@ interface item-stack {
         /// Creates a copy of this item stack with the specified count.
         with-count: async func(count: u8) -> item-stack;
 
+        /// Lowers the count by `amount`, stopping at 0.
+        subtract: async func(amount: u8);
+
+        /// Ticks a full use takes, 0 if the item is not used over time (Bukkit `getMaxItemUseDuration`).
+        get-max-use-duration: async func() -> s32;
+
+        /// Whether `material` repairs this item on an anvil (Bukkit `isRepairableBy`).
+        is-repairable-by: async func(material: item-stack) -> bool;
+
+        /// Components hidden from the tooltip (Paper `TooltipDisplay`).
+        get-hidden-tooltip-components: async func() -> list<data-component>;
+
+        /// Replaces the components hidden from the tooltip.
+        set-hidden-tooltip-components: async func(components: list<data-component>);
+
         /// Checks whether this item stack has the same item type and data components as another stack (ignoring count).
         is-similar: async func(other: item-stack) -> bool;
 

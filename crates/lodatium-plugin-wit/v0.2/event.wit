@@ -11,6 +11,7 @@ interface event {
     use java-packets.{serverbound-packet as java-serverbound-packet, clientbound-packet as java-clientbound-packet};
     use bedrock-packets.{serverbound-packet as bedrock-serverbound-packet, clientbound-packet as bedrock-clientbound-packet};
     use uuid.{uuid};
+    use server.{difficulty};
     use java-dialogs.{dialog};
 
     variant serverbound-packet {
@@ -2064,6 +2065,506 @@ interface event {
         cancelled: bool
     }
 
+    /// Fired when a player touches a dropped item, whether or not it fits in the inventory.
+    record player-attempt-pickup-item-event {
+        player: player,
+        item-entity-id: s32,
+        /// How many items of the stack would stay on the ground.
+        remaining: s32,
+        cancelled: bool
+    }
+
+    /// Fired when a command line matches no registered command.
+    record unknown-command-event {
+        sender-name: string,
+        command-line: string,
+        /// The reply to the sender, none to send nothing.
+        message: option<text-component>
+    }
+
+    /// Fired when a beacon starts its beam.
+    record beacon-activated-event {
+        block-pos: block-pos,
+        target-world: %world
+    }
+
+    /// Fired when a beacon loses its beam or is broken.
+    record beacon-deactivated-event {
+        block-pos: block-pos,
+        target-world: %world
+    }
+
+    /// Fired when an entity is added to a world.
+    record entity-add-to-world-event {
+        entity-id: s32,
+        target-world: %world
+    }
+
+    /// Fired when an entity is removed from a world.
+    record entity-remove-from-world-event {
+        entity-id: s32,
+        target-world: %world
+    }
+
+    /// Fired when the equipment of a living entity changes.
+    record entity-equipment-changed-event {
+        entity-id: s32,
+        slot: string,
+        old-item: item-stack,
+        new-item: item-stack
+    }
+
+    /// Fired when an entity other than a player jumps.
+    record entity-jump-event {
+        entity-id: s32,
+        cancelled: bool
+    }
+
+    /// Fired when a living entity other than a player moves.
+    record entity-move-event {
+        entity-id: s32,
+        from-position: position,
+        to-position: position,
+        cancelled: bool
+    }
+
+    /// Fired when the item in one of a player's armor slots changes.
+    record player-armor-change-event {
+        player: player,
+        slot: string,
+        old-item: item-stack,
+        new-item: item-stack
+    }
+
+    /// Fired when a chunk is sent to a player.
+    record player-chunk-load-event {
+        player: player,
+        chunk-x: s32,
+        chunk-z: s32
+    }
+
+    /// Fired when a player is told to forget a chunk.
+    record player-chunk-unload-event {
+        player: player,
+        chunk-x: s32,
+        chunk-z: s32
+    }
+
+    /// Fired when a connection closes, even before the player joined.
+    record player-connection-close-event {
+        player-name: string,
+        player-uuid: string,
+        ip-address: string
+    }
+
+    /// Fired when a sleeping player has slept long enough to count towards skipping the night.
+    record player-deep-sleep-event {
+        player: player,
+        cancelled: bool
+    }
+
+    /// Fired when the server rejects a player's movement.
+    record player-fail-move-event {
+        player: player,
+        from-position: position,
+        to-position: position,
+        reason: string
+    }
+
+    /// Fired when the content of a player's inventory slot changes.
+    record player-inventory-slot-change-event {
+        player: player,
+        slot: s32,
+        old-item: item-stack,
+        new-item: item-stack
+    }
+
+    /// Fired when an item cooldown is about to start for a player.
+    record player-item-cooldown-event {
+        player: player,
+        /// Registry name of the item or cooldown group.
+        item: string,
+        cooldown-ticks: s32,
+        cancelled: bool
+    }
+
+    /// Fired when a player jumps.
+    record player-jump-event {
+        player: player,
+        from-position: position,
+        to-position: position,
+        cancelled: bool
+    }
+
+    /// Fired when a player throws or shoots a projectile from an item.
+    record player-launch-projectile-event {
+        player: player,
+        item: item-stack,
+        projectile-id: s32,
+        cancelled: bool
+    }
+
+    /// Fired when a player is about to collect an experience orb.
+    record player-pickup-experience-event {
+        player: player,
+        orb-id: s32,
+        amount: s32,
+        cancelled: bool
+    }
+
+    /// Fired when a player has finished respawning.
+    record player-post-respawn-event {
+        player: player,
+        position: position
+    }
+
+    /// Fired when the server checks whether it has room for a joining player.
+    record player-server-full-check-event {
+        player-name: string,
+        player-uuid: string,
+        allowed: bool,
+        kick-message: text-component
+    }
+
+    /// Fired when a player uses shears on a block.
+    record player-shear-block-event {
+        player: player,
+        block-pos: block-pos,
+        target-world: %world,
+        item: item-stack,
+        drops: list<item-stack>,
+        cancelled: bool
+    }
+
+    /// Fired when a command stored on a sign is about to run.
+    record player-sign-command-preprocess-event {
+        player: player,
+        block-pos: block-pos,
+        command: string,
+        cancelled: bool
+    }
+
+    /// Fired when a player releases an item in use.
+    record player-stop-using-item-event {
+        player: player,
+        item: item-stack,
+        ticks-held: s32
+    }
+
+    /// Fired when a player completes a trade with a villager.
+    record player-trade-event {
+        player: player,
+        villager-id: s32,
+        recipe-index: s32,
+        reward-exp: bool,
+        increase-uses: bool,
+        cancelled: bool
+    }
+
+    /// Fired when a player left-clicks an entity, before the attack is applied.
+    record pre-player-attack-entity-event {
+        player: player,
+        entity-id: s32,
+        /// Whether the target can be attacked.
+        will-attack: bool,
+        cancelled: bool
+    }
+
+    /// Fired when a creature is about to be created.
+    record pre-creature-spawn-event {
+        target-world: %world,
+        position: position,
+        entity-type: string,
+        reason: string,
+        cancelled: bool
+    }
+
+    /// Fired when datapacks and other resources have been reloaded.
+    record server-resources-reloaded-event {
+        cause: string
+    }
+
+    /// Fired when the death of a tamed entity is about to be told to its owner.
+    record tameable-death-message-event {
+        entity-id: s32,
+        death-message: text-component,
+        cancelled: bool
+    }
+
+    /// Fired when a vault changes state.
+    record vault-change-state-event {
+        block-pos: block-pos,
+        target-world: %world,
+        current-state: string,
+        new-state: string,
+        player: option<player>,
+        cancelled: bool
+    }
+
+    /// Fired when a game rule is about to change.
+    record world-game-rule-change-event {
+        target-world: %world,
+        rule: string,
+        value: string,
+        sender-name: option<string>,
+        cancelled: bool
+    }
+
+    /// Fired when the difficulty of a world changes.
+    record world-difficulty-change-event {
+        target-world: %world,
+        difficulty: difficulty
+    }
+
+    /// Fired when an item is put into a composter by a block, such as a hopper.
+    record compost-item-event {
+        block-pos: block-pos,
+        target-world: %world,
+        item: item-stack,
+        will-raise-level: bool
+    }
+
+    /// Fired when an entity puts an item into a composter.
+    record entity-compost-item-event {
+        entity-id: s32,
+        block-pos: block-pos,
+        target-world: %world,
+        item: item-stack,
+        will-raise-level: bool,
+        cancelled: bool
+    }
+
+    /// Fired when an entity is about to be shown to a player. The entity's chunk may still be
+    /// loading: do not save the world from this handler.
+    record player-track-entity-event {
+        player: player,
+        entity-id: s32,
+        cancelled: bool
+    }
+
+    /// Fired when a player stops receiving an entity.
+    record player-untrack-entity-event {
+        player: player,
+        entity-id: s32
+    }
+
+    /// Fired when a player puts a plant in a flower pot or takes it out.
+    record player-flower-pot-manipulate-event {
+        player: player,
+        block-pos: block-pos,
+        item: item-stack,
+        placing: bool,
+        cancelled: bool
+    }
+
+    /// Fired when a player puts a book on a lectern.
+    record player-insert-lectern-book-event {
+        player: player,
+        block-pos: block-pos,
+        book: item-stack,
+        cancelled: bool
+    }
+
+    /// Fired when a player turns a page of a lectern book.
+    record player-lectern-page-change-event {
+        player: player,
+        block-pos: block-pos,
+        old-page: s32,
+        new-page: s32,
+        cancelled: bool
+    }
+
+    /// Fired when a player changes the content of an item frame.
+    record player-item-frame-change-event {
+        player: player,
+        frame-id: s32,
+        item: item-stack,
+        /// One of `place`, `remove` or `rotate`.
+        action: string,
+        cancelled: bool
+    }
+
+    /// Fired when a player uses pick block on a block.
+    record player-pick-block-event {
+        player: player,
+        block-pos: block-pos,
+        include-data: bool,
+        target-slot: s32,
+        source-slot: s32,
+        cancelled: bool
+    }
+
+    /// Fired when a player uses pick block on an entity.
+    record player-pick-entity-event {
+        player: player,
+        entity-id: s32,
+        include-data: bool,
+        target-slot: s32,
+        source-slot: s32,
+        cancelled: bool
+    }
+
+    /// Fired when a player selects a pattern in a loom.
+    record player-loom-pattern-select-event {
+        player: player,
+        pattern: string,
+        cancelled: bool
+    }
+
+    /// Fired when a player selects a recipe in a stonecutter.
+    record player-stonecutter-recipe-select-event {
+        player: player,
+        recipe: string,
+        cancelled: bool
+    }
+
+    /// Fired when a spectator starts watching through an entity.
+    record player-start-spectating-entity-event {
+        player: player,
+        current-target-id: s32,
+        new-target-id: s32,
+        cancelled: bool
+    }
+
+    /// Fired when a spectator stops watching through an entity.
+    record player-stop-spectating-entity-event {
+        player: player,
+        target-id: s32,
+        cancelled: bool
+    }
+
+    /// Fired when an attack is about to disable a player's shield.
+    record player-shield-disable-event {
+        player: player,
+        damager-id: s32,
+        cooldown-ticks: s32,
+        cancelled: bool
+    }
+
+    /// Fired when a projectile hits a target block.
+    record target-hit-event {
+        block-pos: block-pos,
+        target-world: %world,
+        projectile-id: s32,
+        signal-strength: s32,
+        cancelled: bool
+    }
+
+    /// Fired when an anvil is damaged by use.
+    record anvil-damaged-event {
+        block-pos: block-pos,
+        target-world: %world,
+        player: player,
+        damage-state: string,
+        cancelled: bool
+    }
+
+    /// Fired when a creeper is ignited or calmed down.
+    record creeper-ignite-event {
+        entity-id: s32,
+        ignited: bool,
+        cancelled: bool
+    }
+
+    /// Fired when two experience orbs are about to merge.
+    record experience-orb-merge-event {
+        merge-target-id: s32,
+        merge-source-id: s32,
+        cancelled: bool
+    }
+
+    /// Fired when lightning is about to turn an entity into another one.
+    record entity-zap-event {
+        entity-id: s32,
+        lightning-id: s32,
+        replacement-type: string,
+        cancelled: bool
+    }
+
+    /// Fired when an entity is about to load a crossbow.
+    record entity-load-crossbow-event {
+        entity-id: s32,
+        crossbow: item-stack,
+        hand: hand,
+        consume-item: bool,
+        cancelled: bool
+    }
+
+    /// Fired when an enderman is about to teleport away.
+    record enderman-escape-event {
+        entity-id: s32,
+        reason: string,
+        cancelled: bool
+    }
+
+    /// Fired when an enderman is about to become angry at a player.
+    record enderman-attack-player-event {
+        entity-id: s32,
+        player: player,
+        cancelled: bool
+    }
+
+    /// Fired when a thrown egg lands, whoever threw it.
+    record thrown-egg-hatch-event {
+        egg-id: s32,
+        hatching: bool,
+        num-hatches: u8,
+        hatching-type: string
+    }
+
+    /// Fired when a turtle is about to lay eggs.
+    record turtle-lay-egg-event {
+        entity-id: s32,
+        block-pos: block-pos,
+        egg-count: s32,
+        cancelled: bool
+    }
+
+    /// Fired when a player turns an empty map into a filled one.
+    record player-map-filled-event {
+        player: player,
+        original-item: item-stack,
+        created-map: item-stack
+    }
+
+    /// Fired when the client reports that the world has loaded.
+    record player-client-loaded-world-event {
+        player: player,
+        /// The server stopped waiting instead.
+        timeout: bool
+    }
+
+    /// Fired when the whitelist is turned on or off.
+    record whitelist-toggle-event {
+        enabled: bool
+    }
+
+    /// Fired when the dragon egg appears after the Ender Dragon dies.
+    record dragon-egg-form-event {
+        block-pos: block-pos,
+        target-world: %world,
+        cancelled: bool
+    }
+
+    /// Fired when the size of a world border is about to change.
+    record world-border-bounds-change-event {
+        target-world: %world,
+        old-size: f64,
+        new-size: f64,
+        duration-ms: u64,
+        cancelled: bool
+    }
+
+    /// Fired when the center of a world border is about to move.
+    record world-border-center-change-event {
+        target-world: %world,
+        old-x: f64,
+        old-z: f64,
+        new-x: f64,
+        new-z: f64,
+        cancelled: bool
+    }
+
     enum event-type {
         player-join,
         player-leave,
@@ -2350,6 +2851,70 @@ interface event {
         raid-stop,
         raid-trigger,
         lightning-strike,
+        player-attempt-pickup-item,
+        unknown-command,
+        beacon-activated,
+        beacon-deactivated,
+        entity-add-to-world,
+        entity-remove-from-world,
+        entity-equipment-changed,
+        entity-jump,
+        entity-move,
+        player-armor-change,
+        player-chunk-load,
+        player-chunk-unload,
+        player-connection-close,
+        player-deep-sleep,
+        player-fail-move,
+        player-inventory-slot-change,
+        player-item-cooldown,
+        player-jump,
+        player-launch-projectile,
+        player-pickup-experience,
+        player-post-respawn,
+        player-server-full-check,
+        player-shear-block,
+        player-sign-command-preprocess,
+        player-stop-using-item,
+        player-trade,
+        pre-player-attack-entity,
+        pre-creature-spawn,
+        server-resources-reloaded,
+        tameable-death-message,
+        vault-change-state,
+        world-game-rule-change,
+        world-difficulty-change,
+        compost-item,
+        entity-compost-item,
+        player-track-entity,
+        player-untrack-entity,
+        player-flower-pot-manipulate,
+        player-insert-lectern-book,
+        player-lectern-page-change,
+        player-item-frame-change,
+        player-pick-block,
+        player-pick-entity,
+        player-loom-pattern-select,
+        player-stonecutter-recipe-select,
+        player-start-spectating-entity,
+        player-stop-spectating-entity,
+        player-shield-disable,
+        target-hit,
+        anvil-damaged,
+        creeper-ignite,
+        experience-orb-merge,
+        entity-zap,
+        entity-load-crossbow,
+        enderman-escape,
+        enderman-attack-player,
+        thrown-egg-hatch,
+        turtle-lay-egg,
+        player-map-filled,
+        player-client-loaded-world,
+        whitelist-toggle,
+        dragon-egg-form,
+        world-border-bounds-change,
+        world-border-center-change,
     }
 
     resource event {
@@ -3209,5 +3774,197 @@ interface event {
 
         get-lightning-strike: func() -> result<lightning-strike-event>;
         set-lightning-strike: func(data: lightning-strike-event) -> result;
+
+        get-player-attempt-pickup-item: func() -> result<player-attempt-pickup-item-event>;
+        set-player-attempt-pickup-item: func(data: player-attempt-pickup-item-event) -> result;
+
+        get-unknown-command: func() -> result<unknown-command-event>;
+        set-unknown-command: func(data: unknown-command-event) -> result;
+
+        get-beacon-activated: func() -> result<beacon-activated-event>;
+        set-beacon-activated: func(data: beacon-activated-event) -> result;
+
+        get-beacon-deactivated: func() -> result<beacon-deactivated-event>;
+        set-beacon-deactivated: func(data: beacon-deactivated-event) -> result;
+
+        get-entity-add-to-world: func() -> result<entity-add-to-world-event>;
+        set-entity-add-to-world: func(data: entity-add-to-world-event) -> result;
+
+        get-entity-remove-from-world: func() -> result<entity-remove-from-world-event>;
+        set-entity-remove-from-world: func(data: entity-remove-from-world-event) -> result;
+
+        get-entity-equipment-changed: func() -> result<entity-equipment-changed-event>;
+        set-entity-equipment-changed: func(data: entity-equipment-changed-event) -> result;
+
+        get-entity-jump: func() -> result<entity-jump-event>;
+        set-entity-jump: func(data: entity-jump-event) -> result;
+
+        get-entity-move: func() -> result<entity-move-event>;
+        set-entity-move: func(data: entity-move-event) -> result;
+
+        get-player-armor-change: func() -> result<player-armor-change-event>;
+        set-player-armor-change: func(data: player-armor-change-event) -> result;
+
+        get-player-chunk-load: func() -> result<player-chunk-load-event>;
+        set-player-chunk-load: func(data: player-chunk-load-event) -> result;
+
+        get-player-chunk-unload: func() -> result<player-chunk-unload-event>;
+        set-player-chunk-unload: func(data: player-chunk-unload-event) -> result;
+
+        get-player-connection-close: func() -> result<player-connection-close-event>;
+        set-player-connection-close: func(data: player-connection-close-event) -> result;
+
+        get-player-deep-sleep: func() -> result<player-deep-sleep-event>;
+        set-player-deep-sleep: func(data: player-deep-sleep-event) -> result;
+
+        get-player-fail-move: func() -> result<player-fail-move-event>;
+        set-player-fail-move: func(data: player-fail-move-event) -> result;
+
+        get-player-inventory-slot-change: func() -> result<player-inventory-slot-change-event>;
+        set-player-inventory-slot-change: func(data: player-inventory-slot-change-event) -> result;
+
+        get-player-item-cooldown: func() -> result<player-item-cooldown-event>;
+        set-player-item-cooldown: func(data: player-item-cooldown-event) -> result;
+
+        get-player-jump: func() -> result<player-jump-event>;
+        set-player-jump: func(data: player-jump-event) -> result;
+
+        get-player-launch-projectile: func() -> result<player-launch-projectile-event>;
+        set-player-launch-projectile: func(data: player-launch-projectile-event) -> result;
+
+        get-player-pickup-experience: func() -> result<player-pickup-experience-event>;
+        set-player-pickup-experience: func(data: player-pickup-experience-event) -> result;
+
+        get-player-post-respawn: func() -> result<player-post-respawn-event>;
+        set-player-post-respawn: func(data: player-post-respawn-event) -> result;
+
+        get-player-server-full-check: func() -> result<player-server-full-check-event>;
+        set-player-server-full-check: func(data: player-server-full-check-event) -> result;
+
+        get-player-shear-block: func() -> result<player-shear-block-event>;
+        set-player-shear-block: func(data: player-shear-block-event) -> result;
+
+        get-player-sign-command-preprocess: func() -> result<player-sign-command-preprocess-event>;
+        set-player-sign-command-preprocess: func(data: player-sign-command-preprocess-event) -> result;
+
+        get-player-stop-using-item: func() -> result<player-stop-using-item-event>;
+        set-player-stop-using-item: func(data: player-stop-using-item-event) -> result;
+
+        get-player-trade: func() -> result<player-trade-event>;
+        set-player-trade: func(data: player-trade-event) -> result;
+
+        get-pre-player-attack-entity: func() -> result<pre-player-attack-entity-event>;
+        set-pre-player-attack-entity: func(data: pre-player-attack-entity-event) -> result;
+
+        get-pre-creature-spawn: func() -> result<pre-creature-spawn-event>;
+        set-pre-creature-spawn: func(data: pre-creature-spawn-event) -> result;
+
+        get-server-resources-reloaded: func() -> result<server-resources-reloaded-event>;
+        set-server-resources-reloaded: func(data: server-resources-reloaded-event) -> result;
+
+        get-tameable-death-message: func() -> result<tameable-death-message-event>;
+        set-tameable-death-message: func(data: tameable-death-message-event) -> result;
+
+        get-vault-change-state: func() -> result<vault-change-state-event>;
+        set-vault-change-state: func(data: vault-change-state-event) -> result;
+
+        get-world-game-rule-change: func() -> result<world-game-rule-change-event>;
+        set-world-game-rule-change: func(data: world-game-rule-change-event) -> result;
+
+        get-world-difficulty-change: func() -> result<world-difficulty-change-event>;
+        set-world-difficulty-change: func(data: world-difficulty-change-event) -> result;
+
+        get-compost-item: func() -> result<compost-item-event>;
+        set-compost-item: func(data: compost-item-event) -> result;
+
+        get-entity-compost-item: func() -> result<entity-compost-item-event>;
+        set-entity-compost-item: func(data: entity-compost-item-event) -> result;
+
+        get-player-track-entity: func() -> result<player-track-entity-event>;
+        set-player-track-entity: func(data: player-track-entity-event) -> result;
+
+        get-player-untrack-entity: func() -> result<player-untrack-entity-event>;
+        set-player-untrack-entity: func(data: player-untrack-entity-event) -> result;
+
+        get-player-flower-pot-manipulate: func() -> result<player-flower-pot-manipulate-event>;
+        set-player-flower-pot-manipulate: func(data: player-flower-pot-manipulate-event) -> result;
+
+        get-player-insert-lectern-book: func() -> result<player-insert-lectern-book-event>;
+        set-player-insert-lectern-book: func(data: player-insert-lectern-book-event) -> result;
+
+        get-player-lectern-page-change: func() -> result<player-lectern-page-change-event>;
+        set-player-lectern-page-change: func(data: player-lectern-page-change-event) -> result;
+
+        get-player-item-frame-change: func() -> result<player-item-frame-change-event>;
+        set-player-item-frame-change: func(data: player-item-frame-change-event) -> result;
+
+        get-player-pick-block: func() -> result<player-pick-block-event>;
+        set-player-pick-block: func(data: player-pick-block-event) -> result;
+
+        get-player-pick-entity: func() -> result<player-pick-entity-event>;
+        set-player-pick-entity: func(data: player-pick-entity-event) -> result;
+
+        get-player-loom-pattern-select: func() -> result<player-loom-pattern-select-event>;
+        set-player-loom-pattern-select: func(data: player-loom-pattern-select-event) -> result;
+
+        get-player-stonecutter-recipe-select: func() -> result<player-stonecutter-recipe-select-event>;
+        set-player-stonecutter-recipe-select: func(data: player-stonecutter-recipe-select-event) -> result;
+
+        get-player-start-spectating-entity: func() -> result<player-start-spectating-entity-event>;
+        set-player-start-spectating-entity: func(data: player-start-spectating-entity-event) -> result;
+
+        get-player-stop-spectating-entity: func() -> result<player-stop-spectating-entity-event>;
+        set-player-stop-spectating-entity: func(data: player-stop-spectating-entity-event) -> result;
+
+        get-player-shield-disable: func() -> result<player-shield-disable-event>;
+        set-player-shield-disable: func(data: player-shield-disable-event) -> result;
+
+        get-target-hit: func() -> result<target-hit-event>;
+        set-target-hit: func(data: target-hit-event) -> result;
+
+        get-anvil-damaged: func() -> result<anvil-damaged-event>;
+        set-anvil-damaged: func(data: anvil-damaged-event) -> result;
+
+        get-creeper-ignite: func() -> result<creeper-ignite-event>;
+        set-creeper-ignite: func(data: creeper-ignite-event) -> result;
+
+        get-experience-orb-merge: func() -> result<experience-orb-merge-event>;
+        set-experience-orb-merge: func(data: experience-orb-merge-event) -> result;
+
+        get-entity-zap: func() -> result<entity-zap-event>;
+        set-entity-zap: func(data: entity-zap-event) -> result;
+
+        get-entity-load-crossbow: func() -> result<entity-load-crossbow-event>;
+        set-entity-load-crossbow: func(data: entity-load-crossbow-event) -> result;
+
+        get-enderman-escape: func() -> result<enderman-escape-event>;
+        set-enderman-escape: func(data: enderman-escape-event) -> result;
+
+        get-enderman-attack-player: func() -> result<enderman-attack-player-event>;
+        set-enderman-attack-player: func(data: enderman-attack-player-event) -> result;
+
+        get-thrown-egg-hatch: func() -> result<thrown-egg-hatch-event>;
+        set-thrown-egg-hatch: func(data: thrown-egg-hatch-event) -> result;
+
+        get-turtle-lay-egg: func() -> result<turtle-lay-egg-event>;
+        set-turtle-lay-egg: func(data: turtle-lay-egg-event) -> result;
+
+        get-player-map-filled: func() -> result<player-map-filled-event>;
+        set-player-map-filled: func(data: player-map-filled-event) -> result;
+
+        get-player-client-loaded-world: func() -> result<player-client-loaded-world-event>;
+        set-player-client-loaded-world: func(data: player-client-loaded-world-event) -> result;
+
+        get-whitelist-toggle: func() -> result<whitelist-toggle-event>;
+        set-whitelist-toggle: func(data: whitelist-toggle-event) -> result;
+
+        get-dragon-egg-form: func() -> result<dragon-egg-form-event>;
+        set-dragon-egg-form: func(data: dragon-egg-form-event) -> result;
+
+        get-world-border-bounds-change: func() -> result<world-border-bounds-change-event>;
+        set-world-border-bounds-change: func(data: world-border-bounds-change-event) -> result;
+
+        get-world-border-center-change: func() -> result<world-border-center-change-event>;
+        set-world-border-center-change: func(data: world-border-center-change-event) -> result;
     }
 }

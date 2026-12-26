@@ -2,6 +2,7 @@ use crate::block::PathComputationType;
 use crate::entity::EntityBase;
 use crate::entity::mob::spawn::{EntitySpawnReason, SpawnRuleLevel, finalize_spawn};
 use crate::entity::r#type::{check_spawn_rules, from_type};
+use crate::plugin::api::events::entity::pre_creature_spawn::PreCreatureSpawnEvent;
 use crate::world::World;
 use arc_swap::ArcSwap;
 use dashmap::DashMap;
@@ -820,6 +821,31 @@ pub fn adjust_spawn_position(
     pos
 }
 
+/// Fires `PreCreatureSpawnEvent` for a natural spawn, before the entity is created.
+pub(crate) fn allows_creature_spawn(
+    world: &Arc<World>,
+    position: Vector3<f64>,
+    entity_type: &'static EntityType,
+) -> bool {
+    if let Some(server) = world.server.upgrade()
+        && server
+            .plugin_manager
+            .has_handlers::<PreCreatureSpawnEvent>()
+    {
+        let event = PreCreatureSpawnEvent::new(
+            world.clone(),
+            position,
+            format!("minecraft:{}", entity_type.resource_name),
+            "natural".to_string(),
+        );
+        return !server
+            .plugin_manager
+            .fire_blocking(&server, event)
+            .cancelled;
+    }
+    true
+}
+
 #[allow(clippy::too_many_lines)]
 pub fn spawn_category_for_position(
     category: &'static MobCategory,
@@ -896,6 +922,11 @@ pub fn spawn_category_for_position(
                     player_distance_sq,
                     is_thundering,
                 ) && spawn_state.can_spawn(entity_type, &check_pos, world)
+                    && allows_creature_spawn(
+                        world,
+                        Vector3::new(xx, f64::from(y_start), zz),
+                        entity_type,
+                    )
                 {
                     let spawn_pos_f64 = Vector3::new(xx, f64::from(y_start), zz);
                     let entity = from_type(entity_type, spawn_pos_f64, world, Uuid::new_v4());

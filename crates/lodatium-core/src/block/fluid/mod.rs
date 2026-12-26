@@ -69,7 +69,7 @@ pub trait FluidBehaviour: Send + Sync {
     ) {
     }
 
-    fn on_entity_collision(&self, _entity: &dyn EntityBase) {}
+    fn on_entity_collision(&self, _entity: &dyn EntityBase, _pos: BlockPos) {}
 
     fn on_scheduled_tick(
         &self,

@@ -1614,3 +1614,390 @@ impl CleanupEvent for wit_event::RaidTriggerEvent {
 impl CleanupEvent for wit_event::LightningStrikeEvent {
     fn cleanup_event(&self, _state: &mut PluginHostState) {}
 }
+
+impl CleanupEvent for wit_event::PlayerAttemptPickupItemEvent {
+    fn cleanup_event(&self, state: &mut PluginHostState) {
+        cleanup_player(state, &self.player);
+    }
+}
+
+impl CleanupEvent for wit_event::UnknownCommandEvent {
+    fn cleanup_event(&self, state: &mut PluginHostState) {
+        if let Some(res) = &self.message {
+            cleanup_text_component(state, res);
+        }
+    }
+}
+
+impl CleanupEvent for wit_event::BeaconActivatedEvent {
+    fn cleanup_event(&self, state: &mut PluginHostState) {
+        cleanup_world(state, &self.target_world);
+    }
+}
+
+impl CleanupEvent for wit_event::BeaconDeactivatedEvent {
+    fn cleanup_event(&self, state: &mut PluginHostState) {
+        cleanup_world(state, &self.target_world);
+    }
+}
+
+impl CleanupEvent for wit_event::EntityAddToWorldEvent {
+    fn cleanup_event(&self, state: &mut PluginHostState) {
+        cleanup_world(state, &self.target_world);
+    }
+}
+
+impl CleanupEvent for wit_event::EntityRemoveFromWorldEvent {
+    fn cleanup_event(&self, state: &mut PluginHostState) {
+        cleanup_world(state, &self.target_world);
+    }
+}
+
+impl CleanupEvent for wit_event::EntityEquipmentChangedEvent {
+    fn cleanup_event(&self, state: &mut PluginHostState) {
+        cleanup_item_stack(state, &self.old_item);
+        cleanup_item_stack(state, &self.new_item);
+    }
+}
+
+impl CleanupEvent for wit_event::EntityJumpEvent {
+    fn cleanup_event(&self, _state: &mut PluginHostState) {}
+}
+
+impl CleanupEvent for wit_event::EntityMoveEvent {
+    fn cleanup_event(&self, _state: &mut PluginHostState) {}
+}
+
+impl CleanupEvent for wit_event::PlayerArmorChangeEvent {
+    fn cleanup_event(&self, state: &mut PluginHostState) {
+        cleanup_player(state, &self.player);
+        cleanup_item_stack(state, &self.old_item);
+        cleanup_item_stack(state, &self.new_item);
+    }
+}
+
+impl CleanupEvent for wit_event::PlayerChunkLoadEvent {
+    fn cleanup_event(&self, state: &mut PluginHostState) {
+        cleanup_player(state, &self.player);
+    }
+}
+
+impl CleanupEvent for wit_event::PlayerChunkUnloadEvent {
+    fn cleanup_event(&self, state: &mut PluginHostState) {
+        cleanup_player(state, &self.player);
+    }
+}
+
+impl CleanupEvent for wit_event::PlayerConnectionCloseEvent {
+    fn cleanup_event(&self, _state: &mut PluginHostState) {}
+}
+
+impl CleanupEvent for wit_event::PlayerDeepSleepEvent {
+    fn cleanup_event(&self, state: &mut PluginHostState) {
+        cleanup_player(state, &self.player);
+    }
+}
+
+impl CleanupEvent for wit_event::PlayerFailMoveEvent {
+    fn cleanup_event(&self, state: &mut PluginHostState) {
+        cleanup_player(state, &self.player);
+    }
+}
+
+impl CleanupEvent for wit_event::PlayerInventorySlotChangeEvent {
+    fn cleanup_event(&self, state: &mut PluginHostState) {
+        cleanup_player(state, &self.player);
+        cleanup_item_stack(state, &self.old_item);
+        cleanup_item_stack(state, &self.new_item);
+    }
+}
+
+impl CleanupEvent for wit_event::PlayerItemCooldownEvent {
+    fn cleanup_event(&self, state: &mut PluginHostState) {
+        cleanup_player(state, &self.player);
+    }
+}
+
+impl CleanupEvent for wit_event::PlayerJumpEvent {
+    fn cleanup_event(&self, state: &mut PluginHostState) {
+        cleanup_player(state, &self.player);
+    }
+}
+
+impl CleanupEvent for wit_event::PlayerLaunchProjectileEvent {
+    fn cleanup_event(&self, state: &mut PluginHostState) {
+        cleanup_player(state, &self.player);
+        cleanup_item_stack(state, &self.item);
+    }
+}
+
+impl CleanupEvent for wit_event::PlayerPickupExperienceEvent {
+    fn cleanup_event(&self, state: &mut PluginHostState) {
+        cleanup_player(state, &self.player);
+    }
+}
+
+impl CleanupEvent for wit_event::PlayerPostRespawnEvent {
+    fn cleanup_event(&self, state: &mut PluginHostState) {
+        cleanup_player(state, &self.player);
+    }
+}
+
+impl CleanupEvent for wit_event::PlayerServerFullCheckEvent {
+    fn cleanup_event(&self, state: &mut PluginHostState) {
+        cleanup_text_component(state, &self.kick_message);
+    }
+}
+
+impl CleanupEvent for wit_event::PlayerShearBlockEvent {
+    fn cleanup_event(&self, state: &mut PluginHostState) {
+        cleanup_player(state, &self.player);
+        cleanup_world(state, &self.target_world);
+        cleanup_item_stack(state, &self.item);
+        for item in &self.drops {
+            cleanup_item_stack(state, item);
+        }
+    }
+}
+
+impl CleanupEvent for wit_event::PlayerSignCommandPreprocessEvent {
+    fn cleanup_event(&self, state: &mut PluginHostState) {
+        cleanup_player(state, &self.player);
+    }
+}
+
+impl CleanupEvent for wit_event::PlayerStopUsingItemEvent {
+    fn cleanup_event(&self, state: &mut PluginHostState) {
+        cleanup_player(state, &self.player);
+        cleanup_item_stack(state, &self.item);
+    }
+}
+
+impl CleanupEvent for wit_event::PlayerTradeEvent {
+    fn cleanup_event(&self, state: &mut PluginHostState) {
+        cleanup_player(state, &self.player);
+    }
+}
+
+impl CleanupEvent for wit_event::PrePlayerAttackEntityEvent {
+    fn cleanup_event(&self, state: &mut PluginHostState) {
+        cleanup_player(state, &self.player);
+    }
+}
+
+impl CleanupEvent for wit_event::PreCreatureSpawnEvent {
+    fn cleanup_event(&self, state: &mut PluginHostState) {
+        cleanup_world(state, &self.target_world);
+    }
+}
+
+impl CleanupEvent for wit_event::ServerResourcesReloadedEvent {
+    fn cleanup_event(&self, _state: &mut PluginHostState) {}
+}
+
+impl CleanupEvent for wit_event::TameableDeathMessageEvent {
+    fn cleanup_event(&self, state: &mut PluginHostState) {
+        cleanup_text_component(state, &self.death_message);
+    }
+}
+
+impl CleanupEvent for wit_event::VaultChangeStateEvent {
+    fn cleanup_event(&self, state: &mut PluginHostState) {
+        cleanup_world(state, &self.target_world);
+        if let Some(res) = &self.player {
+            cleanup_player(state, res);
+        }
+    }
+}
+
+impl CleanupEvent for wit_event::WorldGameRuleChangeEvent {
+    fn cleanup_event(&self, state: &mut PluginHostState) {
+        cleanup_world(state, &self.target_world);
+    }
+}
+
+impl CleanupEvent for wit_event::WorldDifficultyChangeEvent {
+    fn cleanup_event(&self, state: &mut PluginHostState) {
+        cleanup_world(state, &self.target_world);
+    }
+}
+
+impl CleanupEvent for wit_event::CompostItemEvent {
+    fn cleanup_event(&self, state: &mut PluginHostState) {
+        cleanup_world(state, &self.target_world);
+        cleanup_item_stack(state, &self.item);
+    }
+}
+
+impl CleanupEvent for wit_event::EntityCompostItemEvent {
+    fn cleanup_event(&self, state: &mut PluginHostState) {
+        cleanup_world(state, &self.target_world);
+        cleanup_item_stack(state, &self.item);
+    }
+}
+
+impl CleanupEvent for wit_event::PlayerTrackEntityEvent {
+    fn cleanup_event(&self, state: &mut PluginHostState) {
+        cleanup_player(state, &self.player);
+    }
+}
+
+impl CleanupEvent for wit_event::PlayerUntrackEntityEvent {
+    fn cleanup_event(&self, state: &mut PluginHostState) {
+        cleanup_player(state, &self.player);
+    }
+}
+
+impl CleanupEvent for wit_event::PlayerFlowerPotManipulateEvent {
+    fn cleanup_event(&self, state: &mut PluginHostState) {
+        cleanup_player(state, &self.player);
+        cleanup_item_stack(state, &self.item);
+    }
+}
+
+impl CleanupEvent for wit_event::PlayerInsertLecternBookEvent {
+    fn cleanup_event(&self, state: &mut PluginHostState) {
+        cleanup_player(state, &self.player);
+        cleanup_item_stack(state, &self.book);
+    }
+}
+
+impl CleanupEvent for wit_event::PlayerLecternPageChangeEvent {
+    fn cleanup_event(&self, state: &mut PluginHostState) {
+        cleanup_player(state, &self.player);
+    }
+}
+
+impl CleanupEvent for wit_event::PlayerItemFrameChangeEvent {
+    fn cleanup_event(&self, state: &mut PluginHostState) {
+        cleanup_player(state, &self.player);
+        cleanup_item_stack(state, &self.item);
+    }
+}
+
+impl CleanupEvent for wit_event::PlayerPickBlockEvent {
+    fn cleanup_event(&self, state: &mut PluginHostState) {
+        cleanup_player(state, &self.player);
+    }
+}
+
+impl CleanupEvent for wit_event::PlayerPickEntityEvent {
+    fn cleanup_event(&self, state: &mut PluginHostState) {
+        cleanup_player(state, &self.player);
+    }
+}
+
+impl CleanupEvent for wit_event::PlayerLoomPatternSelectEvent {
+    fn cleanup_event(&self, state: &mut PluginHostState) {
+        cleanup_player(state, &self.player);
+    }
+}
+
+impl CleanupEvent for wit_event::PlayerStonecutterRecipeSelectEvent {
+    fn cleanup_event(&self, state: &mut PluginHostState) {
+        cleanup_player(state, &self.player);
+    }
+}
+
+impl CleanupEvent for wit_event::PlayerStartSpectatingEntityEvent {
+    fn cleanup_event(&self, state: &mut PluginHostState) {
+        cleanup_player(state, &self.player);
+    }
+}
+
+impl CleanupEvent for wit_event::PlayerStopSpectatingEntityEvent {
+    fn cleanup_event(&self, state: &mut PluginHostState) {
+        cleanup_player(state, &self.player);
+    }
+}
+
+impl CleanupEvent for wit_event::PlayerShieldDisableEvent {
+    fn cleanup_event(&self, state: &mut PluginHostState) {
+        cleanup_player(state, &self.player);
+    }
+}
+
+impl CleanupEvent for wit_event::TargetHitEvent {
+    fn cleanup_event(&self, state: &mut PluginHostState) {
+        cleanup_world(state, &self.target_world);
+    }
+}
+
+impl CleanupEvent for wit_event::AnvilDamagedEvent {
+    fn cleanup_event(&self, state: &mut PluginHostState) {
+        cleanup_world(state, &self.target_world);
+        cleanup_player(state, &self.player);
+    }
+}
+
+impl CleanupEvent for wit_event::CreeperIgniteEvent {
+    fn cleanup_event(&self, _state: &mut PluginHostState) {}
+}
+
+impl CleanupEvent for wit_event::ExperienceOrbMergeEvent {
+    fn cleanup_event(&self, _state: &mut PluginHostState) {}
+}
+
+impl CleanupEvent for wit_event::EntityZapEvent {
+    fn cleanup_event(&self, _state: &mut PluginHostState) {}
+}
+
+impl CleanupEvent for wit_event::EntityLoadCrossbowEvent {
+    fn cleanup_event(&self, state: &mut PluginHostState) {
+        cleanup_item_stack(state, &self.crossbow);
+    }
+}
+
+impl CleanupEvent for wit_event::EndermanEscapeEvent {
+    fn cleanup_event(&self, _state: &mut PluginHostState) {}
+}
+
+impl CleanupEvent for wit_event::EndermanAttackPlayerEvent {
+    fn cleanup_event(&self, state: &mut PluginHostState) {
+        cleanup_player(state, &self.player);
+    }
+}
+
+impl CleanupEvent for wit_event::ThrownEggHatchEvent {
+    fn cleanup_event(&self, _state: &mut PluginHostState) {}
+}
+
+impl CleanupEvent for wit_event::TurtleLayEggEvent {
+    fn cleanup_event(&self, _state: &mut PluginHostState) {}
+}
+
+impl CleanupEvent for wit_event::PlayerMapFilledEvent {
+    fn cleanup_event(&self, state: &mut PluginHostState) {
+        cleanup_player(state, &self.player);
+        cleanup_item_stack(state, &self.original_item);
+        cleanup_item_stack(state, &self.created_map);
+    }
+}
+
+impl CleanupEvent for wit_event::PlayerClientLoadedWorldEvent {
+    fn cleanup_event(&self, state: &mut PluginHostState) {
+        cleanup_player(state, &self.player);
+    }
+}
+
+impl CleanupEvent for wit_event::WhitelistToggleEvent {
+    fn cleanup_event(&self, _state: &mut PluginHostState) {}
+}
+
+impl CleanupEvent for wit_event::DragonEggFormEvent {
+    fn cleanup_event(&self, state: &mut PluginHostState) {
+        cleanup_world(state, &self.target_world);
+    }
+}
+
+impl CleanupEvent for wit_event::WorldBorderBoundsChangeEvent {
+    fn cleanup_event(&self, state: &mut PluginHostState) {
+        cleanup_world(state, &self.target_world);
+    }
+}
+
+impl CleanupEvent for wit_event::WorldBorderCenterChangeEvent {
+    fn cleanup_event(&self, state: &mut PluginHostState) {
+        cleanup_world(state, &self.target_world);
+    }
+}

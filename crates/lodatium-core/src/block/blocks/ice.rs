@@ -15,7 +15,7 @@ use rand::RngExt;
 
 use crate::block::{
     BlockBehaviour, BlockMetadata, BrokenArgs, OnEntityStepArgs, OnNeighborUpdateArgs,
-    OnScheduledTickArgs, PlacedArgs, RandomTickArgs,
+    OnScheduledTickArgs, PlacedArgs, RandomTickArgs, fire_block_fade,
 };
 use crate::enchantment::helper::EnchantmentHelper;
 use crate::world::World;
@@ -36,6 +36,9 @@ fn melts_into(block: &Block) -> BlockStateId {
 }
 
 fn melt(world: &Arc<World>, block: &Block, position: &BlockPos) {
+    if !fire_block_fade(world, position) {
+        return;
+    }
     if block == &Block::BRITTLE_ICE {
         world.break_block(
             position,

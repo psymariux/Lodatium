@@ -1,18 +1,47 @@
 use crossbeam::atomic::AtomicCell;
-use std::sync::atomic::{AtomicI32, Ordering};
+use std::sync::atomic::{AtomicBool, AtomicI32, Ordering};
 
 use crate::entity::player::Player;
+use crate::entity::vehicle::boat::BoatEntity;
+use crate::entity::vehicle::minecart::AbstractMinecart;
 use crate::entity::{Entity, EntityBase};
+use crate::plugin::api::events::vehicle::{
+    vehicle_block_collision::VehicleBlockCollisionEvent, vehicle_collision::VehicleCollisionEvent,
+    vehicle_create::VehicleCreateEvent, vehicle_entity_collision::VehicleEntityCollisionEvent,
+    vehicle_move::VehicleMoveEvent,
+};
 use crate::world::game_event::GameEventContext;
 use lodatium_data::game_event::GameEvent;
 use lodatium_data::tracked_data;
 use lodatium_protocol::codec::var_int::VarInt;
+use lodatium_util::math::vector3::Vector3;
+
+/// Below this, the part of a move a block took away is rounding.
+const COLLISION_EPSILON: f64 = 1.0e-7;
+
+/// Marks a vehicle read back from storage or moved between worlds, so it is not created again.
+pub fn mark_existing(entity: &dyn EntityBase) {
+    let entity = entity.cast_any();
+    let vehicle = entity
+        .downcast_ref::<BoatEntity>()
+        .map(|boat| &boat.vehicle)
+        .or_else(|| {
+            entity
+                .downcast_ref::<AbstractMinecart>()
+                .map(|minecart| &minecart.vehicle)
+        });
+    if let Some(vehicle) = vehicle {
+        vehicle.created.store(true, Ordering::Relaxed);
+    }
+}
 
 pub struct VehicleEntity {
     pub entity: Entity,
     pub hurt_time: AtomicI32,
     pub hurt_dir: AtomicI32,
     pub damage: AtomicCell<f32>,
+    /// Set once the vehicle counts as created, see [`Self::create`].
+    created: AtomicBool,
 }
 
 impl VehicleEntity {
@@ -22,6 +51,7 @@ impl VehicleEntity {
             hurt_time: AtomicI32::new(0),
             hurt_dir: AtomicI32::new(1),
             damage: AtomicCell::new(0.0),
+            created: AtomicBool::new(false),
         }
     }
 
@@ -45,59 +75,83 @@ impl VehicleEntity {
         }
     }
 
-    pub async fn create(&self) {
-        let create_event =
-            crate::plugin::api::events::vehicle::vehicle_create::VehicleCreateEvent::new(
-                self.entity.entity_id,
-            );
-        if let Some(server) = self.entity.world.load().server.upgrade() {
-            server.plugin_manager.fire(&server, create_event).await;
+    /// Fires `VehicleCreateEvent`, once, for a vehicle that did not exist before.
+    pub fn create(&self) {
+        if self.created.swap(true, Ordering::Relaxed) {
+            return;
+        }
+        let entity_id = self.entity.entity_id;
+        let world = self.entity.world.load();
+        if world.cancelled_by_plugin(|| VehicleCreateEvent::new(entity_id)) {
+            // The world refuses to add an entity that is already removed.
+            self.entity.removed.store(true, Ordering::Release);
         }
     }
 
-    pub async fn move_vehicle(
-        &self,
-        from: lodatium_util::math::vector3::Vector3<f64>,
-        to: lodatium_util::math::vector3::Vector3<f64>,
-    ) {
-        let move_event = crate::plugin::api::events::vehicle::vehicle_move::VehicleMoveEvent::new(
-            self.entity.entity_id,
-            from,
-            to,
-        );
-        if let Some(server) = self.entity.world.load().server.upgrade() {
-            server.plugin_manager.fire(&server, move_event).await;
+    /// Fires `VehicleMoveEvent` when the vehicle left `from`. A cancel puts it back and stops it.
+    pub fn report_move(&self, from: Vector3<f64>) {
+        let to = self.entity.pos.load();
+        if to == from {
+            return;
         }
+        let entity_id = self.entity.entity_id;
+        let Some(event) = self
+            .entity
+            .world
+            .load()
+            .plugin_event(|| VehicleMoveEvent::new(entity_id, from, to))
+        else {
+            return;
+        };
+        if event.cancelled {
+            self.entity.set_pos(from);
+            self.entity.velocity.store(Vector3::default());
+        } else if event.to != to
+            && event.to.x.is_finite()
+            && event.to.y.is_finite()
+            && event.to.z.is_finite()
+        {
+            self.entity.set_pos(event.to);
+        } else {
+            return;
+        }
+        self.entity.velocity_dirty.store(true, Ordering::SeqCst);
     }
 
-    pub async fn collide_entity(&self, collided_entity_id: i32) {
-        let base_event =
-            crate::plugin::api::events::vehicle::vehicle_collision::VehicleCollisionEvent::new(
-                self.entity.entity_id,
-            );
-        let collide_event = crate::plugin::api::events::vehicle::vehicle_entity_collision::VehicleEntityCollisionEvent::new(
-            self.entity.entity_id,
-            collided_entity_id,
-        );
-        if let Some(server) = self.entity.world.load().server.upgrade() {
-            server.plugin_manager.fire(&server, base_event).await;
-            server.plugin_manager.fire(&server, collide_event).await;
-        }
+    /// Fires the collision events before a push or pickup. `false`: a plugin cancelled.
+    pub fn collide_entity(&self, collided_entity_id: i32) -> bool {
+        let entity_id = self.entity.entity_id;
+        let world = self.entity.world.load();
+        !world.cancelled_by_plugin(|| VehicleCollisionEvent::new(entity_id))
+            && !world.cancelled_by_plugin(|| {
+                VehicleEntityCollisionEvent::new(entity_id, collided_entity_id)
+            })
     }
 
-    pub async fn collide_block(&self, block_pos: lodatium_util::math::position::BlockPos) {
-        let base_event =
-            crate::plugin::api::events::vehicle::vehicle_collision::VehicleCollisionEvent::new(
-                self.entity.entity_id,
-            );
-        let collide_event = crate::plugin::api::events::vehicle::vehicle_block_collision::VehicleBlockCollisionEvent::new(
-            self.entity.entity_id,
-            block_pos,
-        );
-        if let Some(server) = self.entity.world.load().server.upgrade() {
-            server.plugin_manager.fire(&server, base_event).await;
-            server.plugin_manager.fire(&server, collide_event).await;
+    /// Fires the collision events when the move of `intended` from `from` ran into a block.
+    /// The move is over by then, so a cancel changes nothing.
+    pub fn collide_block(&self, from: Vector3<f64>, intended: Vector3<f64>) {
+        if !self.entity.horizontal_collision.load(Ordering::Relaxed) {
+            return;
         }
+        let moved = self.entity.pos.load() - from;
+        let pos = self.entity.block_pos.load();
+        let pos = if intended.x - moved.x > COLLISION_EPSILON {
+            pos.east()
+        } else if moved.x - intended.x > COLLISION_EPSILON {
+            pos.west()
+        } else if intended.z - moved.z > COLLISION_EPSILON {
+            pos.south()
+        } else {
+            pos.north()
+        };
+        let world = self.entity.world.load();
+        if world.get_block_state(&pos).is_air() {
+            return;
+        }
+        let entity_id = self.entity.entity_id;
+        world.plugin_event(|| VehicleCollisionEvent::new(entity_id));
+        world.plugin_event(|| VehicleBlockCollisionEvent::new(entity_id, pos));
     }
 
     pub fn set_damage(&self, damage: f32) {

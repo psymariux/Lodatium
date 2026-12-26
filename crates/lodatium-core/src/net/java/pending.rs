@@ -427,6 +427,16 @@ impl PendingConnection {
     }
 
     pub async fn handle_login_sequence(&mut self, server: &Arc<Server>) -> PacketHandlerResult {
+        let result = self.read_login_packets(server).await;
+        if matches!(result, PacketHandlerResult::Stop)
+            && let Some(profile) = &self.gameprofile
+        {
+            crate::net::fire_connection_close(profile, self.address, server).await;
+        }
+        result
+    }
+
+    async fn read_login_packets(&mut self, server: &Arc<Server>) -> PacketHandlerResult {
         if server.advanced_config.networking.proxy.enabled
             && server.advanced_config.networking.proxy.haproxy.enabled
             && !self.read_haproxy_header().await

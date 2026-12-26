@@ -31,7 +31,7 @@ use crate::entity::{
     mob::{
         Mob, MobEntity,
         equipment::RegionalDifficulty,
-        evoker::IllagerSpell,
+        evoker::{IllagerSpell, approve_spell},
         patrol::{LongDistancePatrolGoal, PatrolData, PatrollingMonster},
         raider::{
             self, ObtainRaidLeaderBannerGoal, PathfindToRaidGoal, Raider, RaiderCelebrationGoal,
@@ -361,6 +361,13 @@ impl Goal for UseSpellGoal {
     fn tick(&mut self, mob: &dyn Mob) {
         self.warmup -= 1;
         if self.warmup != 0 {
+            return;
+        }
+        let spell = match self.spell {
+            Spell::Mirror => IllagerSpell::Disappear,
+            Spell::Blindness { .. } => IllagerSpell::Blindness,
+        };
+        if !approve_spell(mob, spell) {
             return;
         }
         match self.spell {

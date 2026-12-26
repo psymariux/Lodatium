@@ -375,11 +375,31 @@ impl ToFromWasmEvent for lodatium_core::plugin::api::events::entity::entity_dye:
     fn from_wasm_event(data: Self::Wit, state: &mut PluginHostState) -> Self {
         Self {
             entity_id: data.entity_id,
-            color: lodatium_core::plugin::api::events::entity::entity_dye::DyeColor::White,
+            color: dye_color_from_wasm(&data.color).unwrap_or_default(),
             player: data.player.map(|p| consume_player(state, &p)),
             cancelled: data.cancelled,
         }
     }
+
+    fn apply_wasm_event(&mut self, data: Self::Wit, state: &mut PluginHostState) {
+        let previous = self.color;
+        let known = dye_color_from_wasm(&data.color).is_some();
+        *self = Self::from_wasm_event(data, state);
+        if !known {
+            self.color = previous;
+        }
+    }
+}
+
+/// Reads the colour back as `to_wasm_event` writes it, or by its vanilla name.
+fn dye_color_from_wasm(
+    name: &str,
+) -> Option<lodatium_core::plugin::api::events::entity::entity_dye::DyeColor> {
+    use lodatium_core::plugin::api::events::entity::entity_dye::DyeColor;
+    DyeColor::ALL
+        .iter()
+        .copied()
+        .find(|color| color.name() == name || format!("{color:?}") == name)
 }
 
 impl ToFromWasmEvent
@@ -2254,6 +2274,323 @@ impl ToFromWasmEvent for VillagerReputationChangeEvent {
             entity_id: data.entity_id,
             target_id: data.target_id,
             reputation_change: data.reputation_change,
+            cancelled: data.cancelled,
+        }
+    }
+}
+
+impl super::ToFromWasmEvent
+    for lodatium_core::plugin::api::events::entity::entity_add_to_world::EntityAddToWorldEvent
+{
+    type Wit = crate::lodatium::plugin::event::EntityAddToWorldEvent;
+
+    fn to_wasm_event(&self, state: &mut PluginHostState) -> Self::Wit {
+        let target_world = state
+            .add(self.world.clone())
+            .expect("failed to add world resource");
+        Self::Wit {
+            entity_id: self.entity_id,
+            target_world,
+        }
+    }
+
+    fn from_wasm_event(data: Self::Wit, state: &mut PluginHostState) -> Self {
+        Self {
+            entity_id: data.entity_id,
+            world: super::consume_world(state, &data.target_world),
+        }
+    }
+}
+
+impl super::ToFromWasmEvent for lodatium_core::plugin::api::events::entity::entity_remove_from_world::EntityRemoveFromWorldEvent {
+    type Wit = crate::lodatium::plugin::event::EntityRemoveFromWorldEvent;
+
+    fn to_wasm_event(&self, state: &mut PluginHostState) -> Self::Wit {
+        let target_world = state.add(self.world.clone()).expect("failed to add world resource");
+        Self::Wit { entity_id: self.entity_id, target_world }
+    }
+
+    fn from_wasm_event(data: Self::Wit, state: &mut PluginHostState) -> Self {
+        Self { entity_id: data.entity_id, world: super::consume_world(state, &data.target_world) }
+    }
+}
+
+impl super::ToFromWasmEvent for lodatium_core::plugin::api::events::entity::entity_equipment_changed::EntityEquipmentChangedEvent {
+    type Wit = crate::lodatium::plugin::event::EntityEquipmentChangedEvent;
+
+    fn to_wasm_event(&self, state: &mut PluginHostState) -> Self::Wit {
+        let old_item = state.add(std::sync::Arc::new(tokio::sync::Mutex::new(self.old_item.clone()))).expect("failed to add item stack resource"); let new_item = state.add(std::sync::Arc::new(tokio::sync::Mutex::new(self.new_item.clone()))).expect("failed to add item stack resource");
+        Self::Wit { entity_id: self.entity_id, slot: self.slot.clone(), old_item, new_item }
+    }
+
+    fn from_wasm_event(data: Self::Wit, state: &mut PluginHostState) -> Self {
+        Self { entity_id: data.entity_id, slot: data.slot, old_item: super::enchantment::consume_item_stack(state, &data.old_item), new_item: super::enchantment::consume_item_stack(state, &data.new_item) }
+    }
+}
+
+impl super::ToFromWasmEvent
+    for lodatium_core::plugin::api::events::entity::entity_jump::EntityJumpEvent
+{
+    type Wit = crate::lodatium::plugin::event::EntityJumpEvent;
+
+    fn to_wasm_event(&self, _state: &mut PluginHostState) -> Self::Wit {
+        Self::Wit {
+            entity_id: self.entity_id,
+            cancelled: self.cancelled,
+        }
+    }
+
+    fn from_wasm_event(data: Self::Wit, _state: &mut PluginHostState) -> Self {
+        Self {
+            entity_id: data.entity_id,
+            cancelled: data.cancelled,
+        }
+    }
+}
+
+impl super::ToFromWasmEvent
+    for lodatium_core::plugin::api::events::entity::entity_move::EntityMoveEvent
+{
+    type Wit = crate::lodatium::plugin::event::EntityMoveEvent;
+
+    fn to_wasm_event(&self, _state: &mut PluginHostState) -> Self::Wit {
+        Self::Wit {
+            entity_id: self.entity_id,
+            from_position: super::to_wasm_position(self.from),
+            to_position: super::to_wasm_position(self.to),
+            cancelled: self.cancelled,
+        }
+    }
+
+    fn from_wasm_event(data: Self::Wit, _state: &mut PluginHostState) -> Self {
+        Self {
+            entity_id: data.entity_id,
+            from: super::from_wasm_position(data.from_position),
+            to: super::from_wasm_position(data.to_position),
+            cancelled: data.cancelled,
+        }
+    }
+}
+
+impl super::ToFromWasmEvent
+    for lodatium_core::plugin::api::events::entity::pre_creature_spawn::PreCreatureSpawnEvent
+{
+    type Wit = crate::lodatium::plugin::event::PreCreatureSpawnEvent;
+
+    fn to_wasm_event(&self, state: &mut PluginHostState) -> Self::Wit {
+        let target_world = state
+            .add(self.world.clone())
+            .expect("failed to add world resource");
+        Self::Wit {
+            target_world,
+            position: super::to_wasm_position(self.position),
+            entity_type: self.entity_type.clone(),
+            reason: self.reason.clone(),
+            cancelled: self.cancelled,
+        }
+    }
+
+    fn from_wasm_event(data: Self::Wit, state: &mut PluginHostState) -> Self {
+        Self {
+            world: super::consume_world(state, &data.target_world),
+            position: super::from_wasm_position(data.position),
+            entity_type: data.entity_type,
+            reason: data.reason,
+            cancelled: data.cancelled,
+        }
+    }
+}
+
+impl super::ToFromWasmEvent for lodatium_core::plugin::api::events::entity::tameable_death_message::TameableDeathMessageEvent {
+    type Wit = crate::lodatium::plugin::event::TameableDeathMessageEvent;
+
+    fn to_wasm_event(&self, state: &mut PluginHostState) -> Self::Wit {
+        let death_message = state.add(self.death_message.clone()).expect("failed to add text-component resource");
+        Self::Wit { entity_id: self.entity_id, death_message, cancelled: self.cancelled }
+    }
+
+    fn from_wasm_event(data: Self::Wit, state: &mut PluginHostState) -> Self {
+        Self { entity_id: data.entity_id, death_message: super::consume_text_component(state, &data.death_message), cancelled: data.cancelled }
+    }
+}
+
+impl super::ToFromWasmEvent
+    for lodatium_core::plugin::api::events::entity::creeper_ignite::CreeperIgniteEvent
+{
+    type Wit = crate::lodatium::plugin::event::CreeperIgniteEvent;
+
+    fn to_wasm_event(&self, _state: &mut PluginHostState) -> Self::Wit {
+        Self::Wit {
+            entity_id: self.entity_id,
+            ignited: self.ignited,
+            cancelled: self.cancelled,
+        }
+    }
+
+    fn from_wasm_event(data: Self::Wit, _state: &mut PluginHostState) -> Self {
+        Self {
+            entity_id: data.entity_id,
+            ignited: data.ignited,
+            cancelled: data.cancelled,
+        }
+    }
+}
+
+impl super::ToFromWasmEvent
+    for lodatium_core::plugin::api::events::entity::experience_orb_merge::ExperienceOrbMergeEvent
+{
+    type Wit = crate::lodatium::plugin::event::ExperienceOrbMergeEvent;
+
+    fn to_wasm_event(&self, _state: &mut PluginHostState) -> Self::Wit {
+        Self::Wit {
+            merge_target_id: self.merge_target_id,
+            merge_source_id: self.merge_source_id,
+            cancelled: self.cancelled,
+        }
+    }
+
+    fn from_wasm_event(data: Self::Wit, _state: &mut PluginHostState) -> Self {
+        Self {
+            merge_target_id: data.merge_target_id,
+            merge_source_id: data.merge_source_id,
+            cancelled: data.cancelled,
+        }
+    }
+}
+
+impl super::ToFromWasmEvent
+    for lodatium_core::plugin::api::events::entity::entity_zap::EntityZapEvent
+{
+    type Wit = crate::lodatium::plugin::event::EntityZapEvent;
+
+    fn to_wasm_event(&self, _state: &mut PluginHostState) -> Self::Wit {
+        Self::Wit {
+            entity_id: self.entity_id,
+            lightning_id: self.lightning_id,
+            replacement_type: self.replacement_type.clone(),
+            cancelled: self.cancelled,
+        }
+    }
+
+    fn from_wasm_event(data: Self::Wit, _state: &mut PluginHostState) -> Self {
+        Self {
+            entity_id: data.entity_id,
+            lightning_id: data.lightning_id,
+            replacement_type: data.replacement_type,
+            cancelled: data.cancelled,
+        }
+    }
+}
+
+impl super::ToFromWasmEvent
+    for lodatium_core::plugin::api::events::entity::entity_load_crossbow::EntityLoadCrossbowEvent
+{
+    type Wit = crate::lodatium::plugin::event::EntityLoadCrossbowEvent;
+
+    fn to_wasm_event(&self, state: &mut PluginHostState) -> Self::Wit {
+        let crossbow = state
+            .add(std::sync::Arc::new(tokio::sync::Mutex::new(
+                self.crossbow.clone(),
+            )))
+            .expect("failed to add item stack resource");
+        Self::Wit {
+            entity_id: self.entity_id,
+            crossbow,
+            hand: super::to_wasm_hand(self.hand),
+            consume_item: self.consume_item,
+            cancelled: self.cancelled,
+        }
+    }
+
+    fn from_wasm_event(data: Self::Wit, state: &mut PluginHostState) -> Self {
+        Self {
+            entity_id: data.entity_id,
+            crossbow: super::enchantment::consume_item_stack(state, &data.crossbow),
+            hand: super::from_wasm_hand(data.hand),
+            consume_item: data.consume_item,
+            cancelled: data.cancelled,
+        }
+    }
+}
+
+impl super::ToFromWasmEvent
+    for lodatium_core::plugin::api::events::entity::enderman_escape::EndermanEscapeEvent
+{
+    type Wit = crate::lodatium::plugin::event::EndermanEscapeEvent;
+
+    fn to_wasm_event(&self, _state: &mut PluginHostState) -> Self::Wit {
+        Self::Wit {
+            entity_id: self.entity_id,
+            reason: self.reason.clone(),
+            cancelled: self.cancelled,
+        }
+    }
+
+    fn from_wasm_event(data: Self::Wit, _state: &mut PluginHostState) -> Self {
+        Self {
+            entity_id: data.entity_id,
+            reason: data.reason,
+            cancelled: data.cancelled,
+        }
+    }
+}
+
+impl super::ToFromWasmEvent for lodatium_core::plugin::api::events::entity::enderman_attack_player::EndermanAttackPlayerEvent {
+    type Wit = crate::lodatium::plugin::event::EndermanAttackPlayerEvent;
+
+    fn to_wasm_event(&self, state: &mut PluginHostState) -> Self::Wit {
+        let player = state.add(self.player.clone()).expect("failed to add player resource");
+        Self::Wit { entity_id: self.entity_id, player, cancelled: self.cancelled }
+    }
+
+    fn from_wasm_event(data: Self::Wit, state: &mut PluginHostState) -> Self {
+        Self { entity_id: data.entity_id, player: super::consume_player(state, &data.player), cancelled: data.cancelled }
+    }
+}
+
+impl super::ToFromWasmEvent
+    for lodatium_core::plugin::api::events::entity::thrown_egg_hatch::ThrownEggHatchEvent
+{
+    type Wit = crate::lodatium::plugin::event::ThrownEggHatchEvent;
+
+    fn to_wasm_event(&self, _state: &mut PluginHostState) -> Self::Wit {
+        Self::Wit {
+            egg_id: self.egg_id,
+            hatching: self.hatching,
+            num_hatches: self.num_hatches,
+            hatching_type: self.hatching_type.clone(),
+        }
+    }
+
+    fn from_wasm_event(data: Self::Wit, _state: &mut PluginHostState) -> Self {
+        Self {
+            egg_id: data.egg_id,
+            hatching: data.hatching,
+            num_hatches: data.num_hatches,
+            hatching_type: data.hatching_type,
+        }
+    }
+}
+
+impl super::ToFromWasmEvent
+    for lodatium_core::plugin::api::events::entity::turtle_lay_egg::TurtleLayEggEvent
+{
+    type Wit = crate::lodatium::plugin::event::TurtleLayEggEvent;
+
+    fn to_wasm_event(&self, _state: &mut PluginHostState) -> Self::Wit {
+        Self::Wit {
+            entity_id: self.entity_id,
+            block_pos: super::to_wasm_block_position(self.block_pos),
+            egg_count: self.egg_count,
+            cancelled: self.cancelled,
+        }
+    }
+
+    fn from_wasm_event(data: Self::Wit, _state: &mut PluginHostState) -> Self {
+        Self {
+            entity_id: data.entity_id,
+            block_pos: super::from_wasm_block_position(data.block_pos),
+            egg_count: data.egg_count,
             cancelled: data.cancelled,
         }
     }

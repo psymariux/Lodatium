@@ -1,6 +1,8 @@
 use lodatium_macros::{Event, cancellable};
 
 /// An event that occurs when a sheep regrows its wool.
+///
+/// Cancelling keeps the sheep sheared. The grass is still eaten.
 #[cancellable]
 #[derive(Event, Clone)]
 pub struct SheepRegrowWoolEvent {

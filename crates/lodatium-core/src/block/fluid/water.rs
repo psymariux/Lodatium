@@ -79,7 +79,7 @@ impl FluidBehaviour for FlowingWater {
         }
     }
 
-    fn on_entity_collision(&self, entity: &dyn EntityBase) {
+    fn on_entity_collision(&self, entity: &dyn EntityBase, _pos: BlockPos) {
         entity.get_entity().extinguish();
     }
 }

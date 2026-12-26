@@ -1,6 +1,9 @@
 use lodatium_macros::{Event, cancellable};
 
 /// An event that occurs when a villager changes its profession.
+///
+/// `reason` is `employed` or `losing_job`. Cancelling keeps the old profession.
+/// `profession` may be changed to another profession's name, such as `farmer`.
 #[cancellable]
 #[derive(Event, Clone)]
 pub struct VillagerCareerChangeEvent {

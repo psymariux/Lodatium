@@ -16,7 +16,7 @@ use std::sync::Arc;
 use crate::block::blocks::tnt::TNTBlock;
 use crate::block::{
     BlockBehaviour, CanPlaceAtArgs, GetStateForNeighborUpdateArgs, OnEntityCollisionArgs,
-    OnScheduledTickArgs, PlacedArgs,
+    OnScheduledTickArgs, PlacedArgs, fire_block_fade,
 };
 use crate::world::World;
 use crate::world::portal::nether::NetherPortal;
@@ -111,6 +111,12 @@ impl FireBlock {
             || world.is_raining_at(&pos.east())
             || world.is_raining_at(&pos.north())
             || world.is_raining_at(&pos.south())
+    }
+
+    fn extinguish(world: &Arc<World>, pos: &BlockPos, flags: BlockFlags) {
+        if fire_block_fade(world, pos) {
+            world.set_block_state(pos, Block::AIR.default_state.id, flags);
+        }
     }
 
     // Get burn odds for a block, used in try_spreading_fire
@@ -213,8 +219,12 @@ impl BlockBehaviour for FireBlock {
             let mut props = FireProperties::from_state_id(state_id);
             props.age = age;
             props.to_state_id(args.block)
-        } else {
+        } else if args.world.get_block(args.position) != args.block
+            || fire_block_fade(args.world, args.position)
+        {
             Block::AIR.default_state.id
+        } else {
+            args.state_id
         }
     }
 
@@ -250,11 +260,7 @@ impl BlockBehaviour for FireBlock {
             player: None,
             place_context: None,
         }) {
-            world.set_block_state(
-                pos,
-                Block::AIR.default_state.id,
-                BlockFlags::NOTIFY_NEIGHBORS,
-            );
+            Self::extinguish(world, pos, BlockFlags::NOTIFY_NEIGHBORS);
             return;
         }
 
@@ -282,11 +288,7 @@ impl BlockBehaviour for FireBlock {
         if !infiniburn && Self::is_near_rain(world.as_ref(), pos) {
             let rain_chance = 0.2 + (age as f32) * 0.03;
             if rand::random::<f32>() < rain_chance {
-                world.set_block_state(
-                    pos,
-                    Block::AIR.default_state.id,
-                    BlockFlags::NOTIFY_NEIGHBORS,
-                );
+                Self::extinguish(world, pos, BlockFlags::NOTIFY_NEIGHBORS);
                 return;
             }
         }
@@ -305,7 +307,7 @@ impl BlockBehaviour for FireBlock {
             if !Self::are_blocks_around_flammable(world.as_ref(), pos) {
                 let block_below_state = world.get_block_state(&pos.down());
                 if !block_below_state.is_side_solid(BlockDirection::Up) || new_age > 3 {
-                    world.set_block_state(pos, Block::AIR.default_state.id, BlockFlags::NOTIFY_ALL);
+                    Self::extinguish(world, pos, BlockFlags::NOTIFY_ALL);
                     return;
                 }
             }
@@ -315,7 +317,7 @@ impl BlockBehaviour for FireBlock {
                 && rand::rng().random_range(0..4) == 0
                 && !Self::is_flammable(world.get_block_state_id(&pos.down()))
             {
-                world.set_block_state(pos, Block::AIR.default_state.id, BlockFlags::NOTIFY_ALL);
+                Self::extinguish(world, pos, BlockFlags::NOTIFY_ALL);
                 return;
             }
         }

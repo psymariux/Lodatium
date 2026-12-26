@@ -1,3 +1,5 @@
+use std::sync::{Arc, PoisonError};
+
 use lodatium_protocol::java::client::play::{
     CInitializeWorldBorder, CSetBorderCenter, CSetBorderLerpSize, CSetBorderSize,
     CSetBorderWarningDelay, CSetBorderWarningDistance,
@@ -7,8 +9,86 @@ use lodatium_util::math::vector3::Vector3;
 
 use crate::entity::Entity;
 use crate::net::java::JavaClient;
+use crate::plugin::api::events::world::world_border_bounds_change::WorldBorderBoundsChangeEvent;
+use crate::plugin::api::events::world::world_border_center_change::WorldBorderCenterChangeEvent;
 
 use super::World;
+
+/// Vanilla `WorldBorder.MAX_SIZE`.
+pub const MAX_SIZE: f64 = 5.999_997e7;
+/// Vanilla `WorldBorder.MAX_CENTER_COORDINATE`.
+pub const MAX_CENTER_COORDINATE: f64 = 2.999_998_4e7;
+
+impl World {
+    /// Moves the world border unless a plugin cancels it, and returns the center it ends up with.
+    pub fn set_border_center(self: &Arc<Self>, mut x: f64, mut z: f64) -> (f64, f64) {
+        let (old_x, old_z) = {
+            let border = self
+                .worldborder
+                .lock()
+                .unwrap_or_else(PoisonError::into_inner);
+            (border.center_x, border.center_z)
+        };
+        if let Some(server) = self.server.upgrade() {
+            let event = server.plugin_manager.fire_blocking(
+                &server,
+                WorldBorderCenterChangeEvent::new(self.clone(), old_x, old_z, x, z),
+            );
+            // A value changed by a plugin must be one the command accepts.
+            let accepted = |new: f64, asked: f64| {
+                new.to_bits() == asked.to_bits() || new.abs() <= MAX_CENTER_COORDINATE
+            };
+            if event.cancelled || !accepted(event.new_x, x) || !accepted(event.new_z, z) {
+                return (old_x, old_z);
+            }
+            (x, z) = (event.new_x, event.new_z);
+        }
+        self.worldborder
+            .lock()
+            .unwrap_or_else(PoisonError::into_inner)
+            .set_center(self, x, z);
+        (x, z)
+    }
+
+    /// Resizes the world border over `ticks` unless a plugin cancels it, and returns what was
+    /// applied.
+    pub fn set_border_size(
+        self: &Arc<Self>,
+        mut size: f64,
+        mut ticks: Option<i64>,
+    ) -> Option<(f64, Option<i64>)> {
+        let old_size = self
+            .worldborder
+            .lock()
+            .unwrap_or_else(PoisonError::into_inner)
+            .new_diameter;
+        if let Some(server) = self.server.upgrade() {
+            let duration_ms = u64::try_from(ticks.unwrap_or(0))
+                .unwrap_or(0)
+                .saturating_mul(50);
+            let event = server.plugin_manager.fire_blocking(
+                &server,
+                WorldBorderBoundsChangeEvent::new(self.clone(), old_size, size, duration_ms),
+            );
+            if event.cancelled
+                || !(event.new_size.to_bits() == size.to_bits()
+                    || (1.0..=MAX_SIZE).contains(&event.new_size))
+            {
+                return None;
+            }
+            size = event.new_size;
+            if event.duration_ms != duration_ms {
+                let new_ticks = i32::try_from(event.duration_ms / 50).unwrap_or(i32::MAX);
+                ticks = (new_ticks > 0).then(|| i64::from(new_ticks));
+            }
+        }
+        self.worldborder
+            .lock()
+            .unwrap_or_else(PoisonError::into_inner)
+            .set_diameter(self, size, ticks);
+        Some((size, ticks))
+    }
+}
 
 pub struct Worldborder {
     pub center_x: f64,

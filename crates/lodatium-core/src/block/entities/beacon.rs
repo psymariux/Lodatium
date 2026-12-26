@@ -24,6 +24,9 @@ use lodatium_world::chunk::ChunkHeightmapType;
 use super::{BlockEntity, ContainerMetadata};
 use crate::{
     entity::player::{Player, advancement::trigger::AdvancementTrigger},
+    plugin::api::events::block::{
+        beacon_activated::BeaconActivatedEvent, beacon_deactivated::BeaconDeactivatedEvent,
+    },
     world::World,
 };
 
@@ -396,8 +399,16 @@ impl BlockEntity for BeaconBlockEntity {
         if completed {
             self.beam().finish(world);
             if previous == 0 && levels > 0 {
+                if let Some(server) = world.server.upgrade() {
+                    let event = BeaconActivatedEvent::new(self.position, world.clone());
+                    server.plugin_manager.fire_blocking(&server, event);
+                }
                 self.activate(world, levels);
             } else if previous > 0 && levels == 0 {
+                if let Some(server) = world.server.upgrade() {
+                    let event = BeaconDeactivatedEvent::new(self.position, world.clone());
+                    server.plugin_manager.fire_blocking(&server, event);
+                }
                 self.play_sound(world, Sound::BlockBeaconDeactivate);
             }
         }
@@ -405,6 +416,14 @@ impl BlockEntity for BeaconBlockEntity {
 
     fn set_removed(&self, world: &World) {
         self.play_sound(world, Sound::BlockBeaconDeactivate);
+    }
+
+    // Not in `set_removed`, which also runs when the chunk unloads.
+    fn on_block_replaced(self: Arc<Self>, world: &Arc<World>, position: &BlockPos) {
+        if let Some(server) = world.server.upgrade() {
+            let event = BeaconDeactivatedEvent::new(*position, world.clone());
+            server.plugin_manager.fire_blocking(&server, event);
+        }
     }
 
     fn chunk_data_nbt(&self) -> Option<NbtCompound> {

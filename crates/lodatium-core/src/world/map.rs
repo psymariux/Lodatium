@@ -1,5 +1,6 @@
 use crate::block::entities::banner::{BannerBlockEntity, banner_base_color};
 use crate::entity::player::Player;
+use crate::plugin::api::events::server::map_initialize::MapInitializeEvent;
 use crate::world::{BlockEntityLookup, World};
 use dashmap::DashMap;
 use lodatium_data::data_component_impl::{CustomNameImpl, DataComponentImpl, MapIdImpl};
@@ -808,6 +809,9 @@ pub fn create_exploration_map(
     data.render_biome_preview(world);
     data.add_target_decoration(target, decoration_id);
     drop(data);
+    server
+        .plugin_manager
+        .fire_blocking(&server, MapInitializeEvent::new(map_id));
     Some(map_id)
 }
 

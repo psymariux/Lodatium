@@ -282,6 +282,7 @@ impl AbstractMinecart {
                 if other.get_entity().entity_id != entity.entity_id
                     && !entity.has_passenger(other.get_entity().entity_id)
                     && other.is_pushable()
+                    && self.vehicle.collide_entity(other.get_entity().entity_id)
                 {
                     other.push(caller);
                 }
@@ -291,7 +292,9 @@ impl AbstractMinecart {
 
         let own_team = caller.get_team();
         for other in world.get_all_at_box(&hitbox) {
-            if !pushable_by(entity.entity_id, own_team.as_ref(), other.as_ref()) {
+            if !pushable_by(entity.entity_id, own_team.as_ref(), other.as_ref())
+                || !self.vehicle.collide_entity(other.get_entity().entity_id)
+            {
                 continue;
             }
             if !entity.has_passengers() && can_be_picked_up(other.as_ref()) {

@@ -811,6 +811,13 @@ impl crate::block::entities::BlockEntity for BrewingStandBlockEntity {
                 if start_event.cancelled {
                     return;
                 }
+                server.plugin_manager.fire_blocking(
+                    &server,
+                    crate::plugin::api::events::block::inventory_block_start::InventoryBlockStartEvent::new(
+                        self.position,
+                        world.clone(),
+                    ),
+                );
                 start_event.brewing_time
             } else {
                 default_ticks

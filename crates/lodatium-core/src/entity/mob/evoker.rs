@@ -44,6 +44,7 @@ use crate::entity::{
     },
     projectile::evoker_fangs::EvokerFangsEntity,
 };
+use crate::plugin::api::events::entity::entity_spell_cast::EntitySpellCastEvent;
 use crate::world::World;
 use crate::world::game_event::GameEventContext;
 
@@ -70,6 +71,34 @@ impl IllagerSpell {
             _ => Self::None,
         }
     }
+
+    const fn name(self) -> &'static str {
+        match self {
+            Self::None => "none",
+            Self::SummonVex => "summon_vex",
+            Self::Fangs => "fangs",
+            Self::Wololo => "wololo",
+            Self::Disappear => "disappear",
+            Self::Blindness => "blindness",
+        }
+    }
+}
+
+/// Fires `EntitySpellCastEvent` as a spell takes effect. `false`: a plugin cancelled.
+pub(super) fn approve_spell(mob: &dyn Mob, spell: IllagerSpell) -> bool {
+    let entity = mob.get_entity();
+    let Some(server) = entity.world.load().server.upgrade() else {
+        return true;
+    };
+    let event = EntitySpellCastEvent {
+        entity_id: entity.entity_id,
+        spell: spell.name().to_string(),
+        cancelled: false,
+    };
+    !server
+        .plugin_manager
+        .fire_blocking(&server, event)
+        .cancelled
 }
 
 const EVOKER_FLEES: &[Flee] = &[
@@ -523,6 +552,9 @@ impl Goal for EvokerAttackSpellGoal {
         let Some(target) = living_target(mob) else {
             return;
         };
+        if !approve_spell(mob, IllagerSpell::Fangs) {
+            return;
+        }
 
         mob.play_entity_sound(Sound::EntityEvokerCastSpell, 1.0, 1.0);
 
@@ -655,6 +687,9 @@ impl Goal for EvokerSummonSpellGoal {
         let Some(evoker) = self.evoker.upgrade() else {
             return;
         };
+        if !approve_spell(mob, IllagerSpell::SummonVex) {
+            return;
+        }
         mob.play_entity_sound(Sound::EntityEvokerCastSpell, 1.0, 1.0);
 
         let evoker_ent = &evoker.mob_entity.living_entity.entity;
@@ -808,12 +843,16 @@ impl Goal for EvokerWololoSpellGoal {
         let Some(evoker) = self.evoker.upgrade() else {
             return;
         };
+        if !approve_spell(mob, IllagerSpell::Wololo) {
+            return;
+        }
         mob.play_entity_sound(Sound::EntityEvokerCastSpell, 1.0, 1.0);
 
         if let Some(target) = evoker.wololo_target()
             && let Some(sheep) = target.cast_any().downcast_ref::<SheepEntity>()
+            && let Some(color) = sheep.approve_dye(DyeColor::Red as u8, None)
         {
-            sheep.set_color(DyeColor::Red as u8);
+            sheep.set_color(color);
         }
     }
 }

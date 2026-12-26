@@ -8,10 +8,12 @@ use std::{
 
 use crate::inventory::Inventory;
 use lodatium_data::{
+    data_component_impl::BundleContentsImpl,
     item_stack::ItemStack,
     screen::WindowType,
     statistic::{CustomStatistic, StatisticCategory},
 };
+use lodatium_protocol::java::server::play::SlotActionType;
 
 use crate::{
     player::player_inventory::PlayerInventory,
@@ -20,6 +22,23 @@ use crate::{
 };
 
 type MerchantValidityCheck = Box<dyn Fn(&dyn InventoryPlayer) -> bool + Send + Sync>;
+type MerchantTradeCallback = Box<dyn Fn(usize, TradeTerms) + Send + Sync>;
+
+/// What completing a trade changes, as `PlayerTradeEvent` allows.
+#[derive(Clone, Copy)]
+pub struct TradeTerms {
+    pub increase_uses: bool,
+    pub reward_exp: bool,
+}
+
+impl Default for TradeTerms {
+    fn default() -> Self {
+        Self {
+            increase_uses: true,
+            reward_exp: true,
+        }
+    }
+}
 
 pub struct MerchantScreenHandler {
     pub inventory: Arc<dyn Inventory>,
@@ -27,10 +46,14 @@ pub struct MerchantScreenHandler {
     selected_offer: usize,
     active_offer: Option<usize>,
     pub offers: Vec<lodatium_protocol::java::client::play::MerchantOffer>,
-    pub on_trade: Option<Box<dyn Fn(usize) + Send + Sync>>,
+    pub on_trade: Option<MerchantTradeCallback>,
     pub on_trade_updated: Option<Box<dyn Fn(bool) + Send + Sync>>,
     pub on_close: Option<Box<dyn Fn() + Send + Sync>>,
     pub validity_check: Option<MerchantValidityCheck>,
+    /// Entity id of the merchant, when an entity sells.
+    pub merchant_id: Option<i32>,
+    /// The one trade a plugin approved, and whether it happened. `None` sets no limit.
+    approval: Option<(TradeTerms, bool)>,
     result_taken: Arc<AtomicBool>,
 }
 
@@ -54,6 +77,8 @@ impl MerchantScreenHandler {
             on_trade_updated: None,
             on_close: None,
             validity_check: None,
+            merchant_id: None,
+            approval: None,
             result_taken: result_taken.clone(),
         };
 
@@ -80,6 +105,69 @@ impl MerchantScreenHandler {
         self.update_result_slot();
         self.notify_trade_updated();
         self.send_content_updates();
+    }
+
+    /// Limits the next click to one trade with these terms.
+    pub const fn approve_trade(&mut self, terms: TradeTerms) {
+        self.approval = Some((terms, false));
+    }
+
+    /// Lifts the limit of [`Self::approve_trade`]. `true` when the approved trade happened.
+    pub fn finish_approved_trade(&mut self) -> bool {
+        self.approval.take().is_some_and(|(_, done)| done)
+    }
+
+    /// The offer and result the payment slots would trade now.
+    #[must_use]
+    pub fn pending_trade(&self) -> Option<(usize, ItemStack)> {
+        let index =
+            self.find_active_offer(&self.inventory.get_stack(0), &self.inventory.get_stack(1))?;
+        Some((index, (*self.offers[index].output.0).clone()))
+    }
+
+    /// [`Self::pending_trade`], if this click would complete it.
+    #[must_use]
+    pub fn trade_for_click(
+        &self,
+        slot_index: i32,
+        button: i32,
+        action: &SlotActionType,
+        player: &dyn InventoryPlayer,
+    ) -> Option<(usize, ItemStack)> {
+        if slot_index != 2 {
+            return None;
+        }
+        let (index, result) = self.pending_trade()?;
+        let cursor = self
+            .get_behaviour()
+            .cursor_stack
+            .lock()
+            .unwrap_or_else(std::sync::PoisonError::into_inner)
+            .clone();
+        let takes = match action {
+            SlotActionType::Pickup if button == 0 || button == 1 => {
+                cursor.is_empty()
+                    || (cursor.are_items_and_components_equal(&result)
+                        && u16::from(cursor.item_count) + u16::from(result.item_count)
+                            <= u16::from(cursor.get_max_stack_size()))
+                    || (button == 0
+                        && BundleContentsImpl::can_item_be_in_bundle(&result)
+                        && cursor
+                            .get_data_component::<BundleContentsImpl>()
+                            .is_some_and(|bundle| {
+                                bundle.max_amount_to_add(&result) >= result.item_count
+                            }))
+            }
+            SlotActionType::QuickMove if button == 0 || button == 1 => {
+                self.can_fully_insert(&result, 3, self.get_behaviour().slots.len())
+            }
+            SlotActionType::Swap if (0..9).contains(&button) || button == 40 => {
+                player.get_inventory().get_stack(button as usize).is_empty()
+            }
+            SlotActionType::Throw => cursor.is_empty(),
+            _ => false,
+        };
+        takes.then_some((index, result))
     }
 
     fn try_move_items(&mut self, index: usize) {
@@ -201,14 +289,22 @@ impl MerchantScreenHandler {
         let cost_a = Self::adjusted_cost_a(offer).item_count;
         let cost_b = offer.cost_b.as_ref().map(|cost| cost.0.item_count);
 
+        let terms = self
+            .approval
+            .map_or_else(TradeTerms::default, |(terms, _)| terms);
         self.consume_payment(usize::from(swapped), cost_a);
         if let Some(cost_b) = cost_b {
             self.consume_payment(usize::from(!swapped), cost_b);
         }
-        self.offers[offer_index].uses += 1;
+        if terms.increase_uses {
+            self.offers[offer_index].uses += 1;
+        }
 
         if let Some(on_trade) = &self.on_trade {
-            on_trade(offer_index);
+            on_trade(offer_index, terms);
+        }
+        if let Some((_, done)) = &mut self.approval {
+            *done = true;
         }
         player.increment_stat(
             StatisticCategory::Custom,
@@ -369,11 +465,14 @@ impl ScreenHandler for MerchantScreenHandler {
         let player_slots_end = self.get_behaviour().slots.len() as i32;
 
         if slot_index == 2 {
-            if !self.can_fully_insert(
-                &stack,
-                PLAYER_INVENTORY_START as usize,
-                player_slots_end as usize,
-            ) || !self.insert_item(&mut stack, PLAYER_INVENTORY_START, player_slots_end, true)
+            // Checked first: the result is delivered before the payment is taken.
+            if self.approval.is_some_and(|(_, done)| done)
+                || !self.can_fully_insert(
+                    &stack,
+                    PLAYER_INVENTORY_START as usize,
+                    player_slots_end as usize,
+                )
+                || !self.insert_item(&mut stack, PLAYER_INVENTORY_START, player_slots_end, true)
             {
                 return ItemStack::EMPTY.clone();
             }
@@ -697,7 +796,7 @@ mod tests {
         let trade_count = Arc::new(AtomicUsize::new(0));
         handler.on_trade = Some(Box::new({
             let trade_count = trade_count.clone();
-            move |_| {
+            move |_, _| {
                 trade_count.fetch_add(1, Ordering::Relaxed);
             }
         }));
@@ -736,7 +835,7 @@ mod tests {
         let trade_count = Arc::new(AtomicUsize::new(0));
         handler.on_trade = Some(Box::new({
             let trade_count = trade_count.clone();
-            move |_| {
+            move |_, _| {
                 trade_count.fetch_add(1, Ordering::Relaxed);
             }
         }));
@@ -768,7 +867,7 @@ mod tests {
         let traded_offer = Arc::new(AtomicUsize::new(usize::MAX));
         handler.on_trade = Some(Box::new({
             let traded_offer = traded_offer.clone();
-            move |offer_index| {
+            move |offer_index, _| {
                 traded_offer.store(offer_index, Ordering::Relaxed);
             }
         }));
@@ -806,7 +905,7 @@ mod tests {
         let trade_count = Arc::new(AtomicUsize::new(0));
         handler.on_trade = Some(Box::new({
             let trade_count = trade_count.clone();
-            move |_| {
+            move |_, _| {
                 trade_count.fetch_add(1, Ordering::Relaxed);
             }
         }));

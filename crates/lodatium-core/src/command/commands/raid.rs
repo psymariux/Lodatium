@@ -20,6 +20,7 @@ use crate::entity::EntityBase;
 use crate::entity::mob::raider::create_ominous_banner;
 use crate::entity::player::Player;
 use crate::entity::r#type::from_type;
+use crate::plugin::api::events::raid::raid_stop::RaidStopEvent;
 use crate::world::raid::RaidStatus;
 
 const DESCRIPTION: &str = "Controls or queries village raids.";
@@ -41,38 +42,46 @@ impl CommandExecutor for StartExecutor {
         let pos = entity.block_pos.load();
         let world = entity.world.load();
 
-        let (is_already_started, raid_created, triggered) = {
+        let is_already_started = {
             let _raids_tick = world
                 .raids_tick_lock
                 .lock()
                 .unwrap_or_else(std::sync::PoisonError::into_inner);
-            let mut raids = world
+            let raids = world
                 .raids
                 .lock()
                 .unwrap_or_else(std::sync::PoisonError::into_inner);
-            if raids.get_raid_at(&pos).is_some() {
-                (true, None, false)
+            raids.get_raid_at(&pos).is_some()
+        };
+        let (raid_created, triggered) = if is_already_started {
+            (None, false)
+        } else {
+            let omen_lvl = if self.has_omen_lvl {
+                IntegerArgumentType::get(context, "omenlvl")?
             } else {
-                let omen_lvl = if self.has_omen_lvl {
-                    IntegerArgumentType::get(context, "omenlvl")?
-                } else {
-                    1
-                };
-                let omen = player
-                    .get_effect(&StatusEffect::RAID_OMEN)
-                    .map(|effect| effect.amplifier);
-                let (raid_id, triggered) =
-                    match raids.create_or_extend_raid(&player, pos, &world, omen) {
-                        Some((id, triggered)) => (Some(id), triggered),
-                        None => (None, false),
-                    };
-                if let Some(id) = raid_id
-                    && let Some(raid) = raids.get_mut(id)
-                {
+                1
+            };
+            let omen = player
+                .get_effect(&StatusEffect::RAID_OMEN)
+                .map(|effect| effect.amplifier);
+            let (raid_id, triggered) = match world.create_or_extend_raid(&player, pos, omen) {
+                Some((id, triggered)) => (Some(id), triggered),
+                None => (None, false),
+            };
+            if let Some(id) = raid_id {
+                let _raids_tick = world
+                    .raids_tick_lock
+                    .lock()
+                    .unwrap_or_else(std::sync::PoisonError::into_inner);
+                let mut raids = world
+                    .raids
+                    .lock()
+                    .unwrap_or_else(std::sync::PoisonError::into_inner);
+                if let Some(raid) = raids.get_mut(id) {
                     raid.set_raid_omen_level(omen_lvl);
                 }
-                (false, raid_id, triggered)
             }
+            (raid_id, triggered)
         };
         if triggered {
             player.increment_custom_stat(lodatium_data::statistic::CustomStatistic::RaidTrigger, 1);
@@ -112,6 +121,26 @@ impl CommandExecutor for StopExecutor {
         let pos = entity.block_pos.load();
         let world = entity.world.load();
 
+        let raid_id = {
+            let _raids_tick = world
+                .raids_tick_lock
+                .lock()
+                .unwrap_or_else(std::sync::PoisonError::into_inner);
+            let raids = world
+                .raids
+                .lock()
+                .unwrap_or_else(std::sync::PoisonError::into_inner);
+            raids.get_raid_at(&pos).map(|raid| raid.id)
+        };
+        if raid_id.is_some()
+            && world.cancelled_by_plugin(|| RaidStopEvent::new("command".to_string()))
+        {
+            context
+                .source
+                .send_feedback(TextComponent::text("Failed to stop the raid"), false);
+            return Ok(0);
+        }
+
         let stopped = {
             let _raids_tick = world
                 .raids_tick_lock
@@ -121,7 +150,7 @@ impl CommandExecutor for StopExecutor {
                 .raids
                 .lock()
                 .unwrap_or_else(std::sync::PoisonError::into_inner);
-            if let Some(raid) = raids.get_raid_at_mut(&pos) {
+            if let Some(raid) = raid_id.and_then(|id| raids.get_mut(id)) {
                 raid.active = false;
                 raid.status = RaidStatus::Stopped;
                 let players_to_remove: Vec<Arc<Player>> = world

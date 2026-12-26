@@ -709,10 +709,15 @@ impl BlockRegistry {
         }
     }
 
-    pub fn on_entity_collision_fluid(&self, fluid: &'static Fluid, entity: &dyn EntityBase) {
+    pub fn on_entity_collision_fluid(
+        &self,
+        fluid: &'static Fluid,
+        entity: &dyn EntityBase,
+        pos: BlockPos,
+    ) {
         let lodatium_fluid = self.get_lodatium_fluid(fluid.id);
         if let Some(lodatium_fluid) = lodatium_fluid {
-            lodatium_fluid.on_entity_collision(entity);
+            lodatium_fluid.on_entity_collision(entity, pos);
         }
     }
 

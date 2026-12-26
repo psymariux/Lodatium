@@ -1,4 +1,5 @@
 use super::{NBTStorage, NBTStorageInit, player::Player};
+use crate::plugin::api::events::entity::food_level_change::FoodLevelChangeEvent;
 use crossbeam::atomic::AtomicCell;
 use lodatium_data::damage::DamageType;
 use lodatium_nbt::compound::NbtCompound;
@@ -47,8 +48,9 @@ impl HungerManager {
             exhaustion -= EXHAUSTION_COST;
             if saturation > 0.0 {
                 saturation = (saturation - 1.0).max(0.0);
-            } else if difficulty != Difficulty::Peaceful {
-                level = level.saturating_sub(1);
+            } else if difficulty != Difficulty::Peaceful && level > 0 {
+                // The exhaustion is spent either way, so a refused drop is not asked every tick.
+                level = Self::approve_level(player, level - 1).unwrap_or(level);
             }
             needs_sync = true;
         }
@@ -107,13 +109,26 @@ impl HungerManager {
         }
     }
 
+    /// Fires `FoodLevelChangeEvent`. `None`: a plugin cancelled, else the level to apply.
+    pub(crate) fn approve_level(player: &Player, level: u8) -> Option<u8> {
+        let event = player
+            .world()
+            .plugin_event(|| FoodLevelChangeEvent::new(player.entity_id(), level));
+        event.map_or(Some(level), |event| {
+            (!event.cancelled).then(|| event.food_level.min(MAX_FOOD))
+        })
+    }
+
     pub fn eat(&self, player: &Player, food: u8, saturation: f32) {
         let new_level = self.level.load().saturating_add(food).min(MAX_FOOD);
-        let new_sat = (self.saturation.load() + saturation).clamp(0.0, f32::from(new_level));
+        if let Some(new_level) = Self::approve_level(player, new_level) {
+            let new_sat = (self.saturation.load() + saturation).clamp(0.0, f32::from(new_level));
 
-        self.level.store(new_level);
-        self.saturation.store(new_sat);
+            self.level.store(new_level);
+            self.saturation.store(new_sat);
+        }
 
+        // Also when refused: the client predicts the meal.
         player.send_health();
     }
 
@@ -124,11 +139,18 @@ impl HungerManager {
             .store((current + exhaustion).min(MAX_EXHAUSTION));
     }
 
-    /// Add hunger manually
-    pub fn add_hunger(&self, hunger: u8) {
+    /// Add hunger manually. `approve` sees a level that changes; `false` when it refuses it.
+    pub fn add_hunger(&self, hunger: u8, approve: impl FnOnce(u8) -> Option<u8>) -> bool {
         let current = self.level.load();
-        self.level
-            .store(current.saturating_add(hunger).min(MAX_FOOD));
+        let target = current.saturating_add(hunger).min(MAX_FOOD);
+        if target == current {
+            return true;
+        }
+        let Some(target) = approve(target) else {
+            return false;
+        };
+        self.level.store(target);
+        true
     }
 
     /// Add saturation manually
@@ -192,7 +214,7 @@ mod tests {
     fn saturation_amplifier_255_at_full_food_stays_at_max() {
         // Vanilla `FoodData.add` clamps `food + foodLevel` in int, so it cannot wrap.
         let hunger = HungerManager::default();
-        hunger.add_hunger(u8::MAX);
+        hunger.add_hunger(u8::MAX, Some);
         assert_eq!(hunger.level.load(), MAX_FOOD);
     }
 }

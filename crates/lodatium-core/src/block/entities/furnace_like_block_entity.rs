@@ -569,6 +569,13 @@ macro_rules! impl_block_entity_for_cooking {
                                 if start_event.cancelled {
                                     start_cancelled = true;
                                 } else {
+                                    server.plugin_manager.fire_blocking(
+                                        &server,
+                                        $crate::plugin::api::events::block::inventory_block_start::InventoryBlockStartEvent::new(
+                                            self.position,
+                                            world.clone(),
+                                        ),
+                                    );
                                     self.set_cooking_total_time(start_event.cooking_time as u16);
                                 }
                             }

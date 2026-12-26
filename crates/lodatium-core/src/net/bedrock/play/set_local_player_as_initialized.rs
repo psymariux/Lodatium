@@ -1,5 +1,6 @@
 #[allow(clippy::wildcard_imports)]
 use super::*;
+use crate::plugin::api::events::player::player_client_loaded_world::PlayerClientLoadedWorldEvent;
 
 impl BedrockClient {
     pub fn handle_set_local_player_as_initialized(
@@ -13,6 +14,7 @@ impl BedrockClient {
         );
         // This is sent when the client has finished loading and rendering the world.
         player.set_client_loaded(true);
+        player.plugin_event(|player| PlayerClientLoadedWorldEvent::new(player, false));
         if let Some(server) = self.server.upgrade() {
             server.initialize_scoreboard(player);
         }

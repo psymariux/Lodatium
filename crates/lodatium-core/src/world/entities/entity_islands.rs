@@ -23,11 +23,31 @@ use crate::entity::{
 };
 use crate::plugin::api::events::block::block_physics::BlockPhysicsEvent;
 use crate::plugin::api::events::{
-    block::entity_block_form::EntityBlockFormEvent,
+    block::{
+        beacon_deactivated::BeaconDeactivatedEvent, block_fade::BlockFadeEvent,
+        block_receive_game::BlockReceiveGameEvent, dragon_egg_form::DragonEggFormEvent,
+        entity_block_form::EntityBlockFormEvent, entity_compost_item::EntityCompostItemEvent,
+        target_hit::TargetHitEvent,
+    },
     entity::{
-        EntityBreedEvent, EntityChangeBlockEvent, EntityMountEvent, EntityPoseChangeEvent,
-        EntitySpawnEvent, EntityTargetEvent, EntityToggleSitEvent, PigZombieAngerEvent,
-        StriderTemperatureChangeEvent,
+        ArrowBodyCountChangeEvent, BatToggleSleepEvent, EnderDragonChangePhaseEvent,
+        EndermanAttackPlayerEvent, EndermanEscapeEvent, EntityAddToWorldEvent, EntityBreedEvent,
+        EntityChangeBlockEvent, EntityCombustByBlockEvent, EntityCombustByEntityEvent,
+        EntityEquipmentChangedEvent, EntityJumpEvent, EntityLoadCrossbowEvent, EntityMountEvent,
+        EntityMoveEvent, EntityPortalEnterEvent, EntityPortalExitEvent, EntityPoseChangeEvent,
+        EntityRemoveEvent, EntityRemoveFromWorldEvent, EntitySpawnEvent, EntitySpellCastEvent,
+        EntityTargetBlockEvent, EntityTargetEvent, EntityTargetLivingEntityEvent,
+        EntityToggleSitEvent, EntityZapEvent, PigZapEvent, PigZombieAngerEvent, SheepDyeWoolEvent,
+        SheepRegrowWoolEvent, StriderTemperatureChangeEvent, TameableDeathMessageEvent,
+        ThrownEggHatchEvent, TurtleLayEggEvent, VillagerAcquireTradeEvent,
+        VillagerCareerChangeEvent, VillagerReplenishTradeEvent, VillagerReputationChangeEvent,
+    },
+    player::{
+        player_item_cooldown::PlayerItemCooldownEvent,
+        player_item_frame_change::PlayerItemFrameChangeEvent,
+        player_shield_disable::PlayerShieldDisableEvent,
+        player_track_entity::PlayerTrackEntityEvent,
+        player_untrack_entity::PlayerUntrackEntityEvent,
     },
     vehicle::{vehicle_enter::VehicleEnterEvent, vehicle_update::VehicleUpdateEvent},
     world::GenericGameEvent,
@@ -153,6 +173,47 @@ pub(in crate::world) fn plugins_observe_entity_ticks(plugins: &PluginManager) ->
         || plugins.has_handlers::<VehicleUpdateEvent>()
         || plugins.has_handlers::<EntityMountEvent>()
         || plugins.has_handlers::<VehicleEnterEvent>()
+        || plugins.has_handlers::<BlockFadeEvent>()
+        || plugins.has_handlers::<BlockReceiveGameEvent>()
+        || plugins.has_handlers::<ArrowBodyCountChangeEvent>()
+        || plugins.has_handlers::<BatToggleSleepEvent>()
+        || plugins.has_handlers::<EnderDragonChangePhaseEvent>()
+        || plugins.has_handlers::<EntityCombustByBlockEvent>()
+        || plugins.has_handlers::<EntityCombustByEntityEvent>()
+        || plugins.has_handlers::<EntityCompostItemEvent>()
+        || plugins.has_handlers::<EntityLoadCrossbowEvent>()
+        || plugins.has_handlers::<PlayerItemCooldownEvent>()
+        || plugins.has_handlers::<PlayerItemFrameChangeEvent>()
+        || plugins.has_handlers::<PlayerShieldDisableEvent>()
+        || plugins.has_handlers::<BeaconDeactivatedEvent>()
+        || plugins.has_handlers::<DragonEggFormEvent>()
+        || plugins.has_handlers::<TargetHitEvent>()
+        || plugins.has_handlers::<EntityPortalEnterEvent>()
+        || plugins.has_handlers::<EntityPortalExitEvent>()
+        || plugins.has_handlers::<EntityRemoveEvent>()
+        || plugins.has_handlers::<EntitySpellCastEvent>()
+        || plugins.has_handlers::<EntityTargetBlockEvent>()
+        || plugins.has_handlers::<EntityTargetLivingEntityEvent>()
+        || plugins.has_handlers::<PigZapEvent>()
+        || plugins.has_handlers::<SheepDyeWoolEvent>()
+        || plugins.has_handlers::<SheepRegrowWoolEvent>()
+        || plugins.has_handlers::<VillagerAcquireTradeEvent>()
+        || plugins.has_handlers::<VillagerCareerChangeEvent>()
+        || plugins.has_handlers::<VillagerReplenishTradeEvent>()
+        || plugins.has_handlers::<VillagerReputationChangeEvent>()
+        || plugins.has_handlers::<EndermanAttackPlayerEvent>()
+        || plugins.has_handlers::<EndermanEscapeEvent>()
+        || plugins.has_handlers::<EntityAddToWorldEvent>()
+        || plugins.has_handlers::<EntityEquipmentChangedEvent>()
+        || plugins.has_handlers::<EntityJumpEvent>()
+        || plugins.has_handlers::<EntityMoveEvent>()
+        || plugins.has_handlers::<EntityRemoveFromWorldEvent>()
+        || plugins.has_handlers::<EntityZapEvent>()
+        || plugins.has_handlers::<PlayerTrackEntityEvent>()
+        || plugins.has_handlers::<PlayerUntrackEntityEvent>()
+        || plugins.has_handlers::<TameableDeathMessageEvent>()
+        || plugins.has_handlers::<ThrownEggHatchEvent>()
+        || plugins.has_handlers::<TurtleLayEggEvent>()
 }
 
 pub(in crate::world) fn plugins_observe_passive_block_writes(plugins: &PluginManager) -> bool {

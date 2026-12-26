@@ -5,6 +5,7 @@ use std::sync::{
 
 use crate::entity::area_effect_cloud::AreaEffectCloudEntity;
 use crate::plugin::api::events::entity::CreeperPowerEvent;
+use crate::plugin::api::events::entity::creeper_ignite::CreeperIgniteEvent;
 use crate::world::loot::{LootContextParameters, generate_loot_from_handle};
 use lodatium_data::damage::DamageType;
 use lodatium_data::game_event::GameEvent;
@@ -240,7 +241,8 @@ impl Mob for CreeperEntity {
                 .map_or(DEFAULT_EXPLOSION_RADIUS, i32::from),
         );
         if nbt.get_bool("ignited").unwrap_or(false) {
-            self.set_ignited(true);
+            // Loading fires no plugin events.
+            self.apply_ignited(true);
         }
     }
 
@@ -354,6 +356,9 @@ impl Mob for CreeperEntity {
         } else {
             Sound::ItemFlintandsteelUse
         };
+        if !self.allows_ignited(true) {
+            return Some(true);
+        }
         let entity = self.get_entity();
         entity.world.load().play_sound_raw_expect(
             player,
@@ -363,7 +368,7 @@ impl Mob for CreeperEntity {
             1.0,
             self.get_random().random::<f32>() * 0.4 + 0.8,
         );
-        self.set_ignited(true);
+        self.apply_ignited(true);
         if item_stack.is_damageable() {
             let _ = player.damage_held_stack(item_stack, 1, hand);
         } else {
@@ -437,6 +442,28 @@ impl CreeperEntity {
     }
 
     pub fn set_ignited(&self, ignited: bool) {
+        if self.allows_ignited(ignited) {
+            self.apply_ignited(ignited);
+        }
+    }
+
+    /// Fires `CreeperIgniteEvent` when `ignited` would change the creeper.
+    fn allows_ignited(&self, ignited: bool) -> bool {
+        let entity = &self.mob_entity.living_entity.entity;
+        if self.is_ignited() != ignited
+            && let Some(server) = entity.world.load().server.upgrade()
+            && server.plugin_manager.has_handlers::<CreeperIgniteEvent>()
+        {
+            let event = CreeperIgniteEvent::new(entity.entity_id, ignited);
+            return !server
+                .plugin_manager
+                .fire_blocking(&server, event)
+                .cancelled;
+        }
+        true
+    }
+
+    fn apply_ignited(&self, ignited: bool) {
         self.ignited.store(ignited, Ordering::Relaxed);
         let entity = &self.mob_entity.living_entity.entity;
         entity.set_synced_data(lodatium_data::tracked_data::creeper::IS_IGNITED, ignited);

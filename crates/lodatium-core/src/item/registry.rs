@@ -6,16 +6,20 @@ use crate::item::items::dye::DyeItem;
 use crate::item::items::glowing_ink_sac::GlowingInkSacItem;
 use crate::item::items::honeycomb::HoneyCombItem;
 use crate::item::items::ink_sac::InkSacItem;
+use crate::plugin::api::events::player::player_stop_using_item::PlayerStopUsingItemEvent;
 use crate::server::Server;
 use lodatium_data::Block;
 use lodatium_data::BlockDirection;
 use lodatium_data::item::Item;
 use lodatium_data::item_stack::ItemStack;
+use lodatium_protocol::codec::var_int::VarInt;
+use lodatium_protocol::java::client::play::CItemCooldown;
 use lodatium_util::Hand;
 use lodatium_util::math::position::BlockPos;
 use lodatium_util::math::vector3::Vector3;
 use rustc_hash::FxHashMap;
 use std::sync::Arc;
+use std::sync::atomic::Ordering;
 
 use super::{ItemBehaviour, ItemMetadata};
 
@@ -92,6 +96,7 @@ impl ItemRegistry {
         if player.is_on_cooldown(&cooldown_group) {
             return;
         }
+        player.launch_cancelled.store(false, Ordering::Relaxed);
 
         if let Some(lodatium_item) = self.get_lodatium_item(item.id) {
             lodatium_item.normal_use_with_hand(item, player, yaw, pitch, hand);
@@ -119,11 +124,23 @@ impl ItemRegistry {
             && self.get_use_duration(item.id).is_none()
             && stack.get_max_use_time() == 0
         {
-            player.start_cooldown(cooldown_group, (cooldown.seconds * 20.0) as i32);
+            if player.launch_cancelled.swap(false, Ordering::Relaxed) {
+                // The client started its own cooldown.
+                player.try_send_client_packet(&CItemCooldown::new(cooldown_group, VarInt(0)));
+            } else {
+                player.start_item_cooldown(cooldown_group, (cooldown.seconds * 20.0) as i32);
+            }
         }
     }
 
     pub fn on_stopped_using(&self, stack: &ItemStack, player: &Player) {
+        let duration = self
+            .get_use_duration(stack.item.id)
+            .unwrap_or_else(|| stack.get_max_use_time());
+        let ticks_held = duration - player.living_entity.item_use_time.load(Ordering::Relaxed);
+        player.plugin_event(|player| {
+            PlayerStopUsingItemEvent::new(player, stack.clone(), ticks_held.max(0))
+        });
         if let Some(behaviour) = self.get_lodatium_item(stack.item.id) {
             behaviour.on_stopped_using(stack, player);
         }
@@ -237,7 +254,7 @@ impl ItemRegistry {
             BlockActionResult::Success | BlockActionResult::SuccessServer
         ) && let Some(cooldown) = cooldown
         {
-            player.start_cooldown(cooldown_group, (cooldown.seconds * 20.0) as i32);
+            player.start_item_cooldown(cooldown_group, (cooldown.seconds * 20.0) as i32);
         }
 
         result

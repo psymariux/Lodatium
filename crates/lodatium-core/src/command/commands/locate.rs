@@ -37,13 +37,13 @@ const ARG_POI: &str = "poi";
 
 /// The maximum structure search radius in chunk regions, matching vanilla's
 /// `findNearestMapStructure` call in `LocateCommand`.
-const STRUCTURE_SEARCH_RADIUS: i32 = 100;
+pub const STRUCTURE_SEARCH_RADIUS: i32 = 100;
 
 /// Biome search parameters from vanilla's `LocateCommand`: a 6400 block
 /// radius probed every 32 blocks horizontally and every 64 blocks vertically.
-const BIOME_SEARCH_RADIUS: i32 = 6400;
-const BIOME_SEARCH_HORIZONTAL_STEP: i32 = 32;
-const BIOME_SEARCH_VERTICAL_STEP: i32 = 64;
+pub const BIOME_SEARCH_RADIUS: i32 = 6400;
+pub const BIOME_SEARCH_HORIZONTAL_STEP: i32 = 32;
+pub const BIOME_SEARCH_VERTICAL_STEP: i32 = 64;
 
 /// The POI search radius in blocks, matching vanilla's `LocateCommand`.
 const POI_SEARCH_RADIUS: i32 = 256;

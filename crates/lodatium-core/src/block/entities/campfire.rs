@@ -85,6 +85,7 @@ impl BlockEntity for CampfireBlockEntity {
         true
     }
 
+    #[expect(clippy::too_many_lines)]
     fn tick(&self, world: &Arc<World>) {
         let block = world.get_block(&self.position);
         if block != &Block::CAMPFIRE && block != &Block::SOUL_CAMPFIRE {
@@ -119,30 +120,37 @@ impl BlockEntity for CampfireBlockEntity {
                 continue;
             };
 
-            let total = {
-                let mut total = self.cooking_total_times[slot]
-                    .lock()
-                    .unwrap_or_else(std::sync::PoisonError::into_inner);
-                if *total <= 0 {
-                    let mut cooking_time = recipe.cookingtime;
-                    if let Some(server) = world.server.upgrade() {
-                        let mut event = crate::plugin::api::events::block::campfire_start::CampfireStartEvent::new(
+            let mut total = *self.cooking_total_times[slot]
+                .lock()
+                .unwrap_or_else(std::sync::PoisonError::into_inner);
+            if total <= 0 {
+                total = recipe.cookingtime;
+                if let Some(server) = world.server.upgrade() {
+                    let mut event =
+                        crate::plugin::api::events::block::campfire_start::CampfireStartEvent::new(
                             self.position,
                             world.clone(),
                             stack.clone(),
                             slot as u8,
-                            cooking_time,
+                            total,
                         );
-                        event = server.plugin_manager.fire_blocking(&server, event);
-                        if event.cancelled {
-                            continue;
-                        }
-                        cooking_time = event.cooking_time;
+                    event = server.plugin_manager.fire_blocking(&server, event);
+                    if event.cancelled {
+                        continue;
                     }
-                    *total = cooking_time;
+                    total = event.cooking_time;
+                    server.plugin_manager.fire_blocking(
+                        &server,
+                        crate::plugin::api::events::block::inventory_block_start::InventoryBlockStartEvent::new(
+                            self.position,
+                            world.clone(),
+                        ),
+                    );
                 }
-                *total
-            };
+                *self.cooking_total_times[slot]
+                    .lock()
+                    .unwrap_or_else(std::sync::PoisonError::into_inner) = total;
+            }
 
             let finished = {
                 let mut progress = self.cooking_times[slot]

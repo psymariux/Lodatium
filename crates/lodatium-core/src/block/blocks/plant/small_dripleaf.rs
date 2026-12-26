@@ -4,6 +4,7 @@ use crate::block::{
     BlockBehaviour, BonemealArgs, BrokenArgs, CanPlaceAtArgs, GetStateForNeighborUpdateArgs,
     OnPlaceArgs, PlacedArgs,
 };
+use crate::world::World;
 use lodatium_data::BlockStateId;
 use lodatium_data::block_properties::{Axis, DoubleBlockHalf, SmallDripleafLikeProperties};
 use lodatium_data::fluid::Fluid;
@@ -114,25 +115,41 @@ impl BlockBehaviour for SmallDripleafBlock {
         args.state_id
     }
 
-    fn placed(&self, args: PlacedArgs<'_>) {
-        let lower_small_dripleaf_props = SmallDripleafLikeProperties::from_state_id(args.state_id);
+    fn second_block(
+        &self,
+        world: &World,
+        position: &BlockPos,
+        state_id: BlockStateId,
+    ) -> Option<(BlockPos, BlockStateId)> {
+        let lower_small_dripleaf_props = SmallDripleafLikeProperties::from_state_id(state_id);
         if lower_small_dripleaf_props.half != DoubleBlockHalf::Lower {
-            return;
+            return None;
         }
 
         let mut upper_small_dripleaf_props =
             SmallDripleafLikeProperties::default(&Block::SMALL_DRIPLEAF);
 
-        let up_pos = args.position.up();
+        let up_pos = position.up();
         upper_small_dripleaf_props.facing = lower_small_dripleaf_props.facing;
-        upper_small_dripleaf_props.waterlogged = is_water_source(args.world.as_ref(), &up_pos);
+        upper_small_dripleaf_props.waterlogged = is_water_source(world, &up_pos);
         upper_small_dripleaf_props.half = DoubleBlockHalf::Upper;
 
-        args.world.set_block_state(
-            &up_pos,
+        Some((
+            up_pos,
             upper_small_dripleaf_props.to_state_id(&Block::SMALL_DRIPLEAF),
-            BlockFlags::NOTIFY_ALL | BlockFlags::SKIP_BLOCK_ADDED_CALLBACK,
-        );
+        ))
+    }
+
+    fn placed(&self, args: PlacedArgs<'_>) {
+        if let Some((up_pos, upper_state)) =
+            self.second_block(args.world, args.position, args.state_id)
+        {
+            args.world.set_block_state(
+                &up_pos,
+                upper_state,
+                BlockFlags::NOTIFY_ALL | BlockFlags::SKIP_BLOCK_ADDED_CALLBACK,
+            );
+        }
     }
 
     fn broken(&self, args: BrokenArgs<'_>) {

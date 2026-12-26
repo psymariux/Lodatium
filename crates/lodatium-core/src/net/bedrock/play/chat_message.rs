@@ -14,9 +14,16 @@ impl BedrockClient {
         }
         let gameprofile = &player.gameprofile;
 
+        let Some((message, custom_format)) = server
+            .fire_async_chat_event(player, packet.message.into_owned())
+            .await
+        else {
+            return;
+        };
+
         send_cancellable! {{
             server;
-            PlayerChatEvent::new(player.clone(), packet.message.into_owned(), vec![], None);
+            PlayerChatEvent::new(player.clone(), message, vec![], None);
 
             'after: {
                 info!("<chat> {}: {}", gameprofile.name, event.message);
@@ -28,11 +35,13 @@ impl BedrockClient {
                     None => event.message.clone(),
                 };
 
-                let decorated_message = TextComponent::chat_decorated(
-                    &config.chat.format,
-                    &gameprofile.name,
-                    &message,
-                );
+                let decorated_message = custom_format.unwrap_or_else(|| {
+                    TextComponent::chat_decorated(
+                        &config.chat.format,
+                        &gameprofile.name,
+                        &message,
+                    )
+                });
 
                 // TODO: Implement secure signing for Bedrock chat.
                 let je_packet = CSystemChatMessage::new(&decorated_message, false);

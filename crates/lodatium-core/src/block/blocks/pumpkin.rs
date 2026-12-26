@@ -2,6 +2,7 @@ use crate::block::UseWithItemArgs;
 use crate::block::registry::BlockActionResult;
 use crate::entity::Entity;
 use crate::entity::item::ItemEntity;
+use crate::plugin::api::events::player::player_shear_block::PlayerShearBlockEvent;
 use lodatium_data::Block;
 use lodatium_data::block_properties::WallTorchLikeProperties;
 use lodatium_data::entity::EntityType;
@@ -27,18 +28,8 @@ impl crate::block::BlockBehaviour for PumpkinBlock {
                 .get_horizontal_facing()
                 .opposite()
         });
-        args.world.play_sound(
-            lodatium_data::sound::Sound::BlockPumpkinCarve,
-            lodatium_data::sound::SoundCategory::Blocks,
-            &args.position.to_f64(),
-        );
-        args.world.set_block_state(
-            args.position,
-            props.to_state_id(&Block::CARVED_PUMPKIN),
-            BlockFlags::NOTIFY_ALL,
-        );
         let drop_pos = args.position.to_centered_f64();
-        let drops = args
+        let mut drops = args
             .world
             .get_loot_table("minecraft:carve/pumpkin")
             .map_or_else(
@@ -54,7 +45,31 @@ impl crate::block::BlockBehaviour for PumpkinBlock {
                     crate::world::loot::generate_loot_from_handle(&handle, rand::random(), &params)
                 },
             );
-        for drop_stack in drops {
+        if let Some(event) = args.world.plugin_event(|| {
+            PlayerShearBlockEvent::new(
+                args.player.clone(),
+                *args.position,
+                args.world.clone(),
+                args.item_stack.clone(),
+                drops.clone(),
+            )
+        }) {
+            if event.cancelled {
+                return BlockActionResult::Pass;
+            }
+            drops = event.drops;
+        }
+        args.world.play_sound(
+            lodatium_data::sound::Sound::BlockPumpkinCarve,
+            lodatium_data::sound::SoundCategory::Blocks,
+            &args.position.to_f64(),
+        );
+        args.world.set_block_state(
+            args.position,
+            props.to_state_id(&Block::CARVED_PUMPKIN),
+            BlockFlags::NOTIFY_ALL,
+        );
+        for drop_stack in drops.into_iter().filter(|stack| !stack.is_empty()) {
             let entity = Entity::new(args.world.clone(), drop_pos, &EntityType::ITEM);
             let item_entity = Arc::new(ItemEntity::new(entity, drop_stack));
             args.world.spawn_entity(item_entity);

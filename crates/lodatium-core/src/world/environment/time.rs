@@ -172,7 +172,7 @@ impl LevelTime {
     }
 
     pub fn add_time(&mut self, time: i64) {
-        self.time_of_day = (self.time_of_day + time).max(0);
+        self.time_of_day = self.time_of_day.saturating_add(time).max(0);
     }
 
     pub const fn set_time(&mut self, time: i64) {

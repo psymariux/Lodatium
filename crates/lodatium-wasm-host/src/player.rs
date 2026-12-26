@@ -10,7 +10,9 @@ use wasmtime::component::{Accessor, HasSelf, Resource};
 
 use crate::lodatium::plugin::forms::Form;
 use crate::lodatium::plugin::java_dialogs::Dialog;
-use crate::state::PluginHostState;
+use crate::lodatium::plugin::player::PlayerInput;
+use crate::state::{InventoryProvider, PluginHostState};
+use crate::world::MAX_SEARCH_RADIUS;
 use crate::{
     events::{from_wasm_game_mode, from_wasm_position, to_wasm_game_mode, to_wasm_position},
     living_entity::from_wit_damage_type,
@@ -28,6 +30,7 @@ use crate::{
     },
     uuid::UuidExt,
 };
+use lodatium_core::command::client_suggestions;
 use lodatium_core::plugin::api::gui::PluginScreenHandler;
 use lodatium_core::{
     entity::{
@@ -39,10 +42,14 @@ use lodatium_core::{
     },
     net::DisconnectReason,
 };
+use lodatium_inventory::generic_container_screen_handler::{
+    create_generic_3x3, create_generic_9x3, create_generic_9x6, create_hopper,
+};
 use lodatium_inventory::player::player_inventory::PlayerInventory;
 use lodatium_protocol::Property;
 use lodatium_protocol::bedrock::client::modal_form_request::CModalFormRequest;
 use lodatium_protocol::java::client::dialog::DialogNBT;
+use lodatium_protocol::java::server::play::SPlayerInput;
 use lodatium_util::permission::PermissionLvl;
 use lodatium_util::translation::Locale;
 use std::str::FromStr;
@@ -1135,6 +1142,72 @@ const fn from_wasm_bedrock_disconnect_reason(
 }
 
 impl lodatium::plugin::player::Host for PluginHostState {
+    fn get_nearby_players(
+        &mut self,
+        world: Resource<lodatium::plugin::world::World>,
+        center: crate::lodatium::plugin::common::Position,
+        radius: f64,
+    ) -> wasmtime::Result<Vec<Resource<lodatium::plugin::player::Player>>> {
+        let world = self.take(world)?;
+        let radius = radius.clamp(0.0, MAX_SEARCH_RADIUS);
+
+        world
+            .get_nearby_players(from_wasm_position(center), radius)
+            .into_iter()
+            .map(|player| self.add(player))
+            .collect()
+    }
+
+    fn get_tracking_players(
+        &mut self,
+        entity: Resource<crate::lodatium::plugin::world::Entity>,
+    ) -> wasmtime::Result<Vec<Resource<lodatium::plugin::player::Player>>> {
+        let entity = self.take(entity)?;
+        let entity = entity.get_entity();
+        let world = entity.world.load_full();
+        let Some(tracked) = world.entity_tracker.get_tracked_entity(entity.entity_id) else {
+            return Ok(Vec::new());
+        };
+
+        world
+            .players
+            .load()
+            .iter()
+            .filter(|player| tracked.is_seen_by(&player.gameprofile.id))
+            .map(|player| self.add(player.clone()))
+            .collect()
+    }
+
+    fn get_inventory_viewers(
+        &mut self,
+        inventory: Resource<crate::lodatium::plugin::inventory::Inventory>,
+    ) -> wasmtime::Result<Vec<Resource<lodatium::plugin::player::Player>>> {
+        let target: Arc<dyn Inventory> = match self.take(inventory)? {
+            InventoryProvider::Generic(inventory) => inventory,
+            InventoryProvider::PlayerEnderChest(owner) => owner.ender_chest_inventory().clone(),
+            // Every screen shows its viewer's own slots, and nobody can open another player's.
+            InventoryProvider::PlayerMain(_) => return Ok(Vec::new()),
+        };
+
+        let mut viewers = Vec::new();
+        for player in self.require_server()?.get_all_players() {
+            let handler = player.current_screen_handler.lock_ignore_poison().clone();
+            let shows_target = handler
+                .lock_ignore_poison()
+                .get_behaviour()
+                .slots
+                .iter()
+                .any(|slot| {
+                    std::ptr::addr_eq(Arc::as_ptr(&slot.get_inventory()), Arc::as_ptr(&target))
+                });
+            if shows_target {
+                viewers.push(player);
+            }
+        }
+
+        viewers.into_iter().map(|player| self.add(player)).collect()
+    }
+
     fn get_world_players(
         &mut self,
         world: Resource<lodatium::plugin::world::World>,
@@ -2209,28 +2282,6 @@ impl lodatium::plugin::player::HostPlayer for PluginHostState {
         Ok(player.config.load().view_distance.get())
     }
 
-    fn hide_player(
-        &mut self,
-        player: Resource<Player>,
-        other: Resource<Player>,
-    ) -> wasmtime::Result<()> {
-        let other = self.take(other)?;
-        let player = self.get(&player)?;
-        player.hide_player(other.gameprofile.id);
-        Ok(())
-    }
-
-    fn show_player(
-        &mut self,
-        player: Resource<Player>,
-        other: Resource<Player>,
-    ) -> wasmtime::Result<()> {
-        let other = self.take(other)?;
-        let player = self.get(&player)?;
-        player.show_player(other.gameprofile.id);
-        Ok(())
-    }
-
     fn can_see(
         &mut self,
         player: Resource<Player>,
@@ -2564,6 +2615,73 @@ impl lodatium::plugin::player::HostPlayer for PluginHostState {
         let player = self.get(&player)?;
         player.set_absorption(absorption);
         Ok(())
+    }
+
+    fn get_total_experience(&mut self, player: Resource<Player>) -> wasmtime::Result<i32> {
+        let player = self.get(&player)?;
+        Ok(player.experience_total())
+    }
+
+    fn set_total_experience(
+        &mut self,
+        player: Resource<Player>,
+        total: i32,
+    ) -> wasmtime::Result<()> {
+        let player = self.get(&player)?;
+        player.set_experience_total(total);
+        Ok(())
+    }
+
+    fn get_attack_cooldown(&mut self, player: Resource<Player>) -> wasmtime::Result<f32> {
+        let tps = f64::from(self.require_server()?.basic_config.tps);
+        let player = self.get(&player)?;
+        Ok(player.attack_cooldown(tps) as f32)
+    }
+
+    fn reset_attack_cooldown(&mut self, player: Resource<Player>) -> wasmtime::Result<()> {
+        let player = self.get(&player)?;
+        player.last_attacked_ticks.store(0, Ordering::Relaxed);
+        Ok(())
+    }
+
+    fn get_current_input(&mut self, player: Resource<Player>) -> wasmtime::Result<PlayerInput> {
+        let bits = self.get(&player)?.last_input.load(Ordering::Relaxed);
+        let mut input = PlayerInput::empty();
+        for (bit, flag) in [
+            (SPlayerInput::FORWARD, PlayerInput::FORWARD),
+            (SPlayerInput::BACKWARD, PlayerInput::BACKWARD),
+            (SPlayerInput::LEFT, PlayerInput::LEFT),
+            (SPlayerInput::RIGHT, PlayerInput::RIGHT),
+            (SPlayerInput::JUMP, PlayerInput::JUMP),
+            (SPlayerInput::SNEAK, PlayerInput::SNEAK),
+            (SPlayerInput::SPRINT, PlayerInput::SPRINT),
+        ] {
+            if bits & bit != 0 {
+                input |= flag;
+            }
+        }
+        Ok(input)
+    }
+
+    fn get_experience_cooldown(&mut self, player: Resource<Player>) -> wasmtime::Result<u32> {
+        let player = self.get(&player)?;
+        Ok(*player.experience_pick_up_delay.lock_ignore_poison())
+    }
+
+    fn set_experience_cooldown(
+        &mut self,
+        player: Resource<Player>,
+        ticks: u32,
+    ) -> wasmtime::Result<()> {
+        let player = self.get(&player)?;
+        *player.experience_pick_up_delay.lock_ignore_poison() = ticks;
+        Ok(())
+    }
+
+    fn get_idle_duration(&mut self, player: Resource<Player>) -> wasmtime::Result<u64> {
+        let player = self.get(&player)?;
+        let idle = player.last_action_time.load().elapsed().as_millis();
+        Ok(u64::try_from(idle).unwrap_or(u64::MAX))
     }
 
     fn get_experience_level(&mut self, player: Resource<Player>) -> wasmtime::Result<i32> {
@@ -3503,6 +3621,89 @@ impl lodatium::plugin::player::HostPlayerWithStore<PluginHostState> for HasSelf<
         run_blocking(accessor, move || player.transfer(&host, port).is_some()).await
     }
 
+    async fn update_commands(
+        accessor: &Accessor<PluginHostState, Self>,
+        player: Resource<Player>,
+    ) -> wasmtime::Result<()> {
+        let player = accessor.get_res(&player)?;
+        let server = accessor.server()?;
+
+        run_blocking(accessor, move || {
+            let dispatcher = server.command_dispatcher.load();
+            if matches!(
+                player.client.as_ref(),
+                lodatium_core::net::ClientPlatform::Bedrock(_)
+            ) {
+                client_suggestions::send_bedrock_commands_packet(&player, &server, &dispatcher);
+            } else {
+                client_suggestions::send_c_commands_packet(&player, &server, &dispatcher);
+            }
+        })
+        .await
+    }
+
+    async fn save_data(
+        accessor: &Accessor<PluginHostState, Self>,
+        player: Resource<Player>,
+    ) -> wasmtime::Result<Result<(), String>> {
+        let player = accessor.get_res(&player)?;
+        let server = accessor.server()?;
+
+        run_blocking(accessor, move || {
+            // A handle kept from an earlier session would overwrite newer data.
+            if !server
+                .get_player_by_uuid(player.gameprofile.id)
+                .is_some_and(|online| Arc::ptr_eq(&online, &player))
+            {
+                return Err("The player is not online".to_string());
+            }
+            server
+                .player_data_storage
+                .extract_data_and_save_player(&player)
+                .map_err(|error| error.to_string())
+        })
+        .await
+    }
+
+    async fn open_inventory(
+        accessor: &Accessor<PluginHostState, Self>,
+        player: Resource<Player>,
+        inventory: Resource<crate::lodatium::plugin::inventory::Inventory>,
+        title: Resource<crate::lodatium::plugin::text::TextComponent>,
+    ) -> wasmtime::Result<bool> {
+        let (player, inventory, title) = accessor.with(|mut host| -> wasmtime::Result<_> {
+            let state = host.get();
+            let inventory = state.take(inventory)?;
+            let title = state.take(title)?;
+            Ok((state.get(&player)?.clone(), inventory, title))
+        })?;
+
+        let inventory: Arc<dyn Inventory> = match inventory {
+            InventoryProvider::Generic(inventory) => inventory,
+            InventoryProvider::PlayerEnderChest(owner) => owner.ender_chest_inventory().clone(),
+            InventoryProvider::PlayerMain(_) => return Ok(false),
+        };
+        let create_screen = match inventory.size() {
+            5 => create_hopper,
+            9 => create_generic_3x3,
+            27 => create_generic_9x3,
+            54 => create_generic_9x6,
+            _ => return Ok(false),
+        };
+
+        run_blocking(accessor, move || {
+            player.increment_screen_handler_sync_id();
+            let sync_id = player.screen_handler_sync_id.load(Ordering::Relaxed);
+            let screen_handler = create_screen(sync_id, player.inventory(), inventory, &*player);
+            player.open_handled_screen_direct(
+                Arc::new(std::sync::Mutex::new(screen_handler)),
+                &title,
+            );
+            true
+        })
+        .await
+    }
+
     async fn open_ender_chest(
         accessor: &Accessor<PluginHostState, Self>,
         player: Resource<Player>,
@@ -3513,6 +3714,28 @@ impl lodatium::plugin::player::HostPlayerWithStore<PluginHostState> for HasSelf<
             player.open_ender_chest();
         })
         .await
+    }
+
+    async fn hide_player(
+        accessor: &Accessor<PluginHostState, Self>,
+        player: Resource<Player>,
+        other: Resource<Player>,
+    ) -> wasmtime::Result<()> {
+        let other = accessor.take_res(other)?;
+        let player = accessor.get_res(&player)?;
+
+        run_blocking(accessor, move || player.hide_player(other.gameprofile.id)).await
+    }
+
+    async fn show_player(
+        accessor: &Accessor<PluginHostState, Self>,
+        player: Resource<Player>,
+        other: Resource<Player>,
+    ) -> wasmtime::Result<()> {
+        let other = accessor.take_res(other)?;
+        let player = accessor.get_res(&player)?;
+
+        run_blocking(accessor, move || player.show_player(other.gameprofile.id)).await
     }
 
     async fn set_gamemode(
@@ -4316,16 +4539,18 @@ impl lodatium::plugin::player::HostJavaPlayerWithStore<PluginHostState>
         })?;
 
         let operation = async move {
+            let mut protocol_dialog = protocol_dialog;
             if let Some(server) = player.world().server.upgrade() {
                 let mut event =
                     lodatium_core::plugin::api::events::dialog::dialog_show::DialogShowEvent::new(
                         player.clone(),
-                        protocol_dialog.clone(),
+                        protocol_dialog,
                     );
                 event = server.plugin_manager.fire(&server, event).await;
                 if event.cancelled {
                     return Ok(());
                 }
+                protocol_dialog = event.dialog;
             }
 
             if let lodatium_core::net::ClientPlatform::Java(client) = player.client.as_ref() {

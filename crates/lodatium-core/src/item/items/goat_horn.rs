@@ -74,7 +74,7 @@ impl ItemBehaviour for GoatHornItem {
         );
         world.emit_game_event(GameEvent::InstrumentPlay.name(), pos);
         if duration > 0 {
-            player.start_cooldown(cooldown_group, duration);
+            player.start_item_cooldown(cooldown_group, duration);
         }
         player.increment_stat(StatisticCategory::Used, i32::from(item.id), 1);
     }

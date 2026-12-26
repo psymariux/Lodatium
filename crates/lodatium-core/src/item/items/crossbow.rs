@@ -7,6 +7,7 @@ use crate::entity::mob::Mob;
 use crate::entity::player::Player;
 use crate::item::items::projectile_weapon::ProjectileWeaponItem;
 use crate::item::{ItemBehaviour, ItemMetadata};
+use crate::plugin::api::events::entity::entity_load_crossbow::EntityLoadCrossbowEvent;
 use lodatium_data::data_component::DataComponent;
 use lodatium_data::data_component_impl::{ChargedProjectilesImpl, EnchantmentsImpl, EquipmentSlot};
 use lodatium_data::item::Item;
@@ -283,12 +284,45 @@ impl CrossbowItem {
         Self::try_load_mob_projectiles(mob, slot, stack)
     }
 
+    /// Whether to use up the ammunition, `None` when a plugin stops the crossbow from loading.
+    fn fire_load_event(
+        entity: &crate::entity::Entity,
+        crossbow: &ItemStack,
+        hand: Hand,
+        consume_item: bool,
+    ) -> Option<bool> {
+        let Some(server) = entity.world.load().server.upgrade() else {
+            return Some(consume_item);
+        };
+        let event = server.plugin_manager.fire_blocking(
+            &server,
+            EntityLoadCrossbowEvent::new(entity.entity_id, crossbow.clone(), hand, consume_item),
+        );
+        (!event.cancelled).then_some(event.consume_item)
+    }
+
     fn try_load_mob_projectiles(
         mob: &dyn Mob,
         slot: &EquipmentSlot,
         out_stack: &mut ItemStack,
     ) -> bool {
         let living = &mob.get_mob_entity().living_entity;
+        let current = living
+            .entity_equipment
+            .lock()
+            .unwrap_or_else(std::sync::PoisonError::into_inner)
+            .get(slot);
+        if current.item.id != Item::CROSSBOW.id || Self::is_charged(&current) {
+            return false;
+        }
+        let hand = if *slot == EquipmentSlot::OFF_HAND {
+            Hand::Left
+        } else {
+            Hand::Right
+        };
+        let Some(consume_item) = Self::fire_load_event(&living.entity, &current, hand, true) else {
+            return false;
+        };
         let loaded = {
             let mut equipment = living
                 .entity_equipment
@@ -314,7 +348,7 @@ impl CrossbowItem {
                 Self::load_projectiles_into_stack(&mut current, &projectile, false).then(|| {
                     equipment.put(slot, current.clone());
                     let mut updates = vec![(slot.clone(), current.clone())];
-                    if let Some(ammo_slot) = ammo_slot {
+                    if let Some(ammo_slot) = ammo_slot.filter(|_| consume_item) {
                         let mut remaining = equipment.get(&ammo_slot);
                         if remaining.item_count > 1 {
                             remaining.item_count -= 1;
@@ -653,13 +687,18 @@ impl CrossbowItem {
             |slot| player.inventory().get_slot(slot).copy_with_count(1),
         );
 
+        let Some(consume_item) =
+            Self::fire_load_event(&player.living_entity.entity, stack, hand, !is_creative)
+        else {
+            return false;
+        };
         if !Self::load_projectiles_into_stack(stack, &projectile, is_creative) {
             return false;
         }
         player.inventory().set_stack_in_hand(hand, stack.clone());
 
         if let Some(slot) = arrow_slot
-            && !is_creative
+            && consume_item
         {
             player.consume_arrow(slot);
         }

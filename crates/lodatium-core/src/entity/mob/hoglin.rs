@@ -121,12 +121,12 @@ impl HoglinEntity {
         !self.is_baby() && !self.cannot_be_hunted.load(Ordering::Relaxed)
     }
 
-    fn convert_to_zoglin(&self) {
+    fn convert_to_zoglin(&self) -> bool {
         self.make_sound(Sound::EntityHoglinConvertedToZombified);
         conversion::convert_to(
             self,
             &EntityType::ZOGLIN,
-            ConversionParams::single(true, false),
+            ConversionParams::single(true, false, "PIGLIN_ZOMBIFIED"),
             |zoglin| {
                 zoglin.get_mob_entity().living_entity.add_effect(Effect {
                     effect_type: &StatusEffect::NAUSEA,
@@ -138,7 +138,8 @@ impl HoglinEntity {
                     blend: false,
                 });
             },
-        );
+        )
+        .is_some()
     }
 }
 
@@ -187,8 +188,9 @@ impl Mob for HoglinEntity {
         let world = self.get_entity().world.load();
         if self.is_converting(&world) {
             let time = self.time_in_overworld.fetch_add(1, Ordering::Relaxed) + 1;
-            if time > Self::CONVERSION_TIME {
-                self.convert_to_zoglin();
+            if time > Self::CONVERSION_TIME && !self.convert_to_zoglin() {
+                // Starts over, so a refused conversion is not retried every tick.
+                self.time_in_overworld.store(0, Ordering::Relaxed);
             }
         } else {
             self.time_in_overworld.store(0, Ordering::Relaxed);

@@ -173,6 +173,8 @@ pub struct ChunkSender {
     pub desired_rate: f32,
     pub send_quota: f32,
     pub max_in_flight: u16,
+    /// Chunks the client was told to forget, until the player's tick tells plugins.
+    pub(crate) forgotten: Vec<Vector2<i32>>,
 }
 
 impl ChunkSender {
@@ -192,6 +194,7 @@ impl ChunkSender {
             desired_rate: INITIAL_CHUNKS_PER_TICK,
             send_quota: 0.0,
             max_in_flight: 1,
+            forgotten: Vec::new(),
         }
     }
 
@@ -405,8 +408,11 @@ impl ChunkSender {
         self.awaiting_delivery.remove(&pos);
         self.encode_failures.remove(&pos);
         self.parked_chunks.remove(&pos);
-        if self.sent_chunks.remove(&pos)
-            && let ClientPlatform::Java(java_client) = client
+        if !self.sent_chunks.remove(&pos) {
+            return;
+        }
+        self.forgotten.push(pos);
+        if let ClientPlatform::Java(java_client) = client
             && !java_client.is_closed()
         {
             java_client.try_send_packet(&CUnloadChunk::new(pos.x, pos.y));

@@ -1,4 +1,5 @@
 use super::{pathfinder, physics};
+use crate::plugin::api::events::block::fluid_level_change::FluidLevelChangeEvent;
 use crate::world::World;
 pub use lodatium_data::fluid::FlowingFluidProperties;
 use lodatium_data::{
@@ -8,6 +9,26 @@ use lodatium_data::{
 use lodatium_util::math::position::BlockPos;
 use lodatium_world::{tick::TickPriority, world::BlockFlags};
 use std::sync::Arc;
+
+/// `None` when a plugin cancelled `FluidLevelChangeEvent` or replaced the block meanwhile.
+fn fire_level_change(
+    world: &Arc<World>,
+    block: &Block,
+    pos: &BlockPos,
+    new_state_id: BlockStateId,
+) -> Option<BlockStateId> {
+    if !world.server.upgrade().is_some_and(|server| {
+        server
+            .plugin_manager
+            .has_handlers::<FluidLevelChangeEvent>()
+    }) {
+        return Some(new_state_id);
+    }
+    let event = FluidLevelChangeEvent::new(*pos, world.clone(), new_state_id);
+    world
+        .fire_block_event(pos, block, event)
+        .map(|event| event.new_state_id)
+}
 
 #[allow(async_fn_in_trait)]
 pub trait FlowingFluid: Send + Sync {
@@ -114,23 +135,36 @@ pub trait FlowingFluid: Send + Sync {
             if let Some(new_state) = new_fluid_state {
                 let new_state_id = new_state.to_state_id(fluid);
 
-                if new_state_id != current_block_state_id {
-                    world.set_block_state(block_pos, new_state_id, BlockFlags::NOTIFY_ALL);
+                if new_state_id == current_block_state_id {
+                    // Use the new state for spreading
+                    state_for_spreading = new_state;
+                } else {
+                    let Some(changed_id) = fire_level_change(world, block, block_pos, new_state_id)
+                    else {
+                        return;
+                    };
+                    world.set_block_state(block_pos, changed_id, BlockFlags::NOTIFY_ALL);
 
                     // Schedule next tick for this position
                     let tick_delay = self.get_flow_speed(world);
                     world.schedule_fluid_tick(fluid, *block_pos, tick_delay, TickPriority::Normal);
-                }
 
-                // Use the new state for spreading
-                state_for_spreading = new_state;
+                    state_for_spreading = if changed_id == new_state_id {
+                        new_state
+                    } else {
+                        // A plugin picked another state.
+                        let Some(changed) = self.get_effective_props(fluid, changed_id) else {
+                            return;
+                        };
+                        changed
+                    };
+                }
             } else {
-                if !waterlogged {
-                    world.set_block_state(
-                        block_pos,
-                        Block::AIR.default_state.id,
-                        BlockFlags::NOTIFY_ALL,
-                    );
+                if !waterlogged
+                    && let Some(changed_id) =
+                        fire_level_change(world, block, block_pos, Block::AIR.default_state.id)
+                {
+                    world.set_block_state(block_pos, changed_id, BlockFlags::NOTIFY_ALL);
                 }
                 return; // Don't spread if fluid is gone
             }

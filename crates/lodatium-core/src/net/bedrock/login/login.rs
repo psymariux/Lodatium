@@ -127,6 +127,7 @@ impl BedrockClient {
             .await?;
 
         if !self.can_complete_login(&profile, server).await {
+            crate::net::fire_connection_close(&profile, self.address, server).await;
             return Ok(PacketHandlerResult::Stop);
         }
 
@@ -183,6 +184,7 @@ impl BedrockClient {
             .await?;
 
         if !self.can_complete_login(&profile, server).await {
+            crate::net::fire_connection_close(&profile, self.address, server).await;
             return Ok(PacketHandlerResult::Stop);
         }
 
@@ -212,20 +214,12 @@ impl BedrockClient {
             .upsert(profile.id, profile.name.clone());
 
         let max_players = server.advanced_config.networking.bedrock.max_players;
-        if max_players > 0 && server.get_player_count() >= max_players as usize {
+        if let Some(reason) = crate::net::server_full_reason(profile, server, max_players).await {
             if self.is_sub_client() {
                 self.send_packet(&CPlayStatus::ServerFullSubClient).await;
             }
-            self.kick(
-                DisconnectReason::ServerFull,
-                TextComponent::translate_cross(
-                    translation::java::MULTIPLAYER_DISCONNECT_SERVER_FULL,
-                    translation::bedrock::DISCONNECTIONSCREEN_SERVERFULL,
-                    [],
-                )
-                .get_text(),
-            )
-            .await;
+            self.kick(DisconnectReason::ServerFull, reason.get_text())
+                .await;
             return false;
         }
 
@@ -252,21 +246,9 @@ impl BedrockClient {
             return false;
         }
 
-        let mut pre_login_event =
-            crate::plugin::api::events::player::async_player_pre_login::AsyncPlayerPreLoginEvent {
-                player_name: profile.name.clone(),
-                player_uuid: profile.id,
-                ip_address: self.address,
-                kick_message: TextComponent::text("Disconnected"),
-                cancelled: false,
-            };
-        pre_login_event = server.plugin_manager.fire(server, pre_login_event).await;
-        if pre_login_event.cancelled {
-            self.kick(
-                DisconnectReason::Kicked,
-                pre_login_event.kick_message.get_text(),
-            )
-            .await;
+        if let Some(reason) = crate::net::fire_pre_login_events(profile, self.address, server).await
+        {
+            self.kick(DisconnectReason::Kicked, reason.get_text()).await;
             return false;
         }
 

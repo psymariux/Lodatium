@@ -29,7 +29,7 @@ impl JavaClient {
             };
             // `World::set_game_rule` refuses rules this world's features leave out, like vanilla
             // `GameRules.set`.
-            if world.set_game_rule(rule, value) {
+            if world.set_game_rule_by(rule, value, Some(player.gameprofile.name.clone())) {
                 // TODO vanilla `broadcastGameRuleChangeToOperators`: send `commands.gamerule.set` to ops.
                 info!(
                     "Player {} set gamerule {} to {}",

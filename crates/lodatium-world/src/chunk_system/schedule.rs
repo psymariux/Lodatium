@@ -86,6 +86,8 @@ pub struct GenerationSchedule {
     loaded_chunk_changes: Arc<crossbeam::queue::SegQueue<LoadedChunkChange>>,
     chunk_map: HashMap<ChunkPos, ChunkHolder>,
     unload_chunks: HashSetType<ChunkPos>,
+    /// Saved full chunks sent back through generation, which must not count as new.
+    relighting: HashSetType<ChunkPos>,
 
     /// Tasks that are graph-ready (`in_degree` == 0) but cannot yet run because
     /// one or more of their required neighbor chunks haven't been delivered yet.
@@ -196,6 +198,7 @@ impl GenerationSchedule {
                     public_chunk_map: level_sched.loaded_chunks.clone(),
                     loaded_chunk_changes: level_sched.loaded_chunk_changes.clone(),
                     unload_chunks: HashSetType::default(),
+                    relighting: HashSetType::default(),
                     waiting_for_chunks: HashSetType::default(),
                     blocked_stages: HashMapType::default(),
                     io_lock,
@@ -1044,6 +1047,9 @@ impl GenerationSchedule {
                     Chunk::Level(chunk) => {
                         if let Some(hook) = hook.as_ref() {
                             hook.before_chunk_save(chunk, true);
+                            if chunk.is_dirty() {
+                                hook.chunk_saving(chunk);
+                            }
                         }
                         chunk.is_dirty()
                     }
@@ -1105,6 +1111,11 @@ impl GenerationSchedule {
                 };
 
                 if should_save {
+                    if let Chunk::Level(sync_chunk) = chunk
+                        && let Some(hook) = hook.as_ref()
+                    {
+                        hook.chunk_saving(sync_chunk);
+                    }
                     let chunk_to_save = match chunk {
                         Chunk::Level(sync_chunk) => Chunk::Level(sync_chunk.clone()),
                         Chunk::Proto(_) => holder.chunk.take().expect("proto chunk exists"),
@@ -1395,7 +1406,10 @@ impl GenerationSchedule {
                         );
                         self.listener.process_new_chunk(pos, data);
                     }
-                    Chunk::Proto(_) => {
+                    Chunk::Proto(proto) => {
+                        if proto.was_full {
+                            self.relighting.insert(pos);
+                        }
                         if holder.public {
                             debug!(
                                 "Chunk {:?} downgraded to Proto for relighting, marking as non-public",
@@ -1473,6 +1487,10 @@ impl GenerationSchedule {
                                 } else {
                                     holder.chunk = Some(Chunk::Level(chunk));
                                     let result = self.publish_chunk(new_pos, public_chunk);
+                                    if !self.relighting.remove(&new_pos) {
+                                        self.loaded_chunk_changes
+                                            .push(LoadedChunkChange::Populated(new_pos));
+                                    }
                                     holder.public = true;
                                     if result.is_some() {
                                         warn!(

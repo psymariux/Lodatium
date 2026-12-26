@@ -2,13 +2,21 @@ use super::{AccessorExt, in_active_context, run_blocking};
 use crate::LockIgnorePoison;
 use crate::RequireServer;
 
+use lodatium_core::block::blocks::redstone;
+use lodatium_core::command::commands::locate::{
+    BIOME_SEARCH_HORIZONTAL_STEP, BIOME_SEARCH_RADIUS, BIOME_SEARCH_VERTICAL_STEP,
+    STRUCTURE_SEARCH_RADIUS,
+};
+use lodatium_core::world::map::find_nearest_structure_for_destination;
 use lodatium_data::block_properties::NoteblockInstrument as InternalNoteblockInstrument;
 use lodatium_data::block_state::PistonBehavior;
 use lodatium_data::{BlockDirection as InternalBlockDirection, BlockId, BlockStateId};
 use lodatium_util::math::position::BlockPos;
 use lodatium_world::chunk::ChunkHeightmapType;
 use lodatium_world::chunk::io::Dirtiable;
+use lodatium_world::generation::generator::biome_finder::find_closest_biome_3d;
 use lodatium_world::world::BlockFlags;
+use rustc_hash::FxHashSet;
 use std::sync::{Arc, Mutex as StdMutex};
 use wasmtime::component::{Accessor, HasSelf, Resource};
 
@@ -131,6 +139,53 @@ fn from_wit_block_flags(flags: WitBlockFlags) -> BlockFlags {
         internal |= BlockFlags::SKIP_BLOCK_ADDED_CALLBACK;
     }
     internal
+}
+
+/// Largest radius, in blocks, a plugin can search for entities or players around a point.
+pub(crate) const MAX_SEARCH_RADIUS: f64 = 512.0;
+
+/// Vanilla `Level.MAX_LEVEL_SIZE`, the furthest a locate search may start from the origin.
+const MAX_LEVEL_SIZE: i32 = 30_000_000;
+
+/// Every player and entity loaded in the world.
+fn all_entities(
+    world: &lodatium_core::world::World,
+) -> Vec<Arc<dyn lodatium_core::entity::EntityBase>> {
+    world
+        .players
+        .load()
+        .iter()
+        .map(|player| player.clone() as Arc<dyn lodatium_core::entity::EntityBase>)
+        .chain(world.entities.load().iter().cloned())
+        .collect()
+}
+
+fn search_origin(origin: WitBlockPos) -> Option<BlockPos> {
+    let limit = MAX_LEVEL_SIZE.unsigned_abs();
+    (origin.x.unsigned_abs() <= limit && origin.z.unsigned_abs() <= limit)
+        .then(|| BlockPos::new(origin.x, origin.y, origin.z))
+}
+
+/// The biome ids named by a biome id or a `#tag`.
+fn biome_ids(searched: &str) -> FxHashSet<u8> {
+    let tag_biomes = searched.strip_prefix('#').map(|tag| {
+        let tag = if tag.contains(':') {
+            tag.to_string()
+        } else {
+            format!("minecraft:{tag}")
+        };
+        lodatium_data::tag::get_tag_values(lodatium_data::tag::RegistryKey::WorldgenBiome, &tag)
+            .map(<[_]>::to_vec)
+            .unwrap_or_default()
+    });
+    tag_biomes
+        .unwrap_or_else(|| vec![searched])
+        .into_iter()
+        .filter_map(|name| {
+            let name = name.strip_prefix("minecraft:").unwrap_or(name);
+            lodatium_data::biome::Biome::from_name(name).map(|biome| biome.id)
+        })
+        .collect()
 }
 
 fn world_from_state(
@@ -820,6 +875,134 @@ impl lodatium::plugin::world::HostWorld for PluginHostState {
             results.push(self.add((Arc::clone(&world_provider), weak_chunk))?);
         }
         Ok(results)
+    }
+
+    fn get_entities_by_type(
+        &mut self,
+        world: Resource<World>,
+        entity_type: lodatium::plugin::entity_types::EntityType,
+    ) -> wasmtime::Result<Vec<Resource<lodatium::plugin::entity::Entity>>> {
+        let wanted = super::entity::from_wit_entity_type(entity_type)?.id;
+        let world = self.get(&world)?.clone();
+        all_entities(&world)
+            .into_iter()
+            .filter(|entity| entity.get_entity().entity_type.id == wanted)
+            .map(|entity| self.add(entity))
+            .collect()
+    }
+
+    fn get_nearby_entities_by_type(
+        &mut self,
+        world: Resource<World>,
+        center: WitPosition,
+        radius: f64,
+        entity_type: lodatium::plugin::entity_types::EntityType,
+    ) -> wasmtime::Result<Vec<Resource<lodatium::plugin::entity::Entity>>> {
+        let wanted = super::entity::from_wit_entity_type(entity_type)?.id;
+        let world = self.get(&world)?.clone();
+        let center = super::events::from_wasm_position(center);
+        let radius_squared = radius.clamp(0.0, MAX_SEARCH_RADIUS).powi(2);
+        all_entities(&world)
+            .into_iter()
+            .filter(|entity| {
+                let entity = entity.get_entity();
+                entity.entity_type.id == wanted
+                    && entity.pos.load().squared_distance_to_vec(&center) <= radius_squared
+            })
+            .map(|entity| self.add(entity))
+            .collect()
+    }
+
+    fn get_living_entities(
+        &mut self,
+        world: Resource<World>,
+    ) -> wasmtime::Result<Vec<Resource<lodatium::plugin::world::LivingEntity>>> {
+        let world = self.get(&world)?.clone();
+        all_entities(&world)
+            .into_iter()
+            .filter(|entity| entity.get_living_entity().is_some())
+            .map(|entity| self.add(entity))
+            .collect()
+    }
+
+    fn get_highest_block(
+        &mut self,
+        world: Resource<World>,
+        x: i32,
+        z: i32,
+    ) -> wasmtime::Result<Option<(WitBlockPos, WitBlockState)>> {
+        let world = self.get(&world)?;
+        let chunk = lodatium_util::math::vector2::Vector2::new(x >> 4, z >> 4);
+        if !world.level.is_chunk_loaded(&chunk) {
+            return Ok(None);
+        }
+        let y = world.get_top_block(lodatium_util::math::vector2::Vector2::new(x, z));
+        let pos = BlockPos::new(x, y, z);
+        let state = world.get_block_state(&pos);
+        Ok((!state.is_air()).then(|| {
+            (
+                WitBlockPos { x, y, z },
+                to_wit_block_state(state, Some(&pos)),
+            )
+        }))
+    }
+
+    fn refresh_chunk(&mut self, world: Resource<World>, x: i32, z: i32) -> wasmtime::Result<bool> {
+        let world = self.get(&world)?;
+        let pos = lodatium_util::math::vector2::Vector2::new(x, z);
+        let mut held = false;
+        for player in world.players.load().iter() {
+            let mut sender = player.chunk_sender.lock_ignore_poison();
+            if sender.is_chunk_sent(&pos) {
+                sender.enqueue_chunk(pos);
+                held = true;
+            }
+        }
+        Ok(held)
+    }
+
+    fn get_block_power(
+        &mut self,
+        world: Resource<World>,
+        pos: WitBlockPos,
+    ) -> wasmtime::Result<Option<u8>> {
+        let world = self.get(&world)?;
+        let pos = BlockPos::new(pos.x, pos.y, pos.z);
+        Ok(world.is_loaded(&pos).then(|| {
+            InternalBlockDirection::all()
+                .into_iter()
+                .map(|facing| {
+                    let neighbor = pos.offset(facing.to_offset());
+                    let (block, state) = world.get_block_and_state(&neighbor);
+                    redstone::get_redstone_power(block, state, world, &neighbor, facing)
+                })
+                .max()
+                .unwrap_or(0)
+        }))
+    }
+
+    fn is_block_powered(
+        &mut self,
+        world: Resource<World>,
+        pos: WitBlockPos,
+    ) -> wasmtime::Result<Option<bool>> {
+        let world = self.get(&world)?;
+        let pos = BlockPos::new(pos.x, pos.y, pos.z);
+        Ok(world
+            .is_loaded(&pos)
+            .then(|| redstone::get_max_strong_power(world, &pos, true) > 0))
+    }
+
+    fn is_block_indirectly_powered(
+        &mut self,
+        world: Resource<World>,
+        pos: WitBlockPos,
+    ) -> wasmtime::Result<Option<bool>> {
+        let world = self.get(&world)?;
+        let pos = BlockPos::new(pos.x, pos.y, pos.z);
+        Ok(world
+            .is_loaded(&pos)
+            .then(|| redstone::block_receives_redstone_power(world, &pos)))
     }
 
     fn get_loaded_chunk_count(&mut self, world: Resource<World>) -> wasmtime::Result<u32> {
@@ -1641,19 +1824,6 @@ impl lodatium::plugin::world::HostWorld for PluginHostState {
         Ok(to_wit_game_rule_value(&value))
     }
 
-    fn set_game_rule(
-        &mut self,
-        world: Resource<World>,
-        rule: WitGameRule,
-        value: WitGameRuleValue,
-    ) -> wasmtime::Result<()> {
-        let world_res = self.get(&world)?;
-        let internal_rule = from_wit_game_rule(rule);
-        let internal_value = from_wit_game_rule_value(value);
-        world_res.set_game_rule(&internal_rule, internal_value);
-        Ok(())
-    }
-
     fn set_world_age(&mut self, world: Resource<World>, age: i64) -> wasmtime::Result<()> {
         let world_res = self.get(&world)?;
         let level_time = {
@@ -1678,24 +1848,6 @@ impl lodatium::plugin::world::HostWorld for PluginHostState {
             lodatium_util::Difficulty::Normal => lodatium::plugin::world::WorldDifficulty::Normal,
             lodatium_util::Difficulty::Hard => lodatium::plugin::world::WorldDifficulty::Hard,
         })
-    }
-
-    fn set_difficulty(
-        &mut self,
-        world: Resource<World>,
-        difficulty: lodatium::plugin::world::WorldDifficulty,
-    ) -> wasmtime::Result<()> {
-        let world_res = self.get(&world)?;
-        let diff = match difficulty {
-            lodatium::plugin::world::WorldDifficulty::Peaceful => {
-                lodatium_util::Difficulty::Peaceful
-            }
-            lodatium::plugin::world::WorldDifficulty::Easy => lodatium_util::Difficulty::Easy,
-            lodatium::plugin::world::WorldDifficulty::Normal => lodatium_util::Difficulty::Normal,
-            lodatium::plugin::world::WorldDifficulty::Hard => lodatium_util::Difficulty::Hard,
-        };
-        world_res.set_difficulty(diff);
-        Ok(())
     }
 
     fn get_heightmap_height(
@@ -1927,6 +2079,38 @@ impl lodatium::plugin::world::HostWorldWithStore<PluginHostState> for HasSelf<Pl
         })
     }
 
+    async fn set_game_rule(
+        accessor: &Accessor<PluginHostState, Self>,
+        world: Resource<World>,
+        rule: WitGameRule,
+        value: WitGameRuleValue,
+    ) -> wasmtime::Result<()> {
+        let world = accessor.get_res(&world)?;
+        let rule = from_wit_game_rule(rule);
+        let value = from_wit_game_rule_value(value);
+        run_blocking(accessor, move || {
+            world.set_game_rule(&rule, value);
+        })
+        .await
+    }
+
+    async fn set_difficulty(
+        accessor: &Accessor<PluginHostState, Self>,
+        world: Resource<World>,
+        difficulty: lodatium::plugin::world::WorldDifficulty,
+    ) -> wasmtime::Result<()> {
+        use lodatium::plugin::world::WorldDifficulty;
+
+        let world = accessor.get_res(&world)?;
+        let difficulty = match difficulty {
+            WorldDifficulty::Peaceful => lodatium_util::Difficulty::Peaceful,
+            WorldDifficulty::Easy => lodatium_util::Difficulty::Easy,
+            WorldDifficulty::Normal => lodatium_util::Difficulty::Normal,
+            WorldDifficulty::Hard => lodatium_util::Difficulty::Hard,
+        };
+        run_blocking(accessor, move || world.set_difficulty(difficulty)).await
+    }
+
     async fn set_raining(
         accessor: &Accessor<PluginHostState, Self>,
         world: Resource<World>,
@@ -2058,6 +2242,82 @@ impl lodatium::plugin::world::HostWorldWithStore<PluginHostState> for HasSelf<Pl
         update_flags: WitBlockFlags,
     ) -> wasmtime::Result<()> {
         set_block_state_with_store(accessor, world, pos, state, update_flags).await
+    }
+
+    async fn locate_structure(
+        accessor: &Accessor<PluginHostState, Self>,
+        world: Resource<World>,
+        structure: String,
+        origin: WitBlockPos,
+        radius: u32,
+    ) -> wasmtime::Result<Option<WitBlockPos>> {
+        let world = accessor.with(|mut host| world_from_state(host.get(), &world))?;
+        let Some(origin) = search_origin(origin) else {
+            return Ok(None);
+        };
+        let radius = radius.min(STRUCTURE_SEARCH_RADIUS as u32) as i32;
+        let found = run_blocking(accessor, move || {
+            find_nearest_structure_for_destination(&world, origin, &structure, radius)
+        })
+        .await?;
+        Ok(found.map(|pos| WitBlockPos {
+            x: pos.0.x,
+            y: pos.0.y,
+            z: pos.0.z,
+        }))
+    }
+
+    async fn locate_biome(
+        accessor: &Accessor<PluginHostState, Self>,
+        world: Resource<World>,
+        biome: String,
+        origin: WitBlockPos,
+        radius: u32,
+    ) -> wasmtime::Result<Option<WitBlockPos>> {
+        let world = accessor.with(|mut host| world_from_state(host.get(), &world))?;
+        let targets = biome_ids(&biome);
+        let Some(origin) = search_origin(origin) else {
+            return Ok(None);
+        };
+        if targets.is_empty() {
+            return Ok(None);
+        }
+        let radius = radius.min(BIOME_SEARCH_RADIUS as u32) as i32;
+        let found = run_blocking(accessor, move || {
+            find_closest_biome_3d(
+                &world.level.world_gen.load_full(),
+                origin,
+                &targets,
+                radius,
+                BIOME_SEARCH_HORIZONTAL_STEP,
+                BIOME_SEARCH_VERTICAL_STEP,
+            )
+        })
+        .await?;
+        Ok(found.map(|(pos, _)| WitBlockPos {
+            x: pos.0.x,
+            y: pos.0.y,
+            z: pos.0.z,
+        }))
+    }
+
+    async fn apply_bone_meal(
+        accessor: &Accessor<PluginHostState, Self>,
+        world: Resource<World>,
+        pos: WitBlockPos,
+    ) -> wasmtime::Result<bool> {
+        let world = accessor.with(|mut host| world_from_state(host.get(), &world))?;
+        let pos = BlockPos::new(pos.x, pos.y, pos.z);
+        run_blocking(accessor, move || {
+            if !world.is_loaded(&pos) {
+                return false;
+            }
+            let (block, state) = world.get_block_and_state(&pos);
+            world
+                .block_registry
+                .bone_meal(block, &world, &pos, state.id)
+        })
+        .await
     }
 
     async fn is_chunk_generated(
@@ -2758,6 +3018,54 @@ impl lodatium::plugin::world::HostChunk for PluginHostState {
     }
 }
 
+impl lodatium::plugin::world::HostWorldBorderWithStore<PluginHostState>
+    for HasSelf<PluginHostState>
+{
+    async fn set_center(
+        accessor: &Accessor<PluginHostState, Self>,
+        border: Resource<WitWorldBorder>,
+        x: f64,
+        z: f64,
+    ) -> wasmtime::Result<()> {
+        let world = accessor.get_res(&border)?;
+        run_blocking(accessor, move || {
+            world.set_border_center(x, z);
+        })
+        .await
+    }
+
+    async fn set_diameter(
+        accessor: &Accessor<PluginHostState, Self>,
+        border: Resource<WitWorldBorder>,
+        diameter: f64,
+        speed: Option<u64>,
+    ) -> wasmtime::Result<()> {
+        let world = accessor.get_res(&border)?;
+        run_blocking(accessor, move || {
+            world.set_border_size(diameter, speed.map(|s| s as i64));
+        })
+        .await
+    }
+
+    async fn set_size(
+        accessor: &Accessor<PluginHostState, Self>,
+        border: Resource<WitWorldBorder>,
+        size: f64,
+    ) -> wasmtime::Result<()> {
+        Self::set_diameter(accessor, border, size, None).await
+    }
+
+    async fn set_size_transition(
+        accessor: &Accessor<PluginHostState, Self>,
+        border: Resource<WitWorldBorder>,
+        new_size: f64,
+        time_seconds: u64,
+    ) -> wasmtime::Result<()> {
+        let speed_ticks = time_seconds.saturating_mul(20);
+        Self::set_diameter(accessor, border, new_size, Some(speed_ticks)).await
+    }
+}
+
 impl lodatium::plugin::world::HostWorldBorder for PluginHostState {
     fn get_center_x(&mut self, border: Resource<WitWorldBorder>) -> wasmtime::Result<f64> {
         let border_res = self.get(&border)?;
@@ -2777,21 +3085,6 @@ impl lodatium::plugin::world::HostWorldBorder for PluginHostState {
         ))
     }
 
-    fn set_center(
-        &mut self,
-        border: Resource<WitWorldBorder>,
-        x: f64,
-        z: f64,
-    ) -> wasmtime::Result<()> {
-        let border_res = self.get(&border)?;
-        let world = border_res.clone();
-        world
-            .worldborder
-            .lock_ignore_poison()
-            .set_center(&world, x, z);
-        Ok(())
-    }
-
     fn get_diameter(&mut self, border: Resource<WitWorldBorder>) -> wasmtime::Result<f64> {
         let border_res = self.get(&border)?;
         Ok(border_res.worldborder.lock_ignore_poison().new_diameter)
@@ -2799,36 +3092,6 @@ impl lodatium::plugin::world::HostWorldBorder for PluginHostState {
 
     fn get_size(&mut self, border: Resource<WitWorldBorder>) -> wasmtime::Result<f64> {
         self.get_diameter(border)
-    }
-
-    fn set_diameter(
-        &mut self,
-        border: Resource<WitWorldBorder>,
-        diameter: f64,
-        speed: Option<u64>,
-    ) -> wasmtime::Result<()> {
-        let border_res = self.get(&border)?;
-        let world = border_res.clone();
-        world.worldborder.lock_ignore_poison().set_diameter(
-            &world,
-            diameter,
-            speed.map(|s| s as i64),
-        );
-        Ok(())
-    }
-
-    fn set_size(&mut self, border: Resource<WitWorldBorder>, size: f64) -> wasmtime::Result<()> {
-        self.set_diameter(border, size, None)
-    }
-
-    fn set_size_transition(
-        &mut self,
-        border: Resource<WitWorldBorder>,
-        new_size: f64,
-        time_seconds: u64,
-    ) -> wasmtime::Result<()> {
-        let speed_ticks = time_seconds.saturating_mul(20);
-        self.set_diameter(border, new_size, Some(speed_ticks))
     }
 
     fn get_target_diameter(&mut self, border: Resource<WitWorldBorder>) -> wasmtime::Result<f64> {

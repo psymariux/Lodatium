@@ -5,6 +5,7 @@ use crate::generation::biome_coords;
 use crate::generation::generator;
 use crate::generation::height_limit::HeightLimitView;
 use crate::generation::proto_chunk::GenerationCache;
+use crate::generation::structure::structures::StructureInstance;
 use crate::world::{BlockAccessor, WorldPortalExt};
 use lodatium_config::lighting::LightingEngineConfig;
 use lodatium_data::biome::Biome;
@@ -804,6 +805,13 @@ impl Cache {
                 self.chunks[mid].upgrade_to_level_chunk(generator.dimension(), lighting_config);
             }
             StagedChunkEnum::None => {}
+        }
+        if stage == StagedChunkEnum::StructureStart {
+            for (&key, instance) in &self.chunks[mid].get_proto_chunk_mut().structure_starts {
+                if let StructureInstance::Start(start) = instance {
+                    block_registry.structure_started(key, start.start_pos);
+                }
+            }
         }
         true
     }

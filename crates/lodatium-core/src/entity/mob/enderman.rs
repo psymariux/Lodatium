@@ -8,6 +8,8 @@ use crate::entity::ai::target_match::TargetMatch;
 use crate::entity::attributes::Modifier;
 use crate::entity::attributes::ModifierOperation;
 use crate::entity::mob::spawn::SpawnRuleLevel;
+use crate::plugin::api::events::entity::enderman_attack_player::EndermanAttackPlayerEvent;
+use crate::plugin::api::events::entity::enderman_escape::EndermanEscapeEvent;
 use lodatium_data::{BlockStateId, attributes::Attributes};
 
 use crossbeam::atomic::AtomicCell;
@@ -243,7 +245,7 @@ impl EndermanEntity {
     }
 
     fn repeatedly_try_to_teleport(&self) {
-        if !self.mob_entity.living_entity.entity.has_vehicle() {
+        if !self.mob_entity.living_entity.entity.has_vehicle() && self.allows_escape("indirect") {
             for _ in 0..TELEPORT_ATTEMPTS {
                 if self.teleport_randomly() {
                     return;
@@ -398,9 +400,8 @@ impl EndermanEntity {
         if from.squared_distance_to_vec(&to) > LINE_OF_SIGHT_RANGE * LINE_OF_SIGHT_RANGE {
             return false;
         }
-        entity
-            .world
-            .load()
+        let world = entity.world.load();
+        world
             .clip(&lodatium_world::clip::ClipContext::new(
                 from,
                 to,
@@ -408,6 +409,40 @@ impl EndermanEntity {
                 lodatium_world::clip::ClipFluid::None,
             ))
             .is_miss
+            && self.allows_stare_from(&world, player)
+    }
+
+    /// Fires `EndermanAttackPlayerEvent` where Paper does, on a successful stare check.
+    fn allows_stare_from(&self, world: &World, player: &Player) -> bool {
+        if let Some(server) = world.server.upgrade()
+            && server
+                .plugin_manager
+                .has_handlers::<EndermanAttackPlayerEvent>()
+            && let Some(player) = world.get_player_by_uuid(player.gameprofile.id)
+        {
+            let entity_id = self.mob_entity.living_entity.entity.entity_id;
+            let event = EndermanAttackPlayerEvent::new(entity_id, player);
+            return !server
+                .plugin_manager
+                .fire_blocking(&server, event)
+                .cancelled;
+        }
+        true
+    }
+
+    /// Fires `EndermanEscapeEvent`; `false` when a plugin cancels the teleport.
+    pub fn allows_escape(&self, reason: &str) -> bool {
+        let entity = &self.mob_entity.living_entity.entity;
+        if let Some(server) = entity.world.load().server.upgrade()
+            && server.plugin_manager.has_handlers::<EndermanEscapeEvent>()
+        {
+            let event = EndermanEscapeEvent::new(entity.entity_id, reason.to_string());
+            return !server
+                .plugin_manager
+                .fire_blocking(&server, event)
+                .cancelled;
+        }
+        true
     }
 }
 
@@ -538,6 +573,7 @@ impl Mob for EndermanEntity {
         if brightness > 0.5
             && world.can_see_sky(&entity.block_pos.load())
             && self.get_random().random::<f32>() * 30.0 < (brightness - 0.4) * 2.0
+            && self.allows_escape("runaway")
         {
             self.set_target(None);
             self.teleport_randomly();
@@ -591,7 +627,7 @@ impl Mob for EndermanEntity {
     /// Runs after the damage attempt even when it was blocked.
     fn post_damage_with_context(
         &self,
-        _damage_type: DamageType,
+        damage_type: DamageType,
         source: Option<&dyn EntityBase>,
         cause: Option<&dyn EntityBase>,
     ) {
@@ -608,7 +644,13 @@ impl Mob for EndermanEntity {
         {
             return;
         }
-        if self.get_random().random_range(0..10) != 0 {
+        if self.get_random().random_range(0..10) != 0
+            && self.allows_escape(if damage_type == DamageType::DROWN {
+                "drown"
+            } else {
+                "indirect"
+            })
+        {
             self.teleport_randomly();
         }
     }

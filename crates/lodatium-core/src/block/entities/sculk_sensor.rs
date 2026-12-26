@@ -4,7 +4,10 @@ use crate::{
     entity::EntityBase,
     world::{
         World,
-        game_event::{GameEventContext, GameEventListener, redstone_strength_for_distance},
+        game_event::{
+            GameEventContext, GameEventListener, fire_block_receive_game,
+            redstone_strength_for_distance,
+        },
         vibration::{
             VibrationData, VibrationInfo, is_occluded, is_valid_vibration, tick_block_listener,
         },
@@ -129,6 +132,7 @@ impl<const CALIBRATED: bool> GameEventListener for Sensor<CALIBRATED> {
         is_valid_vibration(event, context, &tag::GameEvent::MINECRAFT_VIBRATIONS, true)
             && self.accepts(world, event, BlockPos::floored_v(pos))
             && !is_occluded(world, pos, self.listener_position())
+            && fire_block_receive_game(world, self.position, event, context)
             && self.schedule(world, event, context, pos, false)
     }
 }

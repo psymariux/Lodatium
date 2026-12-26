@@ -258,14 +258,24 @@ impl BlockBehaviour for DoorBlock {
                 .replaceable()
     }
 
-    fn placed(&self, args: PlacedArgs<'_>) {
-        {
-            let mut door_props = DoorProperties::from_state_id(args.state_id);
-            door_props.half = DoubleBlockHalf::Upper;
+    fn second_block(
+        &self,
+        _world: &World,
+        position: &BlockPos,
+        state_id: BlockStateId,
+    ) -> Option<(BlockPos, BlockStateId)> {
+        let mut door_props = DoorProperties::from_state_id(state_id);
+        door_props.half = DoubleBlockHalf::Upper;
+        Some((position.up(), door_props.to_state_id(state_id.to_block())))
+    }
 
+    fn placed(&self, args: PlacedArgs<'_>) {
+        if let Some((upper_pos, upper_state)) =
+            self.second_block(args.world, args.position, args.state_id)
+        {
             args.world.set_block_state(
-                &args.position.offset(BlockDirection::Up.to_offset()),
-                door_props.to_state_id(args.block),
+                &upper_pos,
+                upper_state,
                 BlockFlags::NOTIFY_ALL | BlockFlags::SKIP_BLOCK_ADDED_CALLBACK,
             );
         }

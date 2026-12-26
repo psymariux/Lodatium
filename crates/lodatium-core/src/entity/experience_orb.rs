@@ -13,6 +13,8 @@ use lodatium_util::math::{
 
 use crate::{
     block::blocks::bubble_column::SURFACE_UPWARD_ACCELERATION,
+    plugin::api::events::player::player_pickup_experience::PlayerPickupExperienceEvent,
+    plugin::player::player_exp_cooldown_change::PlayerExpCooldownChangeEvent,
     server::Server,
     world::{
         World,
@@ -408,9 +410,44 @@ impl EntityBase for ExperienceOrbEntity {
             false
         };
         if can_pickup {
+            let mut amount = i32::try_from(self.amount).unwrap_or(i32::MAX);
+            if let Some(event) = player.plugin_event(|player| {
+                PlayerPickupExperienceEvent::new(player, self.entity.entity_id, amount)
+            }) {
+                if event.cancelled {
+                    // Like vanilla, a refused orb does not hold back the next one.
+                    *player
+                        .experience_pick_up_delay
+                        .lock()
+                        .unwrap_or_else(std::sync::PoisonError::into_inner) = 0;
+                    return;
+                }
+                amount = event.amount.max(0);
+            }
+            let world = self.entity.world.load();
+            if let Some(server) = world.server.upgrade()
+                && server
+                    .plugin_manager
+                    .has_handlers::<PlayerExpCooldownChangeEvent>()
+            {
+                let event = PlayerExpCooldownChangeEvent {
+                    player: player.clone(),
+                    new_cooldown: 2,
+                    cancelled: false,
+                };
+                let event = server.plugin_manager.fire_blocking(&server, event);
+                let cooldown = if event.cancelled {
+                    0
+                } else {
+                    u32::try_from(event.new_cooldown).unwrap_or(0)
+                };
+                *player
+                    .experience_pick_up_delay
+                    .lock()
+                    .unwrap_or_else(std::sync::PoisonError::into_inner) = cooldown;
+            }
             player.living_entity.pickup(&self.entity, 1);
             self.entity.remove();
-            let amount = i32::try_from(self.amount).unwrap_or(i32::MAX);
             let remaining = player.apply_mending_from_xp(amount);
             if remaining > 0 {
                 player.add_experience_points(remaining);

@@ -588,6 +588,7 @@ impl EntityBase for AbstractMinecart {
             return;
         }
         entity.tick_portal(caller);
+        let from = entity.pos.load();
         match &self.behavior {
             MinecartBehavior::Old => self.tick_old(caller, last_yaw),
             MinecartBehavior::New(behavior) => self.tick_new(caller, behavior),
@@ -599,6 +600,7 @@ impl EntityBase for AbstractMinecart {
         if entity.is_removed() {
             return;
         }
+        self.vehicle.report_move(from);
         self.tick_subclass();
     }
 
@@ -670,6 +672,7 @@ impl EntityBase for AbstractMinecart {
         if this.no_physics.load(Ordering::Relaxed)
             || other_entity.no_physics.load(Ordering::Relaxed)
             || this.has_passenger(other_entity.entity_id)
+            || !self.vehicle.collide_entity(other_entity.entity_id)
         {
             return;
         }
@@ -702,7 +705,14 @@ impl EntityBase for AbstractMinecart {
         }
     }
 
+    fn move_entity(&self, caller: &dyn EntityBase, motion: Vector3<f64>) {
+        let from = self.vehicle.entity.pos.load();
+        self.move_by(caller, MoverType::SelfMove, motion);
+        self.vehicle.collide_block(from, motion);
+    }
+
     fn init_data_tracker(&self) {
+        self.vehicle.create();
         let entity = &self.vehicle.entity;
         match &self.kind {
             MinecartKind::CommandBlock(minecart) => minecart.init_data_tracker(entity),

@@ -4,6 +4,13 @@ use crate::{
         bedrock::BedrockClient,
         java::{Enqueued, JavaClient},
     },
+    plugin::api::events::player::{
+        player_connection_close::PlayerConnectionCloseEvent,
+        player_server_full_check::PlayerServerFullCheckEvent,
+    },
+    plugin::player::{
+        async_player_pre_login::AsyncPlayerPreLoginEvent, player_pre_login::PlayerPreLoginEvent,
+    },
     server::Server,
 };
 use arc_swap::ArcSwap;
@@ -564,6 +571,74 @@ pub async fn can_not_join(
     }
 
     None
+}
+
+/// Tells plugins that a connection with a known profile closed.
+pub async fn fire_connection_close(
+    profile: &GameProfile,
+    address: SocketAddr,
+    server: &Arc<Server>,
+) {
+    if server
+        .plugin_manager
+        .has_handlers::<PlayerConnectionCloseEvent>()
+    {
+        let event = PlayerConnectionCloseEvent::new(profile.name.clone(), profile.id, address);
+        server.plugin_manager.fire(server, event).await;
+    }
+}
+
+/// Vanilla `PlayerList.canPlayerLogin` capacity check, which a plugin may overrule. Returns the
+/// kick message of a refused player.
+pub async fn server_full_reason(
+    profile: &GameProfile,
+    server: &Arc<Server>,
+    max_players: u32,
+) -> Option<TextComponent> {
+    let allowed = max_players == 0 || server.get_player_count() < max_players as usize;
+    let kick_message = TextComponent::translate_cross(
+        translation::java::MULTIPLAYER_DISCONNECT_SERVER_FULL,
+        translation::bedrock::DISCONNECTIONSCREEN_SERVERFULL,
+        [],
+    );
+    if !server
+        .plugin_manager
+        .has_handlers::<PlayerServerFullCheckEvent>()
+    {
+        return (!allowed).then_some(kick_message);
+    }
+    let event =
+        PlayerServerFullCheckEvent::new(profile.name.clone(), profile.id, allowed, kick_message);
+    let event = server.plugin_manager.fire(server, event).await;
+    (!event.allowed).then_some(event.kick_message)
+}
+
+/// Fires the pre login events and returns the kick message if a plugin rejects the player.
+pub async fn fire_pre_login_events(
+    profile: &GameProfile,
+    address: SocketAddr,
+    server: &Arc<Server>,
+) -> Option<TextComponent> {
+    let event = AsyncPlayerPreLoginEvent {
+        player_name: profile.name.clone(),
+        player_uuid: profile.id,
+        ip_address: address,
+        kick_message: TextComponent::text("Disconnected"),
+        cancelled: false,
+    };
+    let event = server.plugin_manager.fire(server, event).await;
+
+    // As in Bukkit, the sync event starts from the async result and may override it.
+    let event = PlayerPreLoginEvent {
+        player_name: profile.name.clone(),
+        player_uuid: profile.id,
+        ip_address: address,
+        kick_message: event.kick_message,
+        cancelled: event.cancelled,
+    };
+    let event = server.plugin_manager.fire(server, event).await;
+
+    event.cancelled.then_some(event.kick_message)
 }
 
 #[derive(Error, Debug)]

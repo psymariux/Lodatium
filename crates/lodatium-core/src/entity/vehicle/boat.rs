@@ -582,8 +582,13 @@ impl EntityBase for BoatEntity {
             entity.velocity.store(Vector3::default());
             // TODO: vanilla also resets `deltaRotation`, which the server doesn't track yet.
         } else {
+            let from = entity.pos.load();
             self.float_boat();
-            entity.move_entity(caller, entity.velocity.load());
+            let before_move = entity.pos.load();
+            let velocity = entity.velocity.load();
+            entity.move_entity(caller, velocity);
+            self.vehicle.collide_block(before_move, velocity);
+            self.vehicle.report_move(from);
         }
         // Vanilla applies the block effects twice per tick.
         entity.apply_effects_from_blocks(caller);
@@ -599,6 +604,22 @@ impl EntityBase for BoatEntity {
 
     fn can_hit(&self) -> bool {
         self.vehicle.entity.is_alive()
+    }
+
+    fn init_data_tracker(&self) {
+        self.vehicle.create();
+    }
+
+    fn push(&self, other: &dyn EntityBase) {
+        let other_entity = other.get_entity();
+        if self.vehicle.entity.no_physics.load(Ordering::Relaxed)
+            || other_entity.no_physics.load(Ordering::Relaxed)
+            || self.is_passenger_of_same_vehicle(other)
+            || !self.vehicle.collide_entity(other_entity.entity_id)
+        {
+            return;
+        }
+        crate::entity::push_entity(self, other);
     }
 
     fn is_collidable(&self, _entity: Option<&dyn EntityBase>) -> bool {

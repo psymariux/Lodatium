@@ -78,6 +78,11 @@ interface scoreboard {
         has-objective: func(name: string) -> bool;
         get-objective-at-slot: func(slot: display-slot) -> option<string>;
 
+        /// Every name that holds a score (Bukkit `getEntries`).
+        get-entries: func() -> list<string>;
+        /// The criterion of an objective, such as `dummy` (Bukkit `Objective.getCriteria`).
+        get-objective-criterion: func(name: string) -> option<string>;
+
         create-team: func(name: string, settings: team-settings);
         remove-team: func(name: string);
         update-team: func(name: string, settings: team-settings);

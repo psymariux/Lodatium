@@ -1,6 +1,14 @@
 use crate::block::blocks::bubble_column;
 use crate::block::entities::piston;
+use crate::plugin::api::events::entity::entity_add_to_world::EntityAddToWorldEvent;
+use crate::plugin::api::events::entity::entity_combust_by_block::EntityCombustByBlockEvent;
+use crate::plugin::api::events::entity::entity_combust_by_entity::EntityCombustByEntityEvent;
+use crate::plugin::api::events::entity::entity_portal_enter::EntityPortalEnterEvent;
+use crate::plugin::api::events::entity::entity_portal_exit::EntityPortalExitEvent;
+use crate::plugin::api::events::entity::entity_remove::EntityRemoveEvent;
+use crate::plugin::api::events::entity::entity_remove_from_world::EntityRemoveFromWorldEvent;
 use crate::plugin::api::events::entity::entity_teleport::EntityTeleportEvent;
+use crate::plugin::api::events::player::player_portal::PlayerPortalEvent;
 use crate::plugin::api::events::player::player_teleport::TeleportCause;
 use crate::{
     entity::{
@@ -742,7 +750,7 @@ pub trait EntityBase: Send + Sync + std::any::Any {
         lightning: &lightning::LightningBoltEntity,
     ) {
         // Vanilla `Entity.thunderHit` hits entities with 5 damage and sets them on fire for 8 seconds.
-        self.set_on_fire_for(8.0);
+        self.set_on_fire_by_entity(lightning.get_entity(), 8.0);
         let cause = lightning.get_cause();
         self.damage_with_context(
             caller,
@@ -1263,6 +1271,37 @@ pub trait EntityBase: Send + Sync + std::any::Any {
         }
     }
 
+    /// `set_on_fire_for` with Bukkit's `EntityCombustByBlockEvent`.
+    fn set_on_fire_by_block(&self, block_pos: BlockPos, seconds: f32) {
+        let entity = self.get_entity();
+        if entity.is_fire_immune() {
+            return;
+        }
+        let mut event = EntityCombustByBlockEvent::new(entity.entity_id, block_pos, seconds);
+        if let Some(server) = entity.world.load().server.upgrade() {
+            event = server.plugin_manager.fire_blocking(&server, event);
+        }
+        if !event.cancelled {
+            self.set_on_fire_for(event.duration);
+        }
+    }
+
+    /// `set_on_fire_for` with Bukkit's `EntityCombustByEntityEvent`.
+    fn set_on_fire_by_entity(&self, combuster: &Entity, seconds: f32) {
+        let entity = self.get_entity();
+        if entity.is_fire_immune() {
+            return;
+        }
+        let mut event =
+            EntityCombustByEntityEvent::new(entity.entity_id, combuster.entity_id, seconds);
+        if let Some(server) = entity.world.load().server.upgrade() {
+            event = server.plugin_manager.fire_blocking(&server, event);
+        }
+        if !event.cancelled {
+            self.set_on_fire_for(event.duration);
+        }
+    }
+
     fn set_on_fire_for_ticks(&self, ticks: u32) {
         let entity = self.get_entity();
         let ticks = self.get_living_entity().map_or_else(
@@ -1616,7 +1655,7 @@ pub enum Teleported {
     ToWorld(Arc<dyn EntityBase>),
 }
 
-#[derive(Clone, Copy, Eq, PartialEq)]
+#[derive(Clone, Copy, Debug, Eq, PartialEq)]
 pub enum RemovalReason {
     Killed,
     Discarded,
@@ -3538,7 +3577,7 @@ impl Entity {
         for fluid in self.update_fluid_interaction(caller) {
             world
                 .block_registry
-                .on_entity_collision_fluid(fluid, caller);
+                .on_entity_collision_fluid(fluid, caller, self.block_pos.load());
         }
     }
 
@@ -4292,6 +4331,62 @@ impl Entity {
         }
     }
 
+    /// Bukkit's `PlayerPortalEvent` for a player and `EntityPortalExitEvent` for the rest,
+    /// both before the move. Returns the destination, or `None` when it must not happen.
+    fn fire_portal_exit_event(
+        &self,
+        source_world: &Arc<World>,
+        entity_arc: &Arc<dyn EntityBase>,
+        position: Vector3<f64>,
+    ) -> Option<Vector3<f64>> {
+        let Some(server) = source_world.server.upgrade() else {
+            return Some(position);
+        };
+        // A gateway use has already taken the portal processor.
+        let from_pos = self
+            .portal_manager
+            .lock()
+            .unwrap_or_else(std::sync::PoisonError::into_inner)
+            .as_ref()
+            .map_or_else(|| self.block_pos.load(), |portal| portal.entry_position);
+        let to_pos = BlockPos::floored_v(position);
+        let player = entity_arc
+            .get_player()
+            .and_then(|player| source_world.get_player_by_uuid(player.gameprofile.id));
+        let (cancelled, destination) = player.map_or_else(
+            || {
+                let event = server.plugin_manager.fire_blocking(
+                    &server,
+                    EntityPortalExitEvent::new(self.entity_id, from_pos, Some(to_pos)),
+                );
+                (event.cancelled, event.to_pos)
+            },
+            |player| {
+                let event = server.plugin_manager.fire_blocking(
+                    &server,
+                    PlayerPortalEvent {
+                        player,
+                        from_pos,
+                        to_pos: Some(to_pos),
+                        cancelled: false,
+                    },
+                );
+                (event.cancelled, event.to_pos)
+            },
+        );
+        // A handler may have moved the entity to another world.
+        if cancelled || !Arc::ptr_eq(&self.world.load(), source_world) {
+            return None;
+        }
+        Some(
+            destination
+                .filter(|destination| *destination != to_pos)
+                .map_or(position, |destination| {
+                    destination.0.to_f64() + Vector3::new(0.5, 0.0, 0.5)
+                }),
+        )
+    }
+
     fn prepare_end_platform(&self, world: &Arc<World>, position: Vector3<f64>) -> bool {
         // A plugin can protect part of the platform without blocking the landing.
         crate::world::portal::end::EndPortal::create_platform(world)
@@ -4303,11 +4398,12 @@ impl Entity {
     /// Runs a resolved portal transition synchronously on `source_world`'s tick, like
     /// vanilla `handlePortal` -> `teleport`. A non-player changing world takes its
     /// passengers along (`teleportCrossDimension`); a player leaves them behind.
+    #[expect(clippy::too_many_lines)]
     pub(crate) fn complete_portal_teleport(
         source_world: &Arc<World>,
         entity_arc: &Arc<dyn EntityBase>,
         cause: TeleportCause,
-        transition: crate::world::portal::TeleportTransition,
+        mut transition: crate::world::portal::TeleportTransition,
     ) {
         if !entity_arc.can_use_portal()
             || !Arc::ptr_eq(&entity_arc.get_entity().world.load(), source_world)
@@ -4340,6 +4436,13 @@ impl Entity {
             }
         }
         let entity = entity_arc.get_entity();
+        // Asked first, so a refused trip leaves the End platform as it was.
+        let Some(position) =
+            entity.fire_portal_exit_event(source_world, entity_arc, transition.position)
+        else {
+            return;
+        };
+        transition.position = position;
         if cause == TeleportCause::EndPortal
             && source_world.dimension != Dimension::THE_END
             && !entity_arc.is_spectator()
@@ -4515,6 +4618,24 @@ impl Entity {
         if (portal_world.dimension == Dimension::THE_NETHER && !server.basic_config.allow_nether)
             || (portal_world.dimension == Dimension::THE_END && !server.basic_config.allow_end)
         {
+            return false;
+        }
+
+        let new_entry = self
+            .portal_manager
+            .lock()
+            .unwrap_or_else(std::sync::PoisonError::into_inner)
+            .as_ref()
+            .is_none_or(|current| current.portal_type != portal_type);
+        if new_entry
+            && server
+                .plugin_manager
+                .fire_blocking(&server, EntityPortalEnterEvent::new(self.entity_id, pos))
+                .cancelled
+        {
+            // Renewed while inside, so plugins are asked once per visit.
+            self.portal_cooldown
+                .store(self.default_portal_cooldown(), Ordering::Relaxed);
             return false;
         }
 
@@ -4713,6 +4834,51 @@ impl Entity {
         self.world.load().remove_entity(self);
     }
 
+    /// Paper's `EntityAddToWorldEvent`, once the entity is registered and tracked.
+    pub(crate) fn fire_add_to_world_event(&self) {
+        let world = self.world.load_full();
+        if let Some(server) = world.server.upgrade()
+            && server
+                .plugin_manager
+                .has_handlers::<EntityAddToWorldEvent>()
+        {
+            server
+                .plugin_manager
+                .fire_blocking(&server, EntityAddToWorldEvent::new(self.entity_id, world));
+        }
+    }
+
+    /// Paper's `EntityRemoveFromWorldEvent`, players included.
+    pub(crate) fn fire_remove_from_world_event(&self) {
+        let world = self.world.load_full();
+        if let Some(server) = world.server.upgrade()
+            && server
+                .plugin_manager
+                .has_handlers::<EntityRemoveFromWorldEvent>()
+        {
+            server.plugin_manager.fire_blocking(
+                &server,
+                EntityRemoveFromWorldEvent::new(self.entity_id, world),
+            );
+        }
+    }
+
+    /// Fires Bukkit's `EntityRemoveEvent`; only for whoever has just claimed `removal_reason`.
+    pub(crate) fn fire_remove_event(&self, reason: RemovalReason) {
+        // Bukkit does not report players.
+        if self.entity_type == &EntityType::PLAYER {
+            return;
+        }
+        if let Some(server) = self.world.load().server.upgrade()
+            && server.plugin_manager.has_handlers::<EntityRemoveEvent>()
+        {
+            server.plugin_manager.fire_blocking(
+                &server,
+                EntityRemoveEvent::new(self.entity_id, format!("{reason:?}")),
+            );
+        }
+    }
+
     /// Vanilla `ClientboundAddEntityPacket(entity, serverEntity)`: tracker, not live.
     /// Players live: tracker skips `send_changes` for them.
     fn spawn_state(&self) -> SpawnState {
@@ -4802,10 +4968,15 @@ impl Entity {
     }
 
     pub fn is_in_water_or_rain(&self) -> bool {
+        self.is_in_water() || self.is_in_rain()
+    }
+
+    /// Vanilla `isInRain`
+    #[must_use]
+    pub fn is_in_rain(&self) -> bool {
         let world = self.world.load();
         let pos = self.block_pos.load();
-        self.is_in_water()
-            || world.is_raining_at(&pos)
+        world.is_raining_at(&pos)
             || world.is_raining_at(&BlockPos::new(
                 pos.0.x,
                 self.bounding_box.load().max.y.floor() as i32,
@@ -5558,7 +5729,7 @@ impl Entity {
                         let fluid = world.get_fluid(&pos);
                         world
                             .block_registry
-                            .on_entity_collision_fluid(fluid, entity);
+                            .on_entity_collision_fluid(fluid, entity, pos);
                         continue;
                     }
                     for outline in block_outlines {
@@ -5570,7 +5741,7 @@ impl Entity {
                             let fluid = world.get_fluid(&pos);
                             world
                                 .block_registry
-                                .on_entity_collision_fluid(fluid, entity);
+                                .on_entity_collision_fluid(fluid, entity, pos);
                             break;
                         }
                     }
@@ -5750,6 +5921,8 @@ impl Entity {
             return None;
         }
         self.removed.store(true, Ordering::Release);
+        self.fire_remove_event(RemovalReason::ChangedDimension);
+        self.fire_remove_from_world_event();
 
         // Vanilla `calculatePassengerTransition`: each passenger keeps its offset and
         // its rotation relative to the vehicle.
@@ -5885,6 +6058,7 @@ impl Entity {
         let new_base = new_entity.get_entity();
         new_base.apply_teleport_transform(position, yaw, pitch);
         new_base.last_pos.store(position);
+        vehicle::vehicle::mark_existing(new_entity.as_ref());
         match new_entity.get_mob() {
             Some(mob) => mob.mob_init_data_tracker(),
             None => new_entity.init_data_tracker(),
@@ -8539,7 +8713,10 @@ mod cross_dimension_teleport_tests {
 
         vex.teleport(dest, Some(90.0), Some(15.0), end_world.clone());
 
-        assert!(vex.get_entity().removal_reason.load() == Some(RemovalReason::ChangedDimension));
+        assert_eq!(
+            vex.get_entity().removal_reason.load(),
+            Some(RemovalReason::ChangedDimension)
+        );
         assert!(overworld.get_entity_by_uuid(vex_uuid).is_none());
         let new_vex = end_world
             .get_entity_by_uuid(vex_uuid)
@@ -8723,8 +8900,9 @@ mod cross_dimension_teleport_tests {
             (&passenger, passenger_uuid),
             (&nested, nested_uuid),
         ] {
-            assert!(
-                old.get_entity().removal_reason.load() == Some(RemovalReason::ChangedDimension)
+            assert_eq!(
+                old.get_entity().removal_reason.load(),
+                Some(RemovalReason::ChangedDimension)
             );
             assert!(overworld.get_entity_by_uuid(uuid).is_none());
             let transferred = end_world
@@ -8746,8 +8924,9 @@ mod cross_dimension_teleport_tests {
         assert!(new_nested.get_entity().has_vehicle());
 
         new_nested.teleport(start, None, None, overworld.clone());
-        assert!(
-            new_nested.get_entity().removal_reason.load() == Some(RemovalReason::ChangedDimension)
+        assert_eq!(
+            new_nested.get_entity().removal_reason.load(),
+            Some(RemovalReason::ChangedDimension)
         );
         assert!(end_world.get_entity_by_uuid(nested_uuid).is_none());
         let returned_nested = overworld

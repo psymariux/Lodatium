@@ -23,6 +23,7 @@ use tokio::{
 };
 use tracing::{error, info, warn};
 
+use api::events::server::plugin_enable::PluginEnableEvent;
 pub mod api;
 pub mod cache;
 pub mod loader;
@@ -64,9 +65,9 @@ pub type BoxFuture<'a, T> = Pin<Box<dyn Future<Output = T> + Send + 'a>>;
 
 /// Bump this whenever the public plugin API or any event layout changes in a way
 /// that makes old binary plugins incompatible.
-pub const PLUGIN_API_VERSION: u32 = 17;
+pub const PLUGIN_API_VERSION: u32 = 18;
 
-const PLUGIN_DIR: &str = "./plugins";
+pub(crate) const PLUGIN_DIR: &str = "./plugins";
 // Older decisions were keyed by a declared name or a separate read of the path.
 const PERMISSION_CACHE_DIR: &str = "permission_cache/loaded";
 
@@ -414,6 +415,15 @@ impl Services {
 
     pub(crate) fn get(&self, name: &str) -> Option<&Arc<dyn Payload>> {
         self.active.get(name).map(|service| &service.payload)
+    }
+
+    /// The names `owner` currently provides.
+    fn names_owned_by(&self, owner: &str) -> Vec<String> {
+        self.active
+            .iter()
+            .filter(|(_, service)| service.owner == owner)
+            .map(|(name, _)| name.clone())
+            .collect()
     }
 
     /// Takes every service `owner` registered, replaced ones included.
@@ -1108,6 +1118,7 @@ impl PluginManager {
             manager: manager_id,
         };
         let loader_clone = loader.clone();
+        let event_server = server.clone();
 
         let task = server.spawn_task(async move {
             // A panic must still reach the failure path, or the plugin stays Loading forever
@@ -1167,6 +1178,10 @@ impl PluginManager {
                             metadata.name, metadata.permissions
                         );
                     }
+                    // Fired once the load is published, so a handler waiting on it does not hang
+                    self_ref_clone
+                        .fire(&event_server, PluginEnableEvent::new(plugin_name.clone()))
+                        .await;
                     Ok(())
                 }
                 Err(e) => {
@@ -1211,7 +1226,9 @@ impl PluginManager {
                     let children_unloading =
                         !self_ref_clone.unload_children(&plugin_name).await;
                     let owner = self_ref_clone.loader_owner(&loader_clone).await;
-                    let mut registrations = self_ref_clone.take_registrations(&plugin_name).await;
+                    let mut registrations = self_ref_clone
+                        .take_registrations(&event_server, &plugin_name)
+                        .await;
                     context.unregister_commands();
                     context.unregister_permissions();
                     context.unregister_worldgen_overlays();
@@ -1227,7 +1244,11 @@ impl PluginManager {
                         )
                         .await;
                     // on_unload can register again, that must not outlive the library
-                    registrations.extend(self_ref_clone.take_registrations(&plugin_name).await);
+                    registrations.extend(
+                        self_ref_clone
+                            .take_registrations(&event_server, &plugin_name)
+                            .await,
+                    );
                     // Last sweep: the plugin's own tasks can't register past it
                     context.seal();
                     context.unregister_commands();
@@ -2393,10 +2414,11 @@ impl PluginManager {
                 return Arc::clone(handlers);
             }
             let mut new_handlers = (**handlers).clone();
-            new_handlers
-                .entry(event_type)
-                .or_default()
-                .push(handler.clone());
+            let event_handlers = new_handlers.entry(event_type).or_default();
+            // `Lowest` runs first, so `Highest` has the last word. Equal ones keep their order.
+            let position = event_handlers
+                .partition_point(|other| other.get_priority() >= handler.get_priority());
+            event_handlers.insert(position, handler.clone());
             Arc::new(new_handlers)
         });
     }

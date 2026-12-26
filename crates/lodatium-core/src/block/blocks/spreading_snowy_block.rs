@@ -12,6 +12,7 @@ use rand::RngExt;
 
 use crate::block::{
     BlockBehaviour, BlockMetadata, GetStateForNeighborUpdateArgs, OnPlaceArgs, RandomTickArgs,
+    fire_block_fade,
 };
 use crate::world::World;
 
@@ -134,7 +135,9 @@ impl SpreadingSnowyBlock {
         default_block_state: &'static BlockState,
     ) {
         if !Self::can_stay_alive(state, world, pos) {
-            world.set_block_state(pos, base_block.default_state.id, BlockFlags::NOTIFY_ALL);
+            if fire_block_fade(world, pos) {
+                world.set_block_state(pos, base_block.default_state.id, BlockFlags::NOTIFY_ALL);
+            }
         } else if world.get_max_local_raw_brightness(&pos.up()) >= 9 {
             let mut rng = rand::rng();
             for _ in 0..4 {

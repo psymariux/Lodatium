@@ -303,6 +303,38 @@ fn event_type_to_name(event_type: EventType) -> &'static str {
         },
     };
 
+    use lodatium_core::plugin::api::events::{
+        block::{
+            AnvilDamagedEvent, BeaconActivatedEvent, BeaconDeactivatedEvent, CompostItemEvent,
+            DragonEggFormEvent, EntityCompostItemEvent, TargetHitEvent, VaultChangeStateEvent,
+        },
+        entity::{
+            CreeperIgniteEvent, EndermanAttackPlayerEvent, EndermanEscapeEvent,
+            EntityAddToWorldEvent, EntityEquipmentChangedEvent, EntityJumpEvent,
+            EntityLoadCrossbowEvent, EntityMoveEvent, EntityRemoveFromWorldEvent, EntityZapEvent,
+            ExperienceOrbMergeEvent, PreCreatureSpawnEvent, TameableDeathMessageEvent,
+            ThrownEggHatchEvent, TurtleLayEggEvent,
+        },
+        player::{
+            PlayerArmorChangeEvent, PlayerAttemptPickupItemEvent, PlayerChunkLoadEvent,
+            PlayerChunkUnloadEvent, PlayerClientLoadedWorldEvent, PlayerConnectionCloseEvent,
+            PlayerDeepSleepEvent, PlayerFailMoveEvent, PlayerFlowerPotManipulateEvent,
+            PlayerInsertLecternBookEvent, PlayerInventorySlotChangeEvent, PlayerItemCooldownEvent,
+            PlayerItemFrameChangeEvent, PlayerJumpEvent, PlayerLaunchProjectileEvent,
+            PlayerLecternPageChangeEvent, PlayerLoomPatternSelectEvent, PlayerMapFilledEvent,
+            PlayerPickBlockEvent, PlayerPickEntityEvent, PlayerPickupExperienceEvent,
+            PlayerPostRespawnEvent, PlayerServerFullCheckEvent, PlayerShearBlockEvent,
+            PlayerShieldDisableEvent, PlayerSignCommandPreprocessEvent,
+            PlayerStartSpectatingEntityEvent, PlayerStonecutterRecipeSelectEvent,
+            PlayerStopSpectatingEntityEvent, PlayerStopUsingItemEvent, PlayerTrackEntityEvent,
+            PlayerTradeEvent, PlayerUntrackEntityEvent, PrePlayerAttackEntityEvent,
+        },
+        server::{ServerResourcesReloadedEvent, UnknownCommandEvent, WhitelistToggleEvent},
+        world::{
+            WorldBorderBoundsChangeEvent, WorldBorderCenterChangeEvent, WorldDifficultyChangeEvent,
+            WorldGameRuleChangeEvent,
+        },
+    };
     match event_type {
         // Block
         EventType::BellResonate => BellResonateEvent::get_name_static(),
@@ -620,6 +652,76 @@ fn event_type_to_name(event_type: EventType) -> &'static str {
         EventType::WorldLoad => WorldLoadEvent::get_name_static(),
         EventType::WorldUnload => WorldUnloadEvent::get_name_static(),
         EventType::WorldSave => WorldSaveEvent::get_name_static(),
+        EventType::PlayerAttemptPickupItem => PlayerAttemptPickupItemEvent::get_name_static(),
+        EventType::UnknownCommand => UnknownCommandEvent::get_name_static(),
+        EventType::BeaconActivated => BeaconActivatedEvent::get_name_static(),
+        EventType::BeaconDeactivated => BeaconDeactivatedEvent::get_name_static(),
+        EventType::EntityAddToWorld => EntityAddToWorldEvent::get_name_static(),
+        EventType::EntityRemoveFromWorld => EntityRemoveFromWorldEvent::get_name_static(),
+        EventType::EntityEquipmentChanged => EntityEquipmentChangedEvent::get_name_static(),
+        EventType::EntityJump => EntityJumpEvent::get_name_static(),
+        EventType::EntityMove => EntityMoveEvent::get_name_static(),
+        EventType::PlayerArmorChange => PlayerArmorChangeEvent::get_name_static(),
+        EventType::PlayerChunkLoad => PlayerChunkLoadEvent::get_name_static(),
+        EventType::PlayerChunkUnload => PlayerChunkUnloadEvent::get_name_static(),
+        EventType::PlayerConnectionClose => PlayerConnectionCloseEvent::get_name_static(),
+        EventType::PlayerDeepSleep => PlayerDeepSleepEvent::get_name_static(),
+        EventType::PlayerFailMove => PlayerFailMoveEvent::get_name_static(),
+        EventType::PlayerInventorySlotChange => PlayerInventorySlotChangeEvent::get_name_static(),
+        EventType::PlayerItemCooldown => PlayerItemCooldownEvent::get_name_static(),
+        EventType::PlayerJump => PlayerJumpEvent::get_name_static(),
+        EventType::PlayerLaunchProjectile => PlayerLaunchProjectileEvent::get_name_static(),
+        EventType::PlayerPickupExperience => PlayerPickupExperienceEvent::get_name_static(),
+        EventType::PlayerPostRespawn => PlayerPostRespawnEvent::get_name_static(),
+        EventType::PlayerServerFullCheck => PlayerServerFullCheckEvent::get_name_static(),
+        EventType::PlayerShearBlock => PlayerShearBlockEvent::get_name_static(),
+        EventType::PlayerSignCommandPreprocess => {
+            PlayerSignCommandPreprocessEvent::get_name_static()
+        }
+        EventType::PlayerStopUsingItem => PlayerStopUsingItemEvent::get_name_static(),
+        EventType::PlayerTrade => PlayerTradeEvent::get_name_static(),
+        EventType::PrePlayerAttackEntity => PrePlayerAttackEntityEvent::get_name_static(),
+        EventType::PreCreatureSpawn => PreCreatureSpawnEvent::get_name_static(),
+        EventType::ServerResourcesReloaded => ServerResourcesReloadedEvent::get_name_static(),
+        EventType::TameableDeathMessage => TameableDeathMessageEvent::get_name_static(),
+        EventType::VaultChangeState => VaultChangeStateEvent::get_name_static(),
+        EventType::WorldGameRuleChange => WorldGameRuleChangeEvent::get_name_static(),
+        EventType::WorldDifficultyChange => WorldDifficultyChangeEvent::get_name_static(),
+        EventType::CompostItem => CompostItemEvent::get_name_static(),
+        EventType::EntityCompostItem => EntityCompostItemEvent::get_name_static(),
+        EventType::PlayerTrackEntity => PlayerTrackEntityEvent::get_name_static(),
+        EventType::PlayerUntrackEntity => PlayerUntrackEntityEvent::get_name_static(),
+        EventType::PlayerFlowerPotManipulate => PlayerFlowerPotManipulateEvent::get_name_static(),
+        EventType::PlayerInsertLecternBook => PlayerInsertLecternBookEvent::get_name_static(),
+        EventType::PlayerLecternPageChange => PlayerLecternPageChangeEvent::get_name_static(),
+        EventType::PlayerItemFrameChange => PlayerItemFrameChangeEvent::get_name_static(),
+        EventType::PlayerPickBlock => PlayerPickBlockEvent::get_name_static(),
+        EventType::PlayerPickEntity => PlayerPickEntityEvent::get_name_static(),
+        EventType::PlayerLoomPatternSelect => PlayerLoomPatternSelectEvent::get_name_static(),
+        EventType::PlayerStonecutterRecipeSelect => {
+            PlayerStonecutterRecipeSelectEvent::get_name_static()
+        }
+        EventType::PlayerStartSpectatingEntity => {
+            PlayerStartSpectatingEntityEvent::get_name_static()
+        }
+        EventType::PlayerStopSpectatingEntity => PlayerStopSpectatingEntityEvent::get_name_static(),
+        EventType::PlayerShieldDisable => PlayerShieldDisableEvent::get_name_static(),
+        EventType::TargetHit => TargetHitEvent::get_name_static(),
+        EventType::AnvilDamaged => AnvilDamagedEvent::get_name_static(),
+        EventType::CreeperIgnite => CreeperIgniteEvent::get_name_static(),
+        EventType::ExperienceOrbMerge => ExperienceOrbMergeEvent::get_name_static(),
+        EventType::EntityZap => EntityZapEvent::get_name_static(),
+        EventType::EntityLoadCrossbow => EntityLoadCrossbowEvent::get_name_static(),
+        EventType::EndermanEscape => EndermanEscapeEvent::get_name_static(),
+        EventType::EndermanAttackPlayer => EndermanAttackPlayerEvent::get_name_static(),
+        EventType::ThrownEggHatch => ThrownEggHatchEvent::get_name_static(),
+        EventType::TurtleLayEgg => TurtleLayEggEvent::get_name_static(),
+        EventType::PlayerMapFilled => PlayerMapFilledEvent::get_name_static(),
+        EventType::PlayerClientLoadedWorld => PlayerClientLoadedWorldEvent::get_name_static(),
+        EventType::WhitelistToggle => WhitelistToggleEvent::get_name_static(),
+        EventType::DragonEggForm => DragonEggFormEvent::get_name_static(),
+        EventType::WorldBorderBoundsChange => WorldBorderBoundsChangeEvent::get_name_static(),
+        EventType::WorldBorderCenterChange => WorldBorderCenterChangeEvent::get_name_static(),
     }
 }
 

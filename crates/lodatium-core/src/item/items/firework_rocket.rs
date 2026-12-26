@@ -57,6 +57,9 @@ impl ItemBehaviour for FireworkRocketItem {
             ),
             &EntityType::FIREWORK_ROCKET,
         );
+        if !player.allows_projectile_launch(item, entity.entity_id) {
+            return BlockActionResult::Pass;
+        }
         let entity = FireworkRocketEntity::new_with_stack(entity, item.copy_with_count(1));
         world.spawn_entity(Arc::new(entity));
         item.decrement_unless_creative(player.gamemode.load(), 1);
@@ -86,6 +89,14 @@ impl ItemBehaviour for FireworkRocketItem {
             }
 
             let world = player.world();
+            let entity = Entity::new(
+                world.clone(),
+                player.get_entity().pos.load(),
+                &EntityType::FIREWORK_ROCKET,
+            );
+            if !player.allows_projectile_launch(&held, entity.entity_id) {
+                return;
+            }
             if player.get_entity().drop_all_leash_connections() {
                 world.play_sound_fine(
                     Sound::ItemLeadBreak,
@@ -96,11 +107,6 @@ impl ItemBehaviour for FireworkRocketItem {
                 );
             }
 
-            let entity = Entity::new(
-                world.clone(),
-                player.get_entity().pos.load(),
-                &EntityType::FIREWORK_ROCKET,
-            );
             let entity = FireworkRocketEntity::new_shot_with_stack(
                 entity,
                 player.get_entity(),

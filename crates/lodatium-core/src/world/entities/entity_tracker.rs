@@ -48,6 +48,8 @@ use crate::entity::player::Player;
 use crate::entity::{Entity, EntityBase};
 use crate::net::ClientPlatform;
 use crate::net::java::JavaClient;
+use crate::plugin::api::events::player::player_track_entity::PlayerTrackEntityEvent;
+use crate::plugin::api::events::player::player_untrack_entity::PlayerUntrackEntityEvent;
 use crate::world::World;
 use crate::world::chunker::get_view_distance;
 
@@ -273,6 +275,8 @@ pub struct TrackedEntity {
     pub update_interval: u32,
     pub track_deltas: bool,
     seen_by: RwLock<FxHashMap<Uuid, Arc<TrackingViewer>>>,
+    /// Players a plugin refused, or is being asked about. Cleared when tracking would end.
+    refused: Mutex<FxHashSet<Uuid>>,
     retired: AtomicBool,
     /// Bedrock players in `seen_by`.
     bedrock_watchers: AtomicU32,
@@ -319,6 +323,7 @@ impl TrackedEntity {
             update_interval,
             track_deltas,
             seen_by: RwLock::default(),
+            refused: Mutex::default(),
             retired: AtomicBool::new(false),
             bedrock_watchers: AtomicU32::new(0),
             last_section_pos: AtomicCell::new(last_section_pos),
@@ -871,6 +876,9 @@ impl TrackedEntity {
     }
 
     pub fn add_pairing(&self, player: &Arc<Player>) {
+        if !self.allows_tracking(player) {
+            return;
+        }
         if let Some(viewer) = self.insert_viewer(player) {
             self.send_pairing(&viewer);
         }
@@ -1636,32 +1644,101 @@ impl TrackedEntity {
             self.bedrock_watchers.store(0, Relaxed);
             std::mem::take(&mut *viewers)
         };
+        let untracked: Vec<_> = viewers.values().map(|v| v.player.clone()).collect();
         let java_data = OnceCell::new();
         viewers.retain(|_, viewer| self.begin_removal(&viewer.player, &java_data));
         drop(transition);
         for viewer in viewers.values() {
             self.finish_bedrock_removal(&viewer.player, world);
         }
+        for player in &untracked {
+            self.fire_untrack(player);
+        }
     }
 
     /// Vanilla `TrackedEntity.removePlayer`: despawn on the client, only if it was paired.
     pub fn remove_player(&self, player: &Player) {
         let transition = self.lock_pairing_transitions();
-        if self.remove_viewer(player, false) && self.begin_removal(player, &OnceCell::new()) {
-            drop(transition);
+        let Some(viewer) = self.remove_viewer(player, false) else {
+            return;
+        };
+        let bedrock = self.begin_removal(player, &OnceCell::new());
+        drop(transition);
+        if bedrock {
             self.finish_bedrock_removal(player, &self.entity.get_entity().world.load());
         }
+        self.fire_untrack(&viewer.player);
     }
 
     /// Only a client-side reset invalidates queued spawns. An ordered removal must
     /// preserve the spawn for any intervening entity events.
     pub fn forget_player(&self, player: &Player) {
-        self.remove_viewer(player, true);
+        if let Some(viewer) = self.remove_viewer(player, true) {
+            self.fire_untrack(&viewer.player);
+        }
     }
 
-    fn remove_viewer(&self, player: &Player, forget: bool) -> bool {
+    fn refused(&self) -> std::sync::MutexGuard<'_, FxHashSet<Uuid>> {
+        self.refused.lock().unwrap_or_else(PoisonError::into_inner)
+    }
+
+    /// Fires `PlayerTrackEntityEvent`. A refusal holds until tracking would end, so it
+    /// is not asked again on every update.
+    fn allows_tracking(&self, player: &Arc<Player>) -> bool {
+        let Some(server) = self.entity.get_entity().world.load().server.upgrade() else {
+            return true;
+        };
+        if !server
+            .plugin_manager
+            .has_handlers::<PlayerTrackEntityEvent>()
+        {
+            return true;
+        }
+        let id = player.gameprofile.id;
+        if !self.refused().insert(id) {
+            return false;
+        }
+        let can_pair = !self.retired.load(Relaxed)
+            && !self.entity.get_entity().is_removed()
+            && !self.is_seen_by(&id)
+            && self
+                .entity
+                .get_player()
+                .is_none_or(|target| player.can_see(&target.gameprofile.id));
+        let cancelled = can_pair
+            && server
+                .plugin_manager
+                .fire_blocking(
+                    &server,
+                    PlayerTrackEntityEvent::new(player.clone(), self.entity_id),
+                )
+                .cancelled;
+        if cancelled {
+            // A handler may have ended tracking, which clears the claim above.
+            self.refused().insert(id);
+        } else {
+            self.refused().remove(&id);
+        }
+        can_pair && !cancelled
+    }
+
+    fn fire_untrack(&self, player: &Arc<Player>) {
+        if let Some(server) = self.entity.get_entity().world.load().server.upgrade()
+            && server
+                .plugin_manager
+                .has_handlers::<PlayerUntrackEntityEvent>()
+        {
+            server.plugin_manager.fire_blocking(
+                &server,
+                PlayerUntrackEntityEvent::new(player.clone(), self.entity_id),
+            );
+        }
+    }
+
+    fn remove_viewer(&self, player: &Player, forget: bool) -> Option<Arc<TrackingViewer>> {
         use std::collections::hash_map::Entry;
 
+        self.refused().remove(&player.gameprofile.id);
         let mut viewers = self.seen_by.write().unwrap_or_else(PoisonError::into_inner);
         if let Entry::Occupied(entry) = viewers.entry(player.gameprofile.id)
             && std::ptr::eq(entry.get().player.as_ref(), player)
@@ -1673,9 +1750,9 @@ impl TrackedEntity {
             if forget {
                 viewer.forgotten.store(true, Ordering::Release);
             }
-            true
+            Some(viewer)
         } else {
-            false
+            None
         }
     }
 
@@ -1685,6 +1762,12 @@ impl TrackedEntity {
         let _transition = self.lock_pairing_transitions();
         let mut viewers = self.seen_by.write().unwrap_or_else(PoisonError::into_inner);
         if self.retired.load(Relaxed) || self.entity.get_entity().is_removed() {
+            return None;
+        }
+        // Checked under the transition lock, so a concurrent hide cannot be undone.
+        if let Some(target) = self.entity.get_player()
+            && !player.can_see(&target.gameprofile.id)
+        {
             return None;
         }
         let Entry::Vacant(entry) = viewers.entry(player.gameprofile.id) else {
@@ -2003,10 +2086,18 @@ impl EntityTracker {
     }
 
     pub fn add_entity(&self, entity: &Arc<dyn EntityBase>, world: &World) {
+        if let Some(tracked) = self.add_unpaired_entity(entity) {
+            let players = world.players.load();
+            tracked.update_players(players.as_ref(), world);
+        }
+    }
+
+    /// Starts tracking an entity without showing it to anyone yet.
+    pub fn add_unpaired_entity(&self, entity: &Arc<dyn EntityBase>) -> Option<Arc<TrackedEntity>> {
         let entity_type = entity.get_entity().entity_type;
         let range = entity_type.client_tracking_range;
         if range == 0 {
-            return;
+            return None;
         }
         let update_interval = entity_type.update_interval;
         let track_deltas = entity_type.track_deltas;
@@ -2019,9 +2110,7 @@ impl EntityTracker {
             track_deltas,
         ));
         self.entity_map.insert(entity_id, tracked.clone());
-
-        let players = world.players.load();
-        tracked.update_players(players.as_ref(), world);
+        Some(tracked)
     }
 
     /// Must only be called after the player's own `CLogin` packet has been sent.
@@ -2034,10 +2123,12 @@ impl EntityTracker {
 
     /// Vanilla `PlayerList.respawn` -> viewers drop the dead entity, then spawn it fresh.
     pub fn respawn_entity(&self, entity: &Arc<dyn EntityBase>, world: &World) {
+        entity.get_entity().fire_remove_from_world_event();
         if let Some((_, tracked)) = self.entity_map.remove(&entity.get_entity().entity_id) {
             tracked.broadcast_removed(world);
         }
         self.add_entity(entity, world);
+        entity.get_entity().fire_add_to_world_event();
     }
 
     /// Vanilla `PlayerList.respawn` recreates the player -> forget and re-pair it as a viewer.
@@ -2072,9 +2163,10 @@ impl EntityTracker {
     pub fn remove_entity(&self, entity: &dyn EntityBase, world: &World) {
         let entity_id = entity.get_entity().entity_id;
         if let Some(player) = entity.get_player() {
-            for tracked in
-                self.tracking_snapshot(|tracked| tracked.is_seen_by(&player.gameprofile.id))
-            {
+            for tracked in self.tracking_snapshot(|tracked| {
+                tracked.is_seen_by(&player.gameprofile.id)
+                    || tracked.refused().contains(&player.gameprofile.id)
+            }) {
                 tracked.remove_player(player);
             }
         }

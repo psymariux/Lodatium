@@ -128,6 +128,16 @@ pub trait BlockBehaviour: Send + Sync {
 
     fn player_placed(&self, _args: PlayerPlacedArgs<'_>) {}
 
+    /// The other half `placed` adds next to a bed or two-tall block.
+    fn second_block(
+        &self,
+        _world: &World,
+        _position: &BlockPos,
+        _state_id: BlockStateId,
+    ) -> Option<(BlockPos, BlockStateId)> {
+        None
+    }
+
     fn on_landed_upon(&self, args: OnLandedUponArgs<'_>) {
         let reduced_fall_distance =
             args.fall_distance * f64::from(1.0 - args.block.fall_distance_reduction);
@@ -601,6 +611,22 @@ pub(crate) fn finish_loot(
         }
     }
     items
+}
+
+/// False when a plugin cancelled `BlockFadeEvent` or replaced the block meanwhile.
+pub(crate) fn fire_block_fade(world: &Arc<World>, pos: &BlockPos) -> bool {
+    use crate::plugin::block::block_fade::BlockFadeEvent;
+
+    if !world
+        .server
+        .upgrade()
+        .is_some_and(|server| server.plugin_manager.has_handlers::<BlockFadeEvent>())
+    {
+        return true;
+    }
+    let block = world.get_block(pos);
+    let event = BlockFadeEvent::new(world.clone(), *pos, block);
+    world.fire_block_event(pos, block, event).is_some()
 }
 
 pub(crate) fn fire_block_drop_event(

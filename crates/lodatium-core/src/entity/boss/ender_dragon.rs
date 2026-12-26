@@ -1,9 +1,10 @@
+use crate::plugin::api::events::entity::ender_dragon_change_phase::EnderDragonChangePhaseEvent;
 use crate::world::dragon_fight::DragonFight;
 use crate::{
     enchantment::EnchantmentHelper,
     entity::{
         Entity, EntityBase,
-        ai::target_predicate::TargetPredicate,
+        ai::{brain::VetoBackoff, target_predicate::TargetPredicate},
         custom_sound::CustomSound,
         decoration::end_crystal::EndCrystalEntity,
         experience_orb::ExperienceOrbEntity,
@@ -42,6 +43,9 @@ pub use parts::EnderDragonPart;
 use path::DragonGraph;
 use phase::{EnderDragonPhase, PhaseManager};
 
+/// Ticks before plugins are asked again about a phase change they cancelled.
+const PHASE_VETO_RETRY_TICKS: i32 = 20;
+
 pub struct EnderDragonEntity {
     pub mob_entity: MobEntity,
     pub parts: Vec<Arc<EnderDragonPart>>,
@@ -56,6 +60,7 @@ pub struct EnderDragonEntity {
     pub(crate) summoning_crystal: AtomicCell<Option<Uuid>>,
     phase_manager: PhaseManager,
     phase: AtomicCell<EnderDragonPhase>,
+    phase_veto: Mutex<VetoBackoff<(EnderDragonPhase, EnderDragonPhase)>>,
     yaw_rot_accel: Mutex<f32>,
 }
 
@@ -82,6 +87,7 @@ impl EnderDragonEntity {
             fight_origin: AtomicCell::new(BlockPos::new(0, 0, 0)),
             phase_manager: PhaseManager::new(),
             phase: AtomicCell::new(EnderDragonPhase::Hovering),
+            phase_veto: Mutex::default(),
             yaw_rot_accel: Mutex::default(),
         })
     }
@@ -99,7 +105,52 @@ impl EnderDragonEntity {
         self.phase.load()
     }
 
+    /// Changes phase through `EnderDragonChangePhaseEvent`.
     pub fn set_phase(&self, kind: EnderDragonPhase) {
+        let old = self.current_phase();
+        if old != kind
+            && let Some(kind) = self.approve_phase_change(old, kind)
+        {
+            self.apply_phase(kind);
+        }
+    }
+
+    fn approve_phase_change(
+        &self,
+        old: EnderDragonPhase,
+        new: EnderDragonPhase,
+    ) -> Option<EnderDragonPhase> {
+        let entity = self.get_entity();
+        let Some(server) = entity.world.load().server.upgrade() else {
+            return Some(new);
+        };
+        let now = i64::from(entity.tick_count.load(Relaxed));
+        if !self
+            .phase_veto
+            .lock()
+            .unwrap_or_else(std::sync::PoisonError::into_inner)
+            .try_attempt((old, new), now, PHASE_VETO_RETRY_TICKS)
+        {
+            return None;
+        }
+        let event = EnderDragonChangePhaseEvent {
+            entity_id: entity.entity_id,
+            current_phase: old.name().to_string(),
+            new_phase: new.name().to_string(),
+            cancelled: false,
+        };
+        let event = server.plugin_manager.fire_blocking(&server, event);
+        if event.cancelled {
+            return None;
+        }
+        self.phase_veto
+            .lock()
+            .unwrap_or_else(std::sync::PoisonError::into_inner)
+            .reset();
+        Some(EnderDragonPhase::from_name(&event.new_phase).unwrap_or(new))
+    }
+
+    fn apply_phase(&self, kind: EnderDragonPhase) {
         let old = self.current_phase();
         if old == kind {
             return;
@@ -703,7 +754,7 @@ impl Mob for EnderDragonEntity {
         self.summoning_crystal
             .store(nbt.get_uuid("LodatiumSummoningCrystal"));
         if let Some(id) = nbt.get_numeric_int("DragonPhase") {
-            self.set_phase(EnderDragonPhase::from_id(id));
+            self.apply_phase(EnderDragonPhase::from_id(id));
         }
         self.dragon_death_time
             .store(nbt.get_numeric_int("DragonDeathTime").unwrap_or(0), Relaxed);

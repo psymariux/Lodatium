@@ -1,5 +1,6 @@
 use crate::entity::player::advancement::trigger::AdvancementTrigger;
 use crate::entity::player::statistics::StatisticCategory;
+use crate::plugin::api::events::player::player_attempt_pickup_item::PlayerAttemptPickupItemEvent;
 use crate::plugin::api::events::player::player_teleport::TeleportCause;
 use crate::server::Server;
 use crate::world::World;
@@ -10,6 +11,7 @@ use lodatium_data::entity::EntityType;
 use lodatium_data::game_event::GameEvent;
 use lodatium_data::item_stack::ItemStack;
 use lodatium_data::tag::Taggable;
+use lodatium_inventory::player::player_inventory::PlayerInventory;
 use lodatium_nbt::compound::NbtCompound;
 use lodatium_protocol::bedrock::client::CAddItemActor;
 use lodatium_protocol::bedrock::network_item::ItemStackWrapper;
@@ -102,6 +104,36 @@ const MERGE_MAX_COUNT: u8 = 64;
 const MERGE_DISTANCE: f64 = 0.5;
 
 impl ItemEntity {
+    fn pickup_attempt_cancelled(&self, player: &Player) -> bool {
+        let attempt = player.plugin_event(|player| {
+            let stack = self
+                .item_stack
+                .lock()
+                .unwrap_or_else(std::sync::PoisonError::into_inner)
+                .clone();
+            let max = u32::from(stack.get_max_stack_size());
+            let room: u32 = (0..=PlayerInventory::OFF_HAND_SLOT)
+                .map(|slot| {
+                    let held = player.inventory.get_slot(slot);
+                    if held.is_empty() {
+                        if slot < PlayerInventory::MAIN_SIZE {
+                            max
+                        } else {
+                            0
+                        }
+                    } else if held.are_items_and_components_equal(&stack) {
+                        max.saturating_sub(u32::from(held.item_count))
+                    } else {
+                        0
+                    }
+                })
+                .sum();
+            let remaining = u32::from(stack.item_count).saturating_sub(room);
+            PlayerAttemptPickupItemEvent::new(player, self.entity.entity_id, remaining as i32)
+        });
+        attempt.is_some_and(|event| event.cancelled)
+    }
+
     pub const DEFAULT_PICKUP_DELAY: u8 = 10;
 
     pub fn new(entity: Entity, item_stack: ItemStack) -> Self {
@@ -817,6 +849,10 @@ impl EntityBase for ItemEntity {
     fn on_player_collision(&self, player: &Arc<Player>) {
         // Vanilla `playerTouch`: pickup only when `pickupDelay == 0`.
         if self.pickup_delay.load(Ordering::Relaxed) != 0 {
+            return;
+        }
+
+        if self.pickup_attempt_cancelled(player) {
             return;
         }
 

@@ -6,6 +6,7 @@ use crate::block::{
 };
 use crate::command::CommandSender;
 use crate::command::context::command_source::CommandSource;
+use crate::plugin::api::events::player::player_sign_command_preprocess::PlayerSignCommandPreprocessEvent;
 use crate::world::game_event::GameEventContext;
 use bytes::Bytes;
 use lodatium_data::Block;
@@ -547,9 +548,23 @@ fn execute_click_commands_if_present(
                     player.get_display_name(),
                     server.clone(),
                 );
-                let command = command.strip_prefix('/').unwrap_or(command.as_ref());
-                let dispatcher = server.command_dispatcher.load();
-                dispatcher.handle_command(&source, command);
+                let mut command = command
+                    .strip_prefix('/')
+                    .unwrap_or(command.as_ref())
+                    .to_string();
+                if let Some(event) = world.plugin_event(|| {
+                    PlayerSignCommandPreprocessEvent::new(
+                        player.clone(),
+                        *position,
+                        command.clone(),
+                    )
+                }) {
+                    if event.cancelled {
+                        continue;
+                    }
+                    command = event.command;
+                }
+                crate::command::handle_command(&server, &source, &command);
             }
             ClickEvent::ShowDialog { dialog } => show_dialog(&server, player, &dialog),
             ClickEvent::Custom { id, payload } => {

@@ -1,18 +1,17 @@
 use crate::world::World;
 use lodatium_macros::{Event, cancellable};
-use lodatium_world::chunk::ChunkData;
+use lodatium_world::level::SyncChunk;
 use std::sync::Arc;
-use tokio::sync::RwLock;
 
-/// An event that occurs when a chunk is saved in a world.
+/// An event that occurs when a chunk with unsaved changes goes to disk.
 ///
-/// This event contains information about the world and the chunk being saved.
+/// It is announced on the tick after the write was queued, so cancelling has no effect.
 #[cancellable]
 #[derive(Event, Clone)]
 pub struct ChunkSave {
     /// The world in which the chunk is being saved.
     pub world: Arc<World>,
 
-    /// The chunk data being saved, wrapped in a read-write lock for safe concurrent access.
-    pub chunk: Arc<RwLock<ChunkData>>,
+    /// The saved chunk.
+    pub chunk: SyncChunk,
 }

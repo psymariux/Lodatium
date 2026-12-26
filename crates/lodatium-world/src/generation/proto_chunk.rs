@@ -179,6 +179,8 @@ pub struct ProtoChunk {
     generation_bottom_y: i8,
     sea_level: i32,
     pub stage: StagedChunkEnum,
+    /// Loaded from a full chunk that is being relit.
+    pub(crate) was_full: bool,
     pub light: ChunkLight,
     pub blending_data: Option<crate::generation::blender::blending_data::BlendingData>,
     pub pending_block_entities: Vec<NbtCompound>,
@@ -514,6 +516,7 @@ impl ProtoChunk {
             generation_bottom_y,
             sea_level,
             stage: StagedChunkEnum::Empty,
+            was_full: false,
             light: ChunkLight {
                 sky_light: (0..section_count)
                     .map(|_| LightContainer::new_empty(0))
@@ -2049,7 +2052,15 @@ impl ProtoChunk {
                 let mut collector = collector_arc
                     .lock()
                     .unwrap_or_else(std::sync::PoisonError::into_inner);
-                collector.generate_in_chunk(cache, block_registry, &mut random, world_seed);
+                if collector.generate_in_chunk(cache, block_registry, &mut random, world_seed) {
+                    let pos = BlockPos::new(
+                        chunk_pos::start_block_x(center_x),
+                        collector.get_bounding_box().min.y,
+                        chunk_pos::start_block_z(center_z),
+                    );
+                    drop(collector);
+                    block_registry.structure_placed(structure_key, pos);
+                }
             }
         }
     }

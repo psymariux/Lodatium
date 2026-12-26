@@ -33,6 +33,13 @@ impl CommandExecutor for WeatherExecutor {
         };
 
         let world = context.source.world();
+        let (raining, thundering) = match self.mode {
+            WeatherMode::Clear => (false, false),
+            WeatherMode::Rain => (true, false),
+            WeatherMode::Thunder => (true, true),
+        };
+        // A plugin can keep either state as it was; the timers still change.
+        let (raining, thundering) = world.allowed_weather(raining, thundering);
         let (message, return_val) = {
             let mut weather = world
                 .weather
@@ -44,7 +51,13 @@ impl CommandExecutor for WeatherExecutor {
                     let processed_duration =
                         duration.unwrap_or_else(|| rand::random_range(12_000..=180_000));
 
-                    weather.set_weather_parameters(world, processed_duration, 0, false, false);
+                    // A clear spell would end a kept storm at once.
+                    let clear_time = if raining || thundering {
+                        0
+                    } else {
+                        processed_duration
+                    };
+                    weather.set_weather_parameters(world, clear_time, 0, raining, thundering);
                     (
                         TextComponent::translate_cross(
                             translation::java::COMMANDS_WEATHER_SET_CLEAR,
@@ -58,7 +71,13 @@ impl CommandExecutor for WeatherExecutor {
                     let processed_duration =
                         duration.unwrap_or_else(|| rand::random_range(12_000..=24_000));
 
-                    weather.set_weather_parameters(world, 0, processed_duration, true, false);
+                    weather.set_weather_parameters(
+                        world,
+                        0,
+                        processed_duration,
+                        raining,
+                        thundering,
+                    );
                     (
                         TextComponent::translate_cross(
                             translation::java::COMMANDS_WEATHER_SET_RAIN,
@@ -72,7 +91,13 @@ impl CommandExecutor for WeatherExecutor {
                     let processed_duration =
                         duration.unwrap_or_else(|| rand::random_range(3600..=15_600));
 
-                    weather.set_weather_parameters(world, 0, processed_duration, true, true);
+                    weather.set_weather_parameters(
+                        world,
+                        0,
+                        processed_duration,
+                        raining,
+                        thundering,
+                    );
                     (
                         TextComponent::translate_cross(
                             translation::java::COMMANDS_WEATHER_SET_THUNDER,

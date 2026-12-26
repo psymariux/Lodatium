@@ -191,6 +191,15 @@ interface server {
         player(player),
     }
 
+    /// A player the server knows about, online or not.
+    record offline-player {
+        id: uuid,
+        /// Last name seen, if still in the user cache.
+        name: option<string>,
+        /// Whether saved player data exists (Bukkit `hasPlayedBefore`).
+        has-played: bool,
+    }
+
     /// Represents the global server instance.
     resource server {
         /// Returns system information (CPU, Memory, OS).
@@ -411,5 +420,21 @@ interface server {
 
         /// Returns all vanilla sound registry entries.
         list-sounds: func() -> list<sound-entry>;
+
+        /// A player from the user cache by name, ignoring case (Bukkit `getOfflinePlayer`).
+        get-offline-player-by-name: async func(name: string) -> option<offline-player>;
+
+        /// A player from the user cache or player data by UUID. None if the server never saw it.
+        get-offline-player-by-uuid: async func(id: uuid) -> option<offline-player>;
+
+        /// Every player in the user cache (Bukkit `getOfflinePlayers`).
+        get-offline-players: async func() -> list<offline-player>;
+
+        /// Names of the loaded plugins (Bukkit `getPlugins`).
+        get-plugin-names: func() -> list<string>;
+
+        /// Runs a command and reports whether it succeeded (Bukkit `dispatchCommand`).
+        /// Errors are shown to the sender.
+        dispatch-command: async func(command: string, sender: command-sender) -> bool;
     }
 }

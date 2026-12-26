@@ -1,6 +1,8 @@
 use lodatium_macros::{Event, cancellable};
 
 /// An event that occurs when an entity is removed from the world.
+///
+/// It cannot be cancelled: the server ignores `cancelled`. Players are not reported.
 #[cancellable]
 #[derive(Event, Clone)]
 pub struct EntityRemoveEvent {

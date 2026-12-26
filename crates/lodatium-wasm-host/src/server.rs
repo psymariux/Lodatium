@@ -12,6 +12,7 @@ use crate::lodatium::plugin::enchantments::{
 use crate::lodatium::plugin::recipe::RecipeManager as WitRecipeManager;
 use lodatium::plugin::server::CommandSender as WasmCommandSender;
 use lodatium_core::command::CommandSender;
+use lodatium_core::command::node::dispatcher::CommandDispatcher;
 
 use super::permission::to_wit_permission;
 use super::player::{from_wit_permission_level, parse_ban_expiry, to_wit_permission_level};
@@ -25,7 +26,7 @@ use crate::{
             player::{BanIpOptions, BanPlayerOptions, Player},
             server::{
                 BanManager as WitBanManager, BannedIpEntry, BannedPlayerEntry, Difficulty,
-                Dimension, OpEntry, OpManager as WitOpManager, Server, SysInfo,
+                Dimension, OfflinePlayer, OpEntry, OpManager as WitOpManager, Server, SysInfo,
                 WhitelistEntry as WitWhitelistEntry, WhitelistManager as WitWhitelistManager,
             },
             uuid::Uuid as WitUuid,
@@ -622,6 +623,16 @@ impl lodatium::plugin::server::HostServer for PluginHostState {
         Ok(())
     }
 
+    fn get_plugin_names(&mut self, _rep: Resource<Server>) -> wasmtime::Result<Vec<String>> {
+        let server = self.require_server()?;
+        Ok(server
+            .plugin_manager
+            .loaded_plugins()
+            .into_iter()
+            .map(|metadata| metadata.name)
+            .collect())
+    }
+
     fn list_sounds(
         &mut self,
         _rep: Resource<Server>,
@@ -640,7 +651,116 @@ impl lodatium::plugin::server::HostServer for PluginHostState {
     }
 }
 
+fn offline_player(
+    server: &lodatium_core::server::Server,
+    id: uuid::Uuid,
+    name: Option<String>,
+) -> OfflinePlayer {
+    OfflinePlayer {
+        id: WitUuid::to_wit(&id),
+        name,
+        has_played: server.player_data_storage.has_data(&id),
+    }
+}
+
 impl lodatium::plugin::server::HostServerWithStore<PluginHostState> for HasSelf<PluginHostState> {
+    async fn get_offline_player_by_name(
+        accessor: &Accessor<PluginHostState, Self>,
+        _rep: Resource<Server>,
+        name: String,
+    ) -> wasmtime::Result<Option<OfflinePlayer>> {
+        let server = accessor.server()?;
+
+        run_blocking(accessor, move || {
+            let known = server
+                .data
+                .user_cache
+                .read_ignore_poison()
+                .known_profile(&name)
+                .map(|(id, name)| (id, name.to_string()));
+            known.map(|(id, name)| offline_player(&server, id, Some(name)))
+        })
+        .await
+    }
+
+    async fn get_offline_player_by_uuid(
+        accessor: &Accessor<PluginHostState, Self>,
+        _rep: Resource<Server>,
+        id: WitUuid,
+    ) -> wasmtime::Result<Option<OfflinePlayer>> {
+        let server = accessor.server()?;
+        let id = WitUuid::from_wit(&id);
+
+        run_blocking(accessor, move || {
+            let name = server
+                .data
+                .user_cache
+                .read_ignore_poison()
+                .known_name(&id)
+                .map(str::to_string);
+            let player = offline_player(&server, id, name);
+            (player.name.is_some() || player.has_played).then_some(player)
+        })
+        .await
+    }
+
+    async fn get_offline_players(
+        accessor: &Accessor<PluginHostState, Self>,
+        _rep: Resource<Server>,
+    ) -> wasmtime::Result<Vec<OfflinePlayer>> {
+        let server = accessor.server()?;
+
+        run_blocking(accessor, move || {
+            #[expect(
+                clippy::needless_collect,
+                reason = "the user cache lock is released before the player files are checked"
+            )]
+            let known: Vec<(uuid::Uuid, String)> = server
+                .data
+                .user_cache
+                .read_ignore_poison()
+                .known_profiles()
+                .map(|(id, name)| (id, name.to_string()))
+                .collect();
+            known
+                .into_iter()
+                .map(|(id, name)| offline_player(&server, id, Some(name)))
+                .collect()
+        })
+        .await
+    }
+
+    async fn dispatch_command(
+        accessor: &Accessor<PluginHostState, Self>,
+        _rep: Resource<Server>,
+        command: String,
+        sender: WasmCommandSender,
+    ) -> wasmtime::Result<bool> {
+        let (server, native_sender) = accessor.with(|mut host| -> wasmtime::Result<_> {
+            let state = host.get();
+            let server = state.require_server().cloned()?;
+            let native_sender = match sender {
+                WasmCommandSender::Console => CommandSender::Console,
+                WasmCommandSender::Player(player) => CommandSender::Player(state.take(player)?),
+            };
+            Ok((server, native_sender))
+        })?;
+
+        run_blocking(accessor, move || {
+            let dispatcher = server.command_dispatcher.load();
+            let source = native_sender.into_source(&server);
+            let input = command.strip_prefix('/').unwrap_or(&command);
+            match dispatcher.execute_input(input, &source) {
+                Ok(_) => true,
+                Err(error) => {
+                    CommandDispatcher::send_error_to_source(&source, error, input);
+                    false
+                }
+            }
+        })
+        .await
+    }
+
     async fn set_difficulty(
         accessor: &Accessor<PluginHostState, Self>,
         _rep: Resource<Server>,

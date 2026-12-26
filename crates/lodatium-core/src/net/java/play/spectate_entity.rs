@@ -28,12 +28,14 @@ impl JavaClient {
             let target_pitch = target.get_entity().pitch.load();
             let target_id = target.get_entity().entity_id;
 
-            if player.request_teleport_to(
-                target_pos,
-                Some(target_yaw),
-                Some(target_pitch),
-                TeleportCause::Spectate,
-            ) {
+            if player.allows_camera_change(Some(target_id))
+                && player.request_teleport_to(
+                    target_pos,
+                    Some(target_yaw),
+                    Some(target_pitch),
+                    TeleportCause::Spectate,
+                )
+            {
                 player.set_camera_entity_id(target_id);
             }
         }

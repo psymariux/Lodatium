@@ -128,10 +128,10 @@ impl TadpoleEntity {
             return;
         }
         let dimensions = entity.get_dimensions(entity.pose.load());
-        convert_to(
+        let converted = convert_to(
             self,
             &EntityType::FROG,
-            ConversionParams::single(false, false),
+            ConversionParams::single(false, false, "METAMORPHOSIS"),
             |frog| {
                 let world = entity.world.load_full();
                 frog.finalize_spawn(&world, EntitySpawnReason::Conversion, None);
@@ -143,6 +143,10 @@ impl TadpoleEntity {
                 self.play_entity_sound(Sound::EntityTadpoleGrowUp, GROW_UP_SOUND_VOLUME, 1.0);
             },
         );
+        if converted.is_none() {
+            // Grows up again later, so a refused conversion is not retried every tick.
+            self.age.store(0, Relaxed);
+        }
     }
 
     fn is_food(item_stack: &ItemStack) -> bool {

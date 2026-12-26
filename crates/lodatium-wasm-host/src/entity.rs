@@ -27,6 +27,7 @@ use crate::{
     uuid::UuidExt,
     world::to_wasm_block_direction,
 };
+use lodatium_core::entity::mob::Mob;
 use lodatium_data::entity::EntityPose as InternalEntityPose;
 
 impl Host for PluginHostState {}
@@ -495,6 +496,29 @@ impl HostEntity for PluginHostState {
     fn is_in_water_or_rain(&mut self, entity: Resource<Entity>) -> wasmtime::Result<bool> {
         let entity = self.get(&entity)?;
         Ok(entity.get_entity().is_in_water_or_rain())
+    }
+
+    fn is_under_water(&mut self, entity: Resource<Entity>) -> wasmtime::Result<bool> {
+        let entity = self.get(&entity)?;
+        Ok(entity.get_entity().is_under_water())
+    }
+
+    fn is_in_rain(&mut self, entity: Resource<Entity>) -> wasmtime::Result<bool> {
+        let entity = self.get(&entity)?;
+        Ok(entity.get_entity().is_in_rain())
+    }
+
+    fn is_in_powder_snow(&mut self, entity: Resource<Entity>) -> wasmtime::Result<bool> {
+        let entity = self.get(&entity)?;
+        Ok(entity.get_entity().is_in_powder_snow())
+    }
+
+    fn get_leash_holder(
+        &mut self,
+        entity: Resource<Entity>,
+    ) -> wasmtime::Result<Option<Resource<Entity>>> {
+        let holder = self.get(&entity)?.get_entity().get_leash_holder();
+        holder.map(|holder| self.add(holder)).transpose()
     }
 
     fn is_valid(&mut self, entity: Resource<Entity>) -> wasmtime::Result<bool> {
@@ -986,6 +1010,44 @@ impl HostEntityWithStore<PluginHostState> for HasSelf<PluginHostState> {
                     .get_entity()
                     .add_passenger(Arc::clone(&vehicle), entity);
             }
+        })
+        .await
+    }
+
+    async fn leave_vehicle(
+        accessor: &Accessor<PluginHostState, Self>,
+        entity: Resource<Entity>,
+    ) -> wasmtime::Result<bool> {
+        let entity = accessor.get_res(&entity)?;
+        run_blocking(accessor, move || {
+            let entity = entity.get_entity();
+            entity.has_vehicle() && entity.stop_riding()
+        })
+        .await
+    }
+
+    async fn set_leash_holder(
+        accessor: &Accessor<PluginHostState, Self>,
+        entity: Resource<Entity>,
+        holder: Option<Resource<Entity>>,
+    ) -> wasmtime::Result<bool> {
+        let (entity, holder) = accessor.with(|mut host| -> wasmtime::Result<_> {
+            let state = host.get();
+            let holder = holder.map(|holder| state.take(holder)).transpose()?;
+            Ok((state.get(&entity)?.clone(), holder))
+        })?;
+        run_blocking(accessor, move || {
+            let leashed = entity.get_entity();
+            let Some(holder) = holder else {
+                return leashed.unleash();
+            };
+            let holder_entity = holder.get_entity();
+            entity.get_mob().is_some_and(Mob::can_be_leashed)
+                && !leashed.is_removed()
+                && !holder_entity.is_removed()
+                && holder_entity.entity_id != leashed.entity_id
+                && Arc::ptr_eq(&holder_entity.world.load(), &leashed.world.load())
+                && leashed.attach_leash(&holder)
         })
         .await
     }

@@ -464,6 +464,56 @@ impl scoreboard::HostScoreboard for PluginHostState {
         Ok(exists)
     }
 
+    fn get_entries(
+        &mut self,
+        res: Resource<scoreboard::Scoreboard>,
+    ) -> wasmtime::Result<Vec<String>> {
+        let provider = self.get(&res)?.clone();
+        let entries = match provider {
+            ScoreboardProvider::World(world) => world
+                .scoreboard
+                .lock_ignore_poison()
+                .get_scores()
+                .keys()
+                .cloned()
+                .collect(),
+            ScoreboardProvider::Player(player) => {
+                let custom_guard = player.custom_scoreboard.lock_ignore_poison();
+                if let Some(CustomScoreboard::Java(sb)) = custom_guard.as_ref() {
+                    sb.get_scores().keys().cloned().collect()
+                } else {
+                    Vec::new()
+                }
+            }
+        };
+        Ok(entries)
+    }
+
+    fn get_objective_criterion(
+        &mut self,
+        res: Resource<scoreboard::Scoreboard>,
+        name: String,
+    ) -> wasmtime::Result<Option<String>> {
+        let provider = self.get(&res)?.clone();
+        let criterion = match provider {
+            ScoreboardProvider::World(world) => world
+                .scoreboard
+                .lock_ignore_poison()
+                .get_objective(&name)
+                .map(|objective| objective.criterion.to_string()),
+            ScoreboardProvider::Player(player) => {
+                let custom_guard = player.custom_scoreboard.lock_ignore_poison();
+                if let Some(CustomScoreboard::Java(sb)) = custom_guard.as_ref() {
+                    sb.get_objective(&name)
+                        .map(|objective| objective.criterion.to_string())
+                } else {
+                    None
+                }
+            }
+        };
+        Ok(criterion)
+    }
+
     fn get_objective_at_slot(
         &mut self,
         res: Resource<scoreboard::Scoreboard>,

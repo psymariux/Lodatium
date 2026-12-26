@@ -113,6 +113,7 @@ fn process_loaded_chunk(chunk: Arc<crate::chunk::ChunkData>, level: &Level) -> C
                 .map(|_| LightContainer::new_empty(0))
                 .collect();
             proto.stage = StagedChunkEnum::Features;
+            proto.was_full = true;
             Chunk::Proto(Box::new(proto))
         } else {
             refresh_heightmaps(&chunk);

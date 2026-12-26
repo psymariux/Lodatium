@@ -10,19 +10,27 @@ use lodatium_nbt::compound::NbtCompound;
 use crate::entity::mob::Mob;
 use crate::entity::r#type::from_type;
 use crate::entity::{Entity, EntityBase};
+use crate::plugin::api::events::entity::entity_transform::EntityTransformEvent;
 
 #[derive(Clone, Copy)]
 pub struct ConversionParams {
     pub keep_equipment: bool,
     pub preserve_can_pick_up_loot: bool,
+    /// Why the mob transforms, as `EntityTransformEvent` names it.
+    pub reason: &'static str,
 }
 
 impl ConversionParams {
     #[must_use]
-    pub const fn single(keep_equipment: bool, preserve_can_pick_up_loot: bool) -> Self {
+    pub const fn single(
+        keep_equipment: bool,
+        preserve_can_pick_up_loot: bool,
+        reason: &'static str,
+    ) -> Self {
         Self {
             keep_equipment,
             preserve_can_pick_up_loot,
+            reason,
         }
     }
 }
@@ -31,6 +39,31 @@ pub fn convert_to(
     from: &dyn Mob,
     entity_type: &'static EntityType,
     params: ConversionParams,
+    after_conversion: impl FnOnce(&dyn Mob),
+) -> Option<Arc<dyn EntityBase>> {
+    let approve = |to: &dyn Mob| approve_transform(from, to, params.reason);
+    convert_to_if(from, entity_type, params, approve, after_conversion)
+}
+
+/// Fires `EntityTransformEvent`. `false`: a plugin cancelled.
+pub fn approve_transform(from: &dyn Mob, to: &dyn Mob, reason: &str) -> bool {
+    let from_entity = from.get_entity();
+    !from_entity.world.load().cancelled_by_plugin(|| {
+        EntityTransformEvent::new(
+            from_entity.entity_id,
+            to.get_entity().entity_id,
+            reason.to_string(),
+        )
+    })
+}
+
+/// [`convert_to`] that `approve` can refuse before `from` changes. `approve` also has to ask
+/// [`approve_transform`], which `convert_to` does on its own.
+pub fn convert_to_if(
+    from: &dyn Mob,
+    entity_type: &'static EntityType,
+    params: ConversionParams,
+    approve: impl FnOnce(&dyn Mob) -> bool,
     after_conversion: impl FnOnce(&dyn Mob),
 ) -> Option<Arc<dyn EntityBase>> {
     let from_entity = from.get_entity();
@@ -45,6 +78,9 @@ pub fn convert_to(
         uuid::Uuid::new_v4(),
     );
     let to = converted.get_mob()?;
+    if !approve(to) {
+        return None;
+    }
     convert_single(from, to, params);
     after_conversion(to);
     let leash_holder = from_entity.get_leash_holder();
@@ -74,7 +110,11 @@ pub fn split_on_death(
     let Some(to) = converted.get_mob() else {
         return;
     };
-    convert_common(from, to, ConversionParams::single(false, false));
+    let params = ConversionParams::single(false, false, "SPLIT");
+    if !approve_transform(from, to, params.reason) {
+        return;
+    }
+    convert_common(from, to, params);
     after_conversion(to);
     if world.spawn_entity(converted.clone())
         && let Some(team) = team
@@ -260,8 +300,8 @@ impl ConversionTracker {
         }
     }
 
-    /// Runs `convert` once the conversion time runs out.
-    pub fn tick(&self, mob: &dyn Mob, afflicted: bool, convert: impl FnOnce()) {
+    /// Runs `convert` once the conversion time runs out. It returns `false` when it did not convert.
+    pub fn tick(&self, mob: &dyn Mob, afflicted: bool, convert: impl FnOnce() -> bool) {
         let entity = mob.get_entity();
         if !entity.is_alive() || mob.get_mob_entity().is_no_ai() {
             return;
@@ -270,8 +310,10 @@ impl ConversionTracker {
             self.affliction_time.store(NOT_CONVERTING, Relaxed);
             self.set_converting(entity, false);
         } else if self.is_converting() {
-            if self.conversion_time.fetch_sub(1, Relaxed) - 1 < 0 {
-                convert();
+            if self.conversion_time.fetch_sub(1, Relaxed) - 1 < 0 && !convert() {
+                // Starts over, so a refused conversion is not retried every tick.
+                self.affliction_time.store(0, Relaxed);
+                self.set_converting(entity, false);
             }
         } else if self.affliction_time.fetch_add(1, Relaxed) + 1 >= self.total_affliction_time {
             self.start_conversion(entity, self.total_conversion_time);
@@ -286,6 +328,7 @@ impl ConversionTracker {
         afflicted: bool,
         converts_to: &'static EntityType,
         conversion_sound: WorldEvent,
+        reason: &'static str,
         post_conversion: impl FnOnce(&dyn Mob),
     ) {
         self.tick(mob, afflicted, || {
@@ -293,7 +336,7 @@ impl ConversionTracker {
             convert_to(
                 mob,
                 converts_to,
-                ConversionParams::single(true, true),
+                ConversionParams::single(true, true, reason),
                 |converted| {
                     post_conversion(converted);
                     let converted = converted.get_entity();
@@ -301,7 +344,8 @@ impl ConversionTracker {
                         world.sync_world_event(conversion_sound, converted.block_pos.load(), 0);
                     }
                 },
-            );
+            )
+            .is_some()
         });
     }
 

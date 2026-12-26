@@ -46,6 +46,10 @@ impl ItemBehaviour for EggItem {
 
         let position = player.position();
         let world = player.world();
+        let entity = Entity::new(world.clone(), position, &EntityType::EGG);
+        if !player.allows_projectile_launch(&stack, entity.entity_id) {
+            return;
+        }
         world.play_sound_fine(
             Sound::EntityEggThrow,
             lodatium_data::sound::SoundCategory::Players,
@@ -54,7 +58,6 @@ impl ItemBehaviour for EggItem {
             0.4 / (rng().random::<f32>() * 0.4 + 0.8),
         );
 
-        let entity = Entity::new(world.clone(), position, &EntityType::EGG);
         let egg = EggEntity::new_shot(entity, player.get_entity());
 
         // Propagate the item stack so clients show correct variant

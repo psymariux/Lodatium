@@ -19,6 +19,7 @@ use crate::entity::ai::goal::{Controls, Goal};
 use crate::entity::ai::pathfinder::path::Path;
 use crate::entity::ai::util::{air_and_water_random_pos, air_random_pos, hover_random_pos};
 use crate::entity::mob::{Mob, neutral::NeutralMob};
+use crate::plugin::api::events::entity::entity_enter_block::EntityEnterBlockEvent;
 use crate::world::World;
 
 const COOLDOWN_BEFORE_LOCATING_NEW_FLOWER: i32 = 200;
@@ -42,6 +43,8 @@ const TICKS_BEFORE_HIVE_DROP: i32 = 60;
 const DEFAULT_WANDER_DISTANCE_REDUCTION: i32 = 16;
 const RESTRICTED_WANDER_DISTANCE_REDUCTION: i32 = 24;
 const GROW_CHANCE: i32 = 30;
+/// Paper keeps a bee out this long after a plugin refuses the hive.
+const STAY_OUT_AFTER_REFUSAL: i32 = 400;
 
 pub(super) fn register(bee: &BeeEntity) {
     use crate::entity::ai::goal::{
@@ -399,10 +402,18 @@ impl Goal for BeeEnterHiveGoal {
 
     fn start(&mut self, mob: &dyn Mob) {
         if let Some(bee) = bee(mob)
+            && let Some(pos) = bee.hive_pos.load()
             && let Some(hive) = bee.hive()
             && let Some(hive) = hive.as_any().downcast_ref::<BeehiveBlockEntity>()
         {
-            hive.add_occupant(&bee.get_entity().world.load(), bee);
+            let entity = bee.get_entity();
+            let world = entity.world.load();
+            if world.cancelled_by_plugin(|| EntityEnterBlockEvent::new(entity.entity_id, pos)) {
+                bee.cannot_enter_hive_ticks
+                    .store(STAY_OUT_AFTER_REFUSAL, Relaxed);
+                return;
+            }
+            hive.add_occupant(&world, bee);
         }
     }
 }

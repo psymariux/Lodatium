@@ -5,6 +5,7 @@ use crate::entity::decoration::leash_knot::LeashKnotEntity;
 use crate::entity::player::Player;
 use crate::entity::{can_have_a_leash_attached_to, leashable_in_area};
 use crate::item::{ItemBehaviour, ItemMetadata};
+use crate::plugin::api::events::hanging::hanging_place::HangingPlaceEvent;
 use crate::server::Server;
 use crate::world::World;
 use lodatium_data::Block;
@@ -34,6 +35,22 @@ impl LeadItem {
         let active_knot = existing_knot
             .clone()
             .unwrap_or_else(|| LeashKnotEntity::create_knot(world, pos));
+        if existing_knot.is_none()
+            && let Some(server) = world.server.upgrade()
+        {
+            let placer = world.get_player_by_uuid(player.gameprofile.id);
+            // A knot has no face of its own.
+            let event =
+                HangingPlaceEvent::new(active_knot.clone(), placer, pos, BlockDirection::Up);
+            if server
+                .plugin_manager
+                .fire_blocking(&server, event)
+                .cancelled
+            {
+                active_knot.get_entity().remove();
+                return BlockActionResult::Pass;
+            }
+        }
         let mut any_leashed = false;
         for leashable in entities_to_leash {
             if can_have_a_leash_attached_to(leashable.as_ref(), active_knot.as_ref())

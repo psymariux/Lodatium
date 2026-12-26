@@ -26,6 +26,7 @@ use lodatium_data::data_component::DataComponent;
 use lodatium_data::data_component_impl::combat::{Modifier, Operation};
 use lodatium_data::data_component_impl::{
     AttributeModifiersImpl, CustomNameImpl, EnchantmentsImpl, LoreImpl, MAX_ENCHANTMENT_LEVEL,
+    TooltipDisplayImpl,
 };
 use lodatium_nbt::tag::NbtTag;
 use lodatium_protocol::codec::data_component::{deserialize, serialize};
@@ -196,6 +197,86 @@ impl HostItemStackWithStore<PluginHostState> for HasSelf<PluginHostState> {
     ) -> wasmtime::Result<Resource<ItemStackHandle>> {
         let cloned = accessor.get_res(&res)?.lock().await.copy_with_count(count);
         accessor.add_res(Arc::new(Mutex::new(cloned)))
+    }
+
+    async fn subtract(
+        accessor: &Accessor<PluginHostState, Self>,
+        res: Resource<ItemStackHandle>,
+        amount: u8,
+    ) -> wasmtime::Result<()> {
+        let stack = accessor.get_res(&res)?;
+        stack.lock().await.decrement(amount);
+        Ok(())
+    }
+
+    async fn get_max_use_duration(
+        accessor: &Accessor<PluginHostState, Self>,
+        res: Resource<ItemStackHandle>,
+    ) -> wasmtime::Result<i32> {
+        let server = accessor.server()?;
+        let stack = accessor.get_res(&res)?;
+        let stack = stack.lock().await;
+        // Consumables and the like carry it in a component, bows and tools in their behaviour.
+        let ticks = stack.get_max_use_time();
+        if ticks > 0 {
+            return Ok(ticks);
+        }
+        Ok(server
+            .item_registry
+            .get_use_duration(stack.get_item().id)
+            .unwrap_or(0))
+    }
+
+    async fn is_repairable_by(
+        accessor: &Accessor<PluginHostState, Self>,
+        res: Resource<ItemStackHandle>,
+        material: Resource<ItemStackHandle>,
+    ) -> wasmtime::Result<bool> {
+        let material = accessor.take_res(material)?.lock().await.clone();
+        let stack = accessor.get_res(&res)?;
+        let stack = stack.lock().await;
+        Ok(stack.is_valid_repair_item(&material))
+    }
+
+    async fn get_hidden_tooltip_components(
+        accessor: &Accessor<PluginHostState, Self>,
+        res: Resource<ItemStackHandle>,
+    ) -> wasmtime::Result<Vec<WitDataComponent>> {
+        let stack = accessor.get_res(&res)?;
+        let stack = stack.lock().await;
+        Ok(stack
+            .get_data_component::<TooltipDisplayImpl>()
+            .map(|display| {
+                display
+                    .hidden_components
+                    .iter()
+                    .copied()
+                    .map(to_wit_data_component)
+                    .collect()
+            })
+            .unwrap_or_default())
+    }
+
+    async fn set_hidden_tooltip_components(
+        accessor: &Accessor<PluginHostState, Self>,
+        res: Resource<ItemStackHandle>,
+        components: Vec<WitDataComponent>,
+    ) -> wasmtime::Result<()> {
+        let stack = accessor.get_res(&res)?;
+        let mut stack = stack.lock().await;
+        let mut hidden = Vec::new();
+        for component in components.into_iter().map(from_wit_data_component) {
+            if !hidden.contains(&component) {
+                hidden.push(component);
+            }
+        }
+        let mut display = stack
+            .get_data_component::<TooltipDisplayImpl>()
+            .cloned()
+            .unwrap_or_default();
+        display.hidden_components = Cow::Owned(hidden);
+        stack.set_data_component(display);
+        Ok(())
     }
 
     async fn is_similar(

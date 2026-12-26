@@ -5,6 +5,7 @@ use crate::entity::experience_orb::ExperienceOrbEntity;
 use crate::entity::projectile::owner::ProjectileOwner;
 use crate::entity::projectile::{ProjectileHit, ThrownItemEntity};
 use crate::entity::{Entity, EntityBase};
+use crate::plugin::api::events::entity::exp_bottle::ExpBottleEvent;
 use crate::server::Server;
 use lodatium_data::item::Item;
 use lodatium_data::item_stack::ItemStack;
@@ -85,18 +86,29 @@ impl EntityBase for ExperienceBottleEntity {
         let hit_pos = hit.hit_pos();
         let block_pos = BlockPos::floored(hit_pos.x, hit_pos.y, hit_pos.z);
 
-        world.sync_world_event(
-            WorldEvent::ParticlesSpellPotionSplash,
-            block_pos,
-            WATER_COLOR,
-        );
-        if !entity.silent.load(Ordering::Relaxed) {
-            world.sync_world_event(WorldEvent::SoundSpellPotionSplash, block_pos, 0);
-        }
-
         let mut rng = rand::rng();
         let xp_count = 3 + rng.random_range(0..5) + rng.random_range(0..5);
-        ExperienceOrbEntity::spawn(&world, hit_pos, xp_count);
+        let mut event = ExpBottleEvent::new(entity.entity_id, xp_count, block_pos, true);
+        if let Some(server) = world.server.upgrade() {
+            event = server.plugin_manager.fire_blocking(&server, event);
+        }
+        if event.cancelled {
+            return;
+        }
+
+        if event.show_effect {
+            world.sync_world_event(
+                WorldEvent::ParticlesSpellPotionSplash,
+                block_pos,
+                WATER_COLOR,
+            );
+            if !entity.silent.load(Ordering::Relaxed) {
+                world.sync_world_event(WorldEvent::SoundSpellPotionSplash, block_pos, 0);
+            }
+        }
+
+        let experience = u32::try_from(event.experience).unwrap_or(0);
+        ExperienceOrbEntity::spawn(&world, hit_pos, experience);
     }
 
     fn cast_any(&self) -> &dyn std::any::Any {

@@ -1,6 +1,8 @@
 use lodatium_macros::{Event, cancellable};
 
-/// An event that occurs when a sheep has its wool dyed.
+/// An event that occurs when a sheep has its wool dyed, by a player or an evoker.
+///
+/// Cancelling keeps the colour and the player's dye. `dye_color` may be changed.
 #[cancellable]
 #[derive(Event, Clone)]
 pub struct SheepDyeWoolEvent {

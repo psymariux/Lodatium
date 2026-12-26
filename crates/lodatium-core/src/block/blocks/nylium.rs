@@ -8,7 +8,7 @@ use lodatium_world::lighting::LightEngine;
 use lodatium_world::world::BlockFlags;
 use rand::RngExt;
 
-use crate::block::{BlockBehaviour, BonemealArgs, RandomTickArgs};
+use crate::block::{BlockBehaviour, BonemealArgs, RandomTickArgs, fire_block_fade};
 use crate::world::World;
 
 #[lodatium_block_from_tag("minecraft:nylium")]
@@ -39,7 +39,9 @@ impl NyliumBlock {
 impl BlockBehaviour for NyliumBlock {
     fn random_tick(&self, args: RandomTickArgs<'_>) {
         let state = args.world.get_block_state(args.position);
-        if !Self::can_be_nylium(state, args.world, args.position) {
+        if !Self::can_be_nylium(state, args.world, args.position)
+            && fire_block_fade(args.world, args.position)
+        {
             args.world.set_block_state(
                 args.position,
                 Block::NETHERRACK.default_state.id,

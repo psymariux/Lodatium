@@ -49,6 +49,10 @@ impl ItemBehaviour for EnderPearlItem {
 
         let position = player.position();
         let world = player.world();
+        let entity = Entity::new(world.clone(), position, &EntityType::ENDER_PEARL);
+        if !player.allows_projectile_launch(&stack, entity.entity_id) {
+            return;
+        }
         world.play_sound_fine(
             Sound::EntityEnderPearlThrow,
             lodatium_data::sound::SoundCategory::Neutral,
@@ -57,7 +61,6 @@ impl ItemBehaviour for EnderPearlItem {
             0.4 / (rng().random::<f32>() * 0.4 + 0.8),
         );
 
-        let entity = Entity::new(world.clone(), position, &EntityType::ENDER_PEARL);
         let pearl = EnderPearlEntity::new_shot(entity, player.get_entity());
         pearl
             .thrown

@@ -26,6 +26,7 @@ use crate::entity::EntityBase;
 use crate::entity::player::Player;
 use crate::entity::player::advancement::trigger::AdvancementTrigger;
 use crate::plugin::block::block_can_build::BlockCanBuildEvent;
+use crate::plugin::block::block_multi_place::BlockMultiPlaceEvent;
 use crate::plugin::block::block_place::BlockPlaceEvent;
 use crate::server::Server;
 use crate::world::World;
@@ -319,6 +320,20 @@ impl BlockRegistry {
                         .with_property(new_state, property)
                         .unwrap_or(new_state);
                 }
+            }
+        }
+
+        if let Some(behaviour) = self.get_lodatium_block(new_state.to_block().id)
+            && let Some(second) = behaviour.second_block(&world, &final_block_pos, new_state)
+        {
+            let event = BlockMultiPlaceEvent::new(
+                player.clone(),
+                world.clone(),
+                vec![(final_block_pos, new_state), second],
+            );
+            let event = server.plugin_manager.fire_blocking(server, event);
+            if event.cancelled || !Arc::ptr_eq(&player.world(), &world) {
+                return Ok(None);
             }
         }
 

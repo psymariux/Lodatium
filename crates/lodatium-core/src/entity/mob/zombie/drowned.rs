@@ -695,6 +695,14 @@ impl MoveToTargetPos for BeachTarget {
                 .get_block_state(&block_pos)
                 .is_side_solid(lodatium_data::BlockDirection::Up)
     }
+
+    fn may_use_target(&self, mob: &dyn Mob) -> bool {
+        let entity = mob.get_entity();
+        let world = entity.world.load();
+        !world.is_bright_outside()
+            && entity.is_in_water()
+            && entity.pos.load().y >= f64::from(world.sea_level - 3)
+    }
 }
 
 /// At night, climbs out onto a standable shore block.
@@ -717,12 +725,7 @@ impl DrownedGoToBeachGoal {
 
 impl Goal for DrownedGoToBeachGoal {
     fn can_start(&mut self, mob: &dyn Mob) -> bool {
-        let entity = mob.get_entity();
-        let world = entity.world.load();
         self.move_to_target_pos_goal.can_start(mob)
-            && !world.is_bright_outside()
-            && entity.is_in_water()
-            && entity.pos.load().y >= f64::from(world.sea_level - 3)
     }
 
     fn should_continue(&mut self, mob: &dyn Mob) -> bool {
