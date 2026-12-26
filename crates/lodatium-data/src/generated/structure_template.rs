@@ -11187,5 +11187,5 @@ pub const fn all_template_names() -> &'static [&'static str] {
 #[must_use]
 #[allow(clippy::too_many_lines, clippy::large_stack_arrays)]
 pub const fn all_embedded_datapack_names() -> &'static [&'static str] {
-    &["vanilla", "lodatium-unit-test", "pumpkin-unit-test"]
+    &["vanilla", "lodatium-unit-test"]
 }
