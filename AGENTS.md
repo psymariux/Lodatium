@@ -4,7 +4,7 @@ Notes for coding agents working on Lodatium. Humans are welcome to read it too. 
 
 ## Project state (read this first)
 
-Last updated 2026-12-24.
+Last updated 2026-12-26.
 
 - Lodatium is an independent project at `github.com/psymariux/Lodatium`, default branch `master`, one maintainer, pre-release (no published binaries or images). Attribution for the code it derives from is in `NOTICE.md`; keep it and the `LICENSE*` files.
 - **Game content is not branding.** `pumpkin`, `carved_pumpkin`, `Block::PUMPKIN`, `has_pumpkin`, `PumpkinBlock` and the snow golem's `"Pumpkin"` NBT key are vanilla Minecraft. Never rename them.
@@ -14,6 +14,7 @@ Last updated 2026-12-24.
 - **Open items:** `docs/ROADMAP.md`. None of the fixes above has been checked with a real client yet.
 - **Never overwrite data that failed to load.** An unreadable chunk or entity chunk is refused and stays on disk (vanilla regenerates it). Player data is replaced atomically, with `.dat_old` as the fallback and an unreadable file copied to `*_corrupted_*.dat`.
 - **Load testing:** measured on a 16-thread PC with bots on the same machine, 50 idle players take about 5 ms per tick; 20 fast explorers reach 41 ms and 50 to 60 go past 50 ms. Half of that is the per-chunk tick (natural spawning), a third is entities.
+- **Plugin docs** live in their own repository, `github.com/psymariux/lodatium-book`. When an event or a call changes here, update its notes there (`tools/events/`, `tools/api/`) and regenerate the reference.
 - **World format:** the native format is `loda` (`.loda`). The earlier format name is not read and there is no compatibility shim.
 
 Working on this machine or a fresh clone:

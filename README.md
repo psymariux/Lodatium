@@ -7,7 +7,7 @@ A Minecraft server written from scratch in Rust.
 [![CI](https://github.com/psymariux/Lodatium/actions/workflows/rust.yml/badge.svg)](https://github.com/psymariux/Lodatium/actions/workflows/rust.yml)
 [![License: GPL v3](https://img.shields.io/badge/License-GPLv3-yellow.svg)](LICENSE)
 
-[Build](#build-from-source) • [Configure](#configuration) • [Plugins](#plugins) • [Roadmap](docs/ROADMAP.md) • [Contributing](CONTRIBUTING.md)
+[Build](#build-from-source) • [Configure](#configuration) • [Plugins](#plugins) • [Plugin book](https://psymariux.github.io/lodatium-book/) • [Roadmap](docs/ROADMAP.md) • [Contributing](CONTRIBUTING.md)
 
 </div>
 
@@ -128,6 +128,8 @@ Put plugin files in the `plugins/` folder next to `lodatium.toml`.
 - **Native libraries** (`.so`, `.dll`, `.dylib`) are also loaded. They run with the server's full permissions, so only use ones you trust, and rebuild them for each server build.
 
 The plugin APIs are still changing.
+
+The [plugin book](https://psymariux.github.io/lodatium-book/) ([source](https://github.com/psymariux/lodatium-book)) shows how to write a plugin in Rust, Python, JavaScript, Go, Lua, C or C++, and lists every event and call.
 
 ## Tests
 

@@ -37,7 +37,8 @@ Items marked **reported** have not been reproduced or confirmed in this code bas
 8. **Water and lava placed by world generation may never start flowing** (S to M, reported). Check which fluid ticks generation schedules in `crates/lodatium-world/src/generation/`.
 9. **Worlds from other servers or older versions can load with wrong or missing blocks** (M each, reported): chunks with mixed biomes, worlds migrated from Paper, and old converted worlds. See `crates/lodatium-datafix/` and `crates/lodatium-world/src/chunk/`.
 10. **Chunks arrive slowly while the player is moving** (M to L, reported). Likely the largest performance gain a player would notice. See `crates/lodatium-core/src/net/chunk_sender.rs`.
-11. **Some plugin events are declared but never fired** (S each). About 40 event types under `crates/lodatium-core/src/plugin/api/events/` have no use elsewhere in the server. Fire them or remove them.
+11. **Four plugin events wait for missing gameplay** (S to M each): sculk catalysts blooming (`sculk-bloom`), the item a vault shows (`vault-display-item`), experience orbs merging (`experience-orb-merge`) and players putting items on armor stands (`player-armor-stand-manipulate`).
+    Next to them: the second wave of a raid can start about two seconds after the first (seen with a view distance of 2), and `/summon` reports success when a plugin refuses the vehicle.
 
 ## P3: the project itself
 
