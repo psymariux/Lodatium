@@ -11,7 +11,6 @@ use crate::chunk::{
     ChunkData, ChunkEntityData, ChunkParsingError, ChunkReadingError, ChunkSerializingError,
     ChunkWritingError,
     format::{
-        LODA_CHUNK_VERSION,
         anvil::{AnvilRegion, CHUNK_COUNT, REGION_SIZE, SingleChunkDataSerializer},
         linear::LinearV2File,
         loda::{LODA_CHUNK_MAGIC, LodaFile},
@@ -298,11 +297,6 @@ pub fn convert_region(
             remove_source,
         ),
     }
-}
-
-fn is_legacy_loda_chunk(payload: &[u8]) -> bool {
-    payload.starts_with(&LODA_CHUNK_MAGIC)
-        && payload.get(4).is_some_and(|&v| v < LODA_CHUNK_VERSION)
 }
 
 fn discover_dimension_folders(root_folder: &Path) -> Vec<PathBuf> {

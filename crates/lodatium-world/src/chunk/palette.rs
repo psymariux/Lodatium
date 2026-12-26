@@ -1075,35 +1075,6 @@ impl BlockPalette {
         }
     }
 
-    #[cfg(test)]
-    pub(crate) fn write_loda_binary(&self, out: &mut Vec<u8>) {
-        use bytes::BufMut;
-
-        match self {
-            Self::Homogeneous(id) => {
-                out.put_u8(0);
-                out.put_u16(id.as_u16());
-            }
-            Self::Heterogeneous(data) => match &data.storage {
-                PaletteStorage::Indexed(indices) => {
-                    out.put_u8(1);
-                    out.put_u16(data.palette.len() as u16);
-                    for (&id, &count) in data.palette.iter().zip(&data.counts) {
-                        out.put_u16(id.as_u16());
-                        out.put_u16(count);
-                    }
-                    out.extend_from_slice(indices.as_flattened().as_flattened());
-                }
-                PaletteStorage::Dense(cube) => {
-                    out.put_u8(2);
-                    for &id in cube.as_flattened().as_flattened() {
-                        out.put_u16(id.as_u16());
-                    }
-                }
-            },
-        }
-    }
-
     pub(crate) fn collect_loda_v4_states(
         &self,
         table: &mut Vec<BlockStateId>,
@@ -1336,36 +1307,6 @@ impl BlockPalette {
 }
 
 impl BiomePalette {
-    #[cfg(test)]
-    pub(crate) fn write_loda_binary(&self, out: &mut Vec<u8>) {
-        use bytes::BufMut;
-
-        match self {
-            Self::Homogeneous(id) => {
-                out.put_u8(0);
-                out.put_u8(*id);
-            }
-            Self::Heterogeneous(data) => {
-                out.put_u8(1);
-                out.put_u8(data.palette.len() as u8);
-                for (&id, &count) in data.palette.iter().zip(&data.counts) {
-                    out.put_u8(id);
-                    out.put_u16(count);
-                }
-                match &data.storage {
-                    PaletteStorage::Dense(cube) => {
-                        out.extend_from_slice(cube.as_flattened().as_flattened());
-                    }
-                    PaletteStorage::Indexed(indices) => {
-                        for &idx in indices.as_flattened().as_flattened() {
-                            out.put_u8(data.palette.get(idx as usize).copied().unwrap_or(0));
-                        }
-                    }
-                }
-            }
-        }
-    }
-
     pub(crate) fn collect_loda_v4_biomes(
         &self,
         table: &mut Vec<u8>,
