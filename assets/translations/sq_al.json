@@ -1,6 +1,6 @@
 {
     "commands.lodatium.version": "Lodatium %s\n",
-    "commands.lodatium.description": "Duke i fuqizuar të gjithë të hostojnë serverë Minecraft \ntë shpejtë dhe efikas.\n",
+    "commands.lodatium.description": "Një server Minecraft i shpejtë, i shkruar në Rust.\n",
     "commands.lodatium.minecraft_version": "(Minecraft %1$s, Protokolli %2$s)\n",
     "commands.lodatium.github": "[Depoja në GitHub]",
     "commands.lodatium.version.hover": "Kliko për të kopjuar versionin",

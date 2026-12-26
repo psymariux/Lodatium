@@ -522,7 +522,7 @@ mod tests {
     }
 
     // Third-party auth servers (drasl, Blessing Skin, littleskin.cn) don't send
-    // `signatureRequired`. The profile must still parse. See issue #301.
+    // `signatureRequired`. The profile must still parse.
     #[test]
     fn parses_profile_without_signature_required() {
         let json = r#"{

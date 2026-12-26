@@ -1,6 +1,6 @@
 {
     "commands.lodatium.version": "Lodatium %s\n",
-    "commands.lodatium.description": "Împuternicind tuturor posibilitatea de a găzdui servere de\nMinecraft rapide și eficiente.\n",
+    "commands.lodatium.description": "Un server de Minecraft rapid, scris în Rust.\n",
     "commands.lodatium.minecraft_version": "(Minecraft %s, Protocol %s)\n",
     "commands.lodatium.github": "[Repozitoriu Github]",
     "commands.lodatium.version.hover": "Click pentru a copia versiunea",

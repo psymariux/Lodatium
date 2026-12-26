@@ -1,6 +1,6 @@
 {
     "commands.lodatium.version": "Lodatium %s\n",
-    "commands.lodatium.description": "讓每個人都能架設高速及高效能的 Minecraft 伺服器。\n",
+    "commands.lodatium.description": "以 Rust 編寫的高速 Minecraft 伺服器。\n",
     "commands.lodatium.minecraft_version": "(Minecraft %s，協定 %s)\n",
     "commands.lodatium.github": "[GitHub 原始碼庫]",
     "commands.lodatium.version.hover": "點擊以複製版本號",

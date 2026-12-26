@@ -1,6 +1,6 @@
 {
     "commands.lodatium.version": "Lodatium %s\n",
-    "commands.lodatium.description": "Mookt dat jedermann mööglich, flinke Minecraft Server to kriegen.",
+    "commands.lodatium.description": "En flinken Minecraft Server, schreven in Rust.\n",
     "commands.lodatium.minecraft_version": "(Minecraft %1$s, Protokoll %2$s)\n",
     "commands.lodatium.github": "[GitHub-Repository]",
     "commands.lodatium.version.hover": "Drück hier, üm de Version to koperen.",

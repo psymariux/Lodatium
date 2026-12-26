@@ -921,7 +921,7 @@ pub fn register(dispatcher: &mut CommandDispatcher, registry: &PermissionRegistr
             // `insert` takes its index first, and its value/from/string sources
             // hang under that index: `insert 1 value 9` is a complete command,
             // and `insert value 9` reports the missing index instead of running
-            // with a default one (#4360).
+            // with a default one.
             let mod_node = if mod_name == "insert" {
                 literal(mod_name).then(add_modify_sources(
                     argument("index", IntegerArgumentType::any()),

@@ -228,10 +228,6 @@ impl CachedStatus {
 
 impl Default for CachedStatus {
     fn default() -> Self {
-        Self::new(
-            &BasicConfiguration::default(),
-            "A blazingly fast Lodatium server!",
-            1000,
-        )
+        Self::new(&BasicConfiguration::default(), "A Lodatium server", 1000)
     }
 }

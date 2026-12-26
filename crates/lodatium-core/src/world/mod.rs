@@ -3673,7 +3673,7 @@ impl World {
             }
 
             // FIXME: This spawn position calculation is incorrect. Should use vanilla's
-            // proper spawn position calculation (see #1381). The y-level calculation
+            // proper spawn position calculation. The y-level calculation
             // needs to account for spawn radius and find a safe spawn position.
             let chunk_pos = Vector2::new(spawn_x >> 4, spawn_z >> 4);
             default_world

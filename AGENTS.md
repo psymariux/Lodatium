@@ -15,7 +15,7 @@ Last updated 2026-12-26.
 - **Never overwrite data that failed to load.** An unreadable chunk or entity chunk is refused and stays on disk (vanilla regenerates it). Player data is replaced atomically, with `.dat_old` as the fallback and an unreadable file copied to `*_corrupted_*.dat`.
 - **Load testing:** measured on a 16-thread PC with bots on the same machine, 50 idle players take about 5 ms per tick; 20 fast explorers reach 41 ms and 50 to 60 go past 50 ms. Half of that is the per-chunk tick (natural spawning), a third is entities.
 - **Plugin docs** live in their own repository, `github.com/psymariux/lodatium-book`. When an event or a call changes here, update its notes there (`tools/events/`, `tools/api/`) and regenerate the reference.
-- **World format:** the native format is `loda` (`.loda`). The earlier format name is not read and there is no compatibility shim.
+- **World format:** the native format is `loda` (`.loda`).
 
 Working on this machine or a fresh clone:
 

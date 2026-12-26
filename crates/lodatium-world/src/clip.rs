@@ -683,7 +683,7 @@ mod tests {
         ));
         assert!(hit.is_hit());
         assert_eq!(hit.block_pos, BlockPos::new(2, 0, 0));
-        // The glass bottle consumer accepts this hit via its water fluid type (#5025).
+        // The glass bottle consumer accepts this hit via its water fluid type.
         assert!(
             Fluid::of_block_state(Block::BUBBLE_COLUMN.default_state.id)
                 .matches_type(&Fluid::WATER)

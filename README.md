@@ -72,7 +72,7 @@ address = "0.0.0.0:25565"
 online_mode = true
 max_players = 1000
 view_distance = 16
-motd = "A blazingly fast Lodatium server!"
+motd = "A Lodatium server"
 
 [networking.bedrock]
 enabled = true
@@ -142,25 +142,6 @@ cargo run -p lodatium -- --tests  # GameTests
 ```
 
 [INTEGRATION_TESTING.md](INTEGRATION_TESTING.md) explains how to write GameTests.
-
-## Upgrading from the previous name
-
-The project was renamed, and nothing is migrated automatically.
-
-- The config file is now `lodatium.toml`. The old file is ignored, so copy your settings over by hand.
-- The server's identity folder is now `.lodatium/`. Copy `identity.key` from the old folder if you want to keep the same telemetry identity.
-- Environment variables now start with `LODATIUM_`.
-- The server's own command is `/lodatium`, and its permission names and resource IDs use the `lodatium:` namespace. Update any permission setup, scripts and data packs that used the old one.
-- Plugins must be rebuilt: the WIT package and the native plugin symbols have new names.
-- Data saved under the old custom keys is not read:
-  - plugin custom data on blocks and chunks (custom data on entities carries over),
-  - items still owed to a player from a beacon payment,
-  - the link between an end crystal and the dragon respawn that was using it,
-  - the generation step of partially generated chunks, which may redo their surface and carving steps.
-
-**Worlds:** the previous native chunk format was also the default, and Lodatium does not read it. Before switching, convert such a world to Anvil with the old server (`--convert-world anvil`). If you skip this, Lodatium generates fresh terrain; the old region files stay on disk. After switching you can convert the Anvil world to the `loda` format with `--convert-world loda`.
-
-Back up your world and config before switching.
 
 ## Roadmap
 

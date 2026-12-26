@@ -1,6 +1,6 @@
 {
     "commands.lodatium.version": "Lodatium %s\n",
-    "commands.lodatium.description": "Omogućuje svima pokretanje brzih \ni učinkovitih Minecraft servera.\n",
+    "commands.lodatium.description": "Brz Minecraft server napisan u Rustu.\n",
     "commands.lodatium.minecraft_version": "(Minecraft %s, Protokol %s)\n",
     "commands.lodatium.github": "[GitHub Repozitorij]",
     "commands.lodatium.version.hover": "Klikni za kopiranje verzije",

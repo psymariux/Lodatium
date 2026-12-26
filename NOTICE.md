@@ -4,7 +4,7 @@ Lodatium is derived from **Pumpkin** (<https://github.com/Pumpkin-MC/Pumpkin>), 
 
 ## Server
 
-The server and tools are licensed under the GNU General Public License v3.0 (see [LICENSE](LICENSE)). Copyright in the original code stays with the Pumpkin contributors. Copyright in later changes belongs to the people who made them, and the Git history records both.
+The server and tools are licensed under the GNU General Public License v3.0 (see [LICENSE](LICENSE)). Copyright in the original code stays with the Pumpkin contributors, including Copyright © 2026 Aleksander Medvedev. Lodatium starts from Pumpkin commit `c61deff10fb213c108d61c22c55c8946ec143215`, and the history of that repository records who wrote what up to there. Copyright in later changes belongs to the people who made them.
 
 ## Plugin API
 

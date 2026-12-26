@@ -1,6 +1,6 @@
 {
     "commands.lodatium.version": "Lodatium %s\n",
-    "commands.lodatium.description": "Geeft iedereen de mogelijkheid om snelle \nen efficiënte Minecraft-servers te hosten.\n",
+    "commands.lodatium.description": "Een snelle Minecraft-server, geschreven in Rust.\n",
     "commands.lodatium.minecraft_version": "(Minecraft %1$s, Protocol %2$s)\n",
     "commands.lodatium.github": "[GitHub-repository]",
     "commands.lodatium.version.hover": "Klik om de versie te kopiëren",

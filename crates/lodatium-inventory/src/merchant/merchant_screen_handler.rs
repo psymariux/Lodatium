@@ -753,7 +753,7 @@ mod tests {
         assert!(player_inventory.get_stack(1).is_empty());
         assert_eq!(player_inventory.get_stack(2).item.id, Item::WOODEN_SWORD.id);
 
-        // Then reproduce #3059 by swapping that sword with the occupied slot 0.
+        // Then swap that sword with the occupied slot 0.
         handler.on_slot_click(32, 0, SlotActionType::Swap, &player);
         assert_eq!(player_inventory.get_stack(0).item.id, Item::WOODEN_SWORD.id);
         assert_eq!(

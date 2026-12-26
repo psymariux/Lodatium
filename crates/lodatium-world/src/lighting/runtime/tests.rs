@@ -474,7 +474,7 @@ async fn a_dim_emitter_keeps_the_brighter_light_reaching_its_cell() {
     assert_eq!(block_light_row(&engine, &level, 4, y, 5), before);
 }
 
-/// Upstream #3279: sky decrease read 15 below `min_y` and queued downward forever.
+/// Sky decrease read 15 below `min_y` and queued downward forever.
 /// The chunk's own section range bounds the flood, at both ends and one past them.
 #[tokio::test]
 async fn propagation_stops_at_the_world_edges() {

@@ -276,10 +276,10 @@ mod test {
 
     #[test]
     fn apply_replacement_end() {
-        let suggestion = Suggestion::without_tooltip(StringRange::between(13, 23), "fruit.");
+        let suggestion = Suggestion::without_tooltip(StringRange::between(12, 22), "fruit.");
         assert_eq!(
-            suggestion.apply("Pumpkin is a vegetable."),
-            "Pumpkin is a fruit.".to_owned()
+            suggestion.apply("Carrot is a vegetable."),
+            "Carrot is a fruit.".to_owned()
         );
     }
 

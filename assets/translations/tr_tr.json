@@ -1,6 +1,6 @@
 {
     "commands.lodatium.version": "Lodatium %s\n",
-    "commands.lodatium.description": "Herkesin hızlı ve verimli Minecraft sunucuları kurmasını sağlar.\n",
+    "commands.lodatium.description": "Rust ile yazılmış hızlı bir Minecraft sunucusu.\n",
     "commands.lodatium.minecraft_version": "(Minecraft %s, Protokol %s)\n",
     "commands.lodatium.github": "[Github Deposu]",
     "commands.lodatium.version.hover": "Sürümü kopyalamak için tıkla",

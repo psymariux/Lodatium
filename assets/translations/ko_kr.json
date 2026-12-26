@@ -1,6 +1,6 @@
 {
   "commands.lodatium.version": "Lodatium %s\n",
-  "commands.lodatium.description": "모든 사람이 빠르고 효율적인 마인크래프트 서버를 호스팅할 수 있도록 지원합니다.\n",
+  "commands.lodatium.description": "Rust로 작성된 빠른 마인크래프트 서버입니다.\n",
   "commands.lodatium.minecraft_version": "(마인크래프트 %s, 프로토콜 %s)\n",
   "commands.lodatium.github": "[깃허브 저장소]",
   "commands.lodatium.version.hover": "클릭하여 버전 복사",

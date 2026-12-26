@@ -1,6 +1,6 @@
 {
     "commands.lodatium.version": "Lodatium %s\n",
-    "commands.lodatium.description": "Помогаем каждому запускать быстрые \nи эффективные сервера в Minecraft.\n",
+    "commands.lodatium.description": "Быстрый сервер Minecraft, написанный на Rust.\n",
     "commands.lodatium.minecraft_version": "(Minecraft %s, Протокол %s)\n",
     "commands.lodatium.github": "[Github репозиторий]",
     "commands.lodatium.version.hover": "Нажмите чтобы скопировать версию",

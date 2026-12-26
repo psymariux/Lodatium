@@ -1,6 +1,6 @@
 {
     "commands.lodatium.version": "Lodatium %s\n",
-    "commands.lodatium.description": "Giúp bất cứ ai có thể host một server Minecraft nhanh và mượt.\n",
+    "commands.lodatium.description": "Một server Minecraft nhanh, viết bằng Rust.\n",
     "commands.lodatium.minecraft_version": "(Minecraft %1$s, Giao thức %2$s)\n",
     "commands.lodatium.github": "[Repositorys GitHub]",
     "commands.lodatium.version.hover": "Click để sao chép phiên bản",

@@ -1,6 +1,6 @@
 {
     "commands.lodatium.version": "Lodatium %s\n",
-    "commands.lodatium.description": "ვაძლევთ ყველას შესაძლებლობას შექმნან სწრაფი \nდა ქმედითი  Minecraft სერვერები.\n",
+    "commands.lodatium.description": "სწრაფი Minecraft სერვერი, დაწერილი Rust-ზე.\n",
     "commands.lodatium.minecraft_version": "(Minecraft %s, პროტოკოლი %s)\n",
     "commands.lodatium.github": "[Github სათავსი]",
     "commands.lodatium.version.hover": "დააჭირე, რომ დააკოპირო ვერსია",

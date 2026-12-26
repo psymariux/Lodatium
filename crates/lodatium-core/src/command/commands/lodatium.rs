@@ -3,15 +3,12 @@ use lodatium_util::text::click::ClickEvent;
 use lodatium_util::text::hover::HoverEvent;
 use lodatium_util::text::{TextComponent, color::NamedColor};
 use lodatium_util::translation::get_translation_text;
-use serde::Deserialize;
 use std::borrow::Cow;
-use std::sync::{LazyLock, Mutex};
-use std::time::{Duration, Instant};
 
 use lodatium_util::PermissionLvl;
 use lodatium_util::permission::{Permission, PermissionDefault, PermissionRegistry};
 
-use crate::command::argument_builder::{ArgumentBuilder, command, literal};
+use crate::command::argument_builder::{ArgumentBuilder, command};
 use crate::command::context::command_context::CommandContext;
 use crate::command::node::dispatcher::CommandDispatcher;
 use crate::command::node::{CommandExecutor, CommandExecutorResult};
@@ -20,92 +17,9 @@ use crate::{GIT_HASH, GIT_HASH_FULL};
 const DESCRIPTION: &str = "Display information about Lodatium.";
 const PERMISSION: &str = "lodatium:command.lodatium";
 
-const CACHE_DURATION: Duration = Duration::from_hours(24);
-const HTTP_TIMEOUT: Duration = Duration::from_secs(10);
-
 struct Executor;
-struct ContributorsExecutor;
 
 const CARGO_PKG_VERSION: &str = env!("CARGO_PKG_VERSION");
-
-#[derive(Deserialize, Clone)]
-struct Contributor {
-    login: String,
-}
-
-#[derive(Clone)]
-struct ContributorCache {
-    fetched_at: Instant,
-    data: Vec<Contributor>,
-}
-
-static CONTRIBUTORS_CACHE: LazyLock<Mutex<Option<ContributorCache>>> =
-    LazyLock::new(|| Mutex::new(None));
-
-#[cfg(test)]
-fn fetch_all_contributors_cached() -> Vec<Contributor> {
-    if let Ok(guard) = CONTRIBUTORS_CACHE.lock()
-        && let Some(cache) = guard.as_ref()
-        && cache.fetched_at.elapsed() < CACHE_DURATION
-    {
-        return cache.data.clone();
-    }
-
-    Vec::new()
-}
-
-async fn fetch_all_contributors() -> Vec<Contributor> {
-    let client = lodatium_auth::client_builder()
-        .user_agent("Lodatium")
-        .timeout(HTTP_TIMEOUT)
-        .build()
-        .unwrap_or_default();
-
-    let mut all_contributors = Vec::new();
-    let mut next_url = Some(
-        "https://api.github.com/repos/psymariux/Lodatium/contributors?per_page=100".to_string(),
-    );
-
-    while let Some(url) = next_url {
-        let response = client.get(&url).send().await;
-
-        match response {
-            Ok(res) => {
-                let link_header = res
-                    .headers()
-                    .get("link")
-                    .and_then(|s| s.to_str().ok())
-                    .map(String::from);
-
-                if let Ok(contributors) = res.json::<Vec<Contributor>>().await {
-                    all_contributors.extend(contributors);
-                } else {
-                    break;
-                }
-
-                next_url = link_header.as_deref().and_then(extract_next_url);
-            }
-            Err(_) => break,
-        }
-    }
-
-    if all_contributors.is_empty() {
-        return vec![];
-    }
-
-    all_contributors
-}
-
-fn extract_next_url(header: &str) -> Option<String> {
-    header
-        .split(',')
-        .find(|part| part.contains("rel=\"next\""))
-        .and_then(|part| {
-            let start = part.find('<')? + 1;
-            let end = part.find('>')?;
-            Some(part[start..end].to_string())
-        })
-}
 
 impl CommandExecutor for Executor {
     fn execute(&self, context: &CommandContext) -> CommandExecutorResult {
@@ -126,7 +40,7 @@ impl CommandExecutor for Executor {
         msg = msg.add_child(
             TextComponent::text(version_translation.clone())
                 .hover_event(HoverEvent::show_text(TextComponent::text(format!(
-                    "Commit: {GIT_HASH_FULL}\n\nClick to copy version\nRun /lodatium contributors to see all contributors"
+                    "Commit: {GIT_HASH_FULL}\n\nClick to copy version"
                 ))))
                 .click_event(ClickEvent::CopyToClipboard {
                     value: Cow::from(version_translation.replace('\n', "")),
@@ -193,95 +107,9 @@ impl CommandExecutor for Executor {
                 .underlined(),
         );
 
-        msg = msg.add_child(TextComponent::text("  "));
-
-        msg = msg.add_child(
-            TextComponent::text("[Contributors]")
-                .click_event(ClickEvent::RunCommand {
-                    command: Cow::from("/lodatium contributors"),
-                })
-                .hover_event(HoverEvent::show_text(TextComponent::text(
-                    "Click to run /lodatium contributors",
-                )))
-                .color_named(NamedColor::Yellow)
-                .bold()
-                .underlined(),
-        );
-
         context.source.send_message(msg);
 
         Ok(1)
-    }
-}
-
-fn format_contributors_message(contributors: &[Contributor]) -> TextComponent {
-    if contributors.is_empty() {
-        return TextComponent::text("Unable to load contributors.").color_named(NamedColor::Red);
-    }
-
-    let count = contributors.len();
-    let contributor_names = contributors
-        .iter()
-        .map(|c| c.login.as_str())
-        .collect::<Vec<_>>()
-        .join(", ");
-
-    TextComponent::text(format!("Lodatium Contributors ({count}):\n"))
-        .color_named(NamedColor::Green)
-        .bold()
-        .add_child(
-            TextComponent::text(contributor_names)
-                .gradient_named(&[NamedColor::DarkGreen, NamedColor::Green]),
-        )
-}
-
-impl CommandExecutor for ContributorsExecutor {
-    fn execute(&self, context: &CommandContext) -> CommandExecutorResult {
-        let cached = CONTRIBUTORS_CACHE.lock().ok().and_then(|g| g.clone());
-
-        if let Some(cache) = &cached {
-            context
-                .source
-                .send_message(format_contributors_message(&cache.data));
-            if cache.fetched_at.elapsed() < CACHE_DURATION {
-                return Ok(cache.data.len() as i32);
-            }
-        } else {
-            context.source.send_message(
-                TextComponent::text("Fetching Lodatium contributors...")
-                    .color_named(NamedColor::Gray),
-            );
-        }
-
-        let rt_handle = context
-            .source
-            .server
-            .as_ref()
-            .map(|s| s.runtime.clone())
-            .or_else(|| tokio::runtime::Handle::try_current().ok());
-
-        if let Some(handle) = rt_handle {
-            let source = context.source.clone();
-            let has_stale = cached.is_some();
-            handle.spawn(async move {
-                let contributors = fetch_all_contributors().await;
-
-                if !contributors.is_empty()
-                    && let Ok(mut guard) = CONTRIBUTORS_CACHE.lock()
-                {
-                    *guard = Some(ContributorCache {
-                        fetched_at: Instant::now(),
-                        data: contributors.clone(),
-                    });
-                }
-
-                if !has_stale {
-                    source.send_message(format_contributors_message(&contributors));
-                }
-            });
-        }
-
-        Ok(cached.map_or(0, |c| c.data.len() as i32))
     }
 }
 
@@ -295,36 +123,7 @@ pub fn register(dispatcher: &mut CommandDispatcher, registry: &PermissionRegistr
     dispatcher.register_with_aliases(
         command("lodatium", DESCRIPTION)
             .requires(PERMISSION)
-            .then(literal("contributors").executes(ContributorsExecutor))
             .executes(Executor),
         &["version"],
     );
-}
-
-#[cfg(test)]
-mod test {
-    use super::*;
-
-    #[test]
-    fn cache_duration_is_24_hours() {
-        assert_eq!(CACHE_DURATION, Duration::from_hours(24));
-    }
-
-    #[test]
-    fn contributor_cache_updates_and_retrieves() {
-        let mut guard = CONTRIBUTORS_CACHE
-            .lock()
-            .unwrap_or_else(std::sync::PoisonError::into_inner);
-        *guard = Some(ContributorCache {
-            fetched_at: Instant::now(),
-            data: vec![Contributor {
-                login: "test_user".to_string(),
-            }],
-        });
-        drop(guard);
-
-        let contributors = fetch_all_contributors_cached();
-        assert_eq!(contributors.len(), 1);
-        assert_eq!(contributors[0].login, "test_user");
-    }
 }
