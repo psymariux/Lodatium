@@ -1,0 +1,10 @@
+{
+    "commands.lodatium.version": "Lodatium %s\n",
+    "commands.lodatium.description": "Herkesin hızlı ve verimli Minecraft sunucuları kurmasını sağlar.\n",
+    "commands.lodatium.minecraft_version": "(Minecraft %s, Protokol %s)\n",
+    "commands.lodatium.github": "[Github Deposu]",
+    "commands.lodatium.version.hover": "Sürümü kopyalamak için tıkla",
+    "commands.lodatium.description.hover": "Açıklamayı kopyalamak için tıkla",
+    "commands.lodatium.minecraft_version.hover": "Minecraft sürümünü kopyalamak için tıkla",
+    "commands.lodatium.github.hover": "Depoyu açmak için tıkla."
+}

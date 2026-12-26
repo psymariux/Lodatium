@@ -1,0 +1,10 @@
+{
+    "commands.lodatium.version": "Lodatium %s\n",
+    "commands.lodatium.description": "Giúp bất cứ ai có thể host một server Minecraft nhanh và mượt.\n",
+    "commands.lodatium.minecraft_version": "(Minecraft %1$s, Giao thức %2$s)\n",
+    "commands.lodatium.github": "[Repositorys GitHub]",
+    "commands.lodatium.version.hover": "Click để sao chép phiên bản",
+    "commands.lodatium.description.hover": "Click để sao chép mô tả",
+    "commands.lodatium.minecraft_version.hover": "Click để sao chép phiên bản Minecraft",
+    "commands.lodatium.github.hover": "Click để mở repository."
+}

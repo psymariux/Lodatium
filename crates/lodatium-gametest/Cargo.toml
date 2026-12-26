@@ -1,0 +1,24 @@
+[package]
+name = "lodatium-gametest"
+version.workspace = true
+description = "Minecraft GameTest framework for Lodatium."
+edition.workspace = true
+rust-version.workspace = true
+license.workspace = true
+
+[dependencies]
+async-trait.workspace = true
+lodatium-data = { workspace = true, features = ["block"] }
+lodatium-macros.workspace = true
+lodatium-nbt.workspace = true
+lodatium-util.workspace = true
+lodatium-world.workspace = true
+serde.workspace = true
+serde_json.workspace = true
+thiserror.workspace = true
+
+[dev-dependencies]
+tokio = { workspace = true, features = ["rt", "macros"] }
+
+[lints]
+workspace = true

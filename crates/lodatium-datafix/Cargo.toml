@@ -1,0 +1,13 @@
+[package]
+name = "lodatium-datafix"
+version.workspace = true
+edition.workspace = true
+rust-version.workspace = true
+license.workspace = true
+
+[dependencies]
+lodatium-data = { workspace = true, features = ["default"] }
+lodatium-nbt.workspace = true
+
+[lints]
+workspace = true

@@ -1,0 +1,10 @@
+{
+    "commands.lodatium.version": "Lodatium %s\n",
+    "commands.lodatium.description": "Duke i fuqizuar të gjithë të hostojnë serverë Minecraft \ntë shpejtë dhe efikas.\n",
+    "commands.lodatium.minecraft_version": "(Minecraft %1$s, Protokolli %2$s)\n",
+    "commands.lodatium.github": "[Depoja në GitHub]",
+    "commands.lodatium.version.hover": "Kliko për të kopjuar versionin",
+    "commands.lodatium.description.hover": "Kliko për të kopjuar përshkrimin",
+    "commands.lodatium.minecraft_version.hover": "Kliko për të kopjuar versionin e Minecraft",
+    "commands.lodatium.github.hover": "Kliko për të hapur depon."
+}

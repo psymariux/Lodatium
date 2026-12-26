@@ -1,0 +1,10 @@
+{
+    "commands.lodatium.version": "Lodatium %s\n",
+    "commands.lodatium.description": "Geeft iedereen de kracht om snelle \nen efficiënte Minecraft-servers te hosten.\n",
+    "commands.lodatium.minecraft_version": "(Minecraft %1$s, Protocol %2$s)\n",
+    "commands.lodatium.github": "[GitHub-repository]",
+    "commands.lodatium.version.hover": "Klik om de versie te kopiëren",
+    "commands.lodatium.description.hover": "Klik om de beschrijving te kopiëren",
+    "commands.lodatium.minecraft_version.hover": "Klik om de Minecraft-versie te kopiëren",
+    "commands.lodatium.github.hover": "Klik om de repository te openen."
+}

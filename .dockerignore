@@ -1,0 +1,17 @@
+# The image builds from source. Keep build output and local server files out of the context.
+.git
+target
+assets/datapack
+data
+world
+plugins
+logs
+crash-reports
+gametestserver
+lodatium.toml
+nethernet-key.der
+.lodatium
+.env
+.env.*
+# The Rust image already has a stable toolchain.
+rust-toolchain.toml

@@ -1,0 +1,10 @@
+{
+    "commands.lodatium.version": "Lodatium %s\n",
+    "commands.lodatium.description": "Допомагаємо кожному запускати швидкі \nта ефективні сервери в Minecraft.\n",
+    "commands.lodatium.minecraft_version": "(Minecraft %s, Протокол %s)\n",
+    "commands.lodatium.github": "[Github репозиторій]",
+    "commands.lodatium.version.hover": "Натисніть щоб скопіювати версію",
+    "commands.lodatium.description.hover": "Натисніть щоб скопіювати опис",
+    "commands.lodatium.minecraft_version.hover": "Натисніть щоб скопіювати версію Minecraft",
+    "commands.lodatium.github.hover": "Натисніть щоб відкрити репозиторій."
+}

@@ -1,0 +1,17 @@
+# Notice
+
+Lodatium is derived from **Pumpkin** (<https://github.com/Pumpkin-MC/Pumpkin>), a Minecraft server written in Rust by the Pumpkin contributors. Lodatium has been modified from that work since 2026-12-24. It is a separate project: it is not maintained, endorsed or supported by the Pumpkin project, so please do not report Lodatium problems to them.
+
+## Server
+
+The server and tools are licensed under the GNU General Public License v3.0 (see [LICENSE](LICENSE)). Copyright in the original code stays with the Pumpkin contributors. Copyright in later changes belongs to the people who made them, and the Git history records both.
+
+## Plugin API
+
+The `lodatium-plugin-api` and `lodatium-plugin-wit` crates are derived from `pumpkin-plugin-api` and `pumpkin-plugin-wit`. They remain licensed under MIT OR Apache-2.0, with their original copyright lines ("Copyright (c) 2024-2026 Pumpkin Contributors"). The license files are kept unchanged in each crate, including `LICENSE-MIT-MICROSOFT` in `lodatium-plugin-wit`.
+
+## Game data
+
+The game data in `assets/` was produced with the Pumpkin Extractor (<https://github.com/Pumpkin-MC/Extractor>), a mod that dumps data from the running game. Lodatium does not maintain its own extractor yet.
+
+Third-party data and its terms are listed in [assets/NOTICE.md](assets/NOTICE.md).

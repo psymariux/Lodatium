@@ -1,0 +1,10 @@
+{
+    "commands.lodatium.version": "Lodatium %s\n",
+    "commands.lodatium.description": "Omogućuje svima pokretanje brzih \ni učinkovitih Minecraft servera.\n",
+    "commands.lodatium.minecraft_version": "(Minecraft %s, Protokol %s)\n",
+    "commands.lodatium.github": "[GitHub Repozitorij]",
+    "commands.lodatium.version.hover": "Klikni za kopiranje verzije",
+    "commands.lodatium.description.hover": "Klikni za kopiranje opisa",
+    "commands.lodatium.minecraft_version.hover": "Klikni za kopiranje Minecraft verzije",
+    "commands.lodatium.github.hover": "Klikni za otvaranje repozitorija."
+}

@@ -1,0 +1,10 @@
+{
+    "commands.lodatium.version": "Lodatium %s\n",
+    "commands.lodatium.description": "Împuternicind tuturor posibilitatea de a găzdui servere de\nMinecraft rapide și eficiente.\n",
+    "commands.lodatium.minecraft_version": "(Minecraft %s, Protocol %s)\n",
+    "commands.lodatium.github": "[Repozitoriu Github]",
+    "commands.lodatium.version.hover": "Click pentru a copia versiunea",
+    "commands.lodatium.description.hover": "Click pentru a copia descrierea",
+    "commands.lodatium.minecraft_version.hover": "Click pentru a copia versiunea Minecraft",
+    "commands.lodatium.github.hover": "Click pentru a deschide repozitoriul."
+}

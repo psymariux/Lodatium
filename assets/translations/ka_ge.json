@@ -1,0 +1,10 @@
+{
+    "commands.lodatium.version": "Lodatium %s\n",
+    "commands.lodatium.description": "ვაძლევთ ყველას შესაძლებლობას შექმნან სწრაფი \nდა ქმედითი  Minecraft სერვერები.\n",
+    "commands.lodatium.minecraft_version": "(Minecraft %s, პროტოკოლი %s)\n",
+    "commands.lodatium.github": "[Github სათავსი]",
+    "commands.lodatium.version.hover": "დააჭირე, რომ დააკოპირო ვერსია",
+    "commands.lodatium.description.hover": "დააჭირე, რომ დააკოპირო აღწერილობა",
+    "commands.lodatium.minecraft_version.hover": "დააჭირე, რომ დააკოპირო Minecraft ვერსია",
+    "commands.lodatium.github.hover": "დააჭირე, რომ გახსნა სათავსი."
+}

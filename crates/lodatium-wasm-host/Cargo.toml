@@ -1,0 +1,62 @@
+[package]
+name = "lodatium-wasm-host"
+version.workspace = true
+description = "WebAssembly plugin host for the Lodatium server."
+edition.workspace = true
+rust-version.workspace = true
+license.workspace = true
+
+[lib]
+doctest = false
+
+[dependencies]
+lodatium-core.workspace = true
+lodatium-native-wit.workspace = true
+lodatium-plugin-runtime.workspace = true
+tokio = { workspace = true, features = [
+    "fs",
+    "macros",
+    "rt-multi-thread",
+    "sync",
+    "time",
+] }
+tracing.workspace = true
+wasmtime = { workspace = true }
+wasmtime-wasi = { workspace = true }
+wasmtime-wasi-http = { workspace = true }
+
+lodatium-config.workspace = true
+lodatium-data = { workspace = true, features = ["default"] }
+lodatium-inventory.workspace = true
+lodatium-macros.workspace = true
+lodatium-nbt.workspace = true
+lodatium-protocol = { workspace = true, features = ["default"] }
+lodatium-util.workspace = true
+lodatium-world.workspace = true
+bytes.workspace = true
+crossbeam.workspace = true
+flate2.workspace = true
+rustc-hash.workspace = true
+rand.workspace = true
+serde_json.workspace = true
+sysinfo.workspace = true
+time = { workspace = true, features = ["parsing", "macros", "local-offset"] }
+uuid.workspace = true
+wasmparser.workspace = true
+ed25519-dalek.workspace = true
+hex.workspace = true
+hyper = { workspace = true }
+postcard = { workspace = true }
+serde.workspace = true
+thiserror.workspace = true
+tracing-serde-structured = { workspace = true }
+wasm-encoder.workspace = true
+
+[dev-dependencies]
+wasmtime = { workspace = true, features = ["wat"] }
+tempfile.workspace = true
+wasm-encoder.workspace = true
+tokio = { workspace = true, features = ["test-util"] }
+
+[lints]
+workspace = true

@@ -1,0 +1,115 @@
+<svg xmlns="http://www.w3.org/2000/svg" xmlns:xlink="http://www.w3.org/1999/xlink" viewBox="0 0 512 512" width="512" height="512" role="img" aria-label="Lodatium heraldic cartoon sun mark">
+  <defs>
+    <!-- Hand-drawn organic sun disc path for clipping interior cel-shading -->
+    <clipPath id="sunA-disc-clip">
+      <path d="M 256 123 C 332 122, 391 180, 390 255 C 389 332, 331 390, 255 389 C 179 388, 122 332, 123 257 C 124 181, 181 124, 256 123 Z"/>
+    </clipPath>
+
+    <!-- Reusable hand-drawn pointed rays (2 slightly distinct organic shapes) -->
+    <g id="pointed-ray-1">
+      <path d="M 226 138 C 229 98, 241 54, 255 17 C 269 53, 281 97, 285 138 Z" fill="#FFCA28"/>
+      <path d="M 255 24 C 266 57, 276 96, 280 135 L 254 135 C 256 97, 256 59, 255 24 Z" fill="#F59B1A"/>
+      <path d="M 231 135 C 246 123, 266 123, 280 135 Z" fill="#F47A1F"/>
+      <path d="M 244 68 C 247 54, 251 44, 252 47 C 254 50, 250 67, 247 79 C 245 84, 241 80, 244 68 Z" fill="#FFF6D6" opacity="0.88"/>
+      <path d="M 226 138 C 229 98, 241 54, 255 17 C 269 53, 281 97, 285 138 Z" fill="none" stroke="#3D160B" stroke-width="11.5" stroke-linejoin="round" stroke-linecap="round"/>
+    </g>
+
+    <g id="pointed-ray-2">
+      <path d="M 227 137 C 232 95, 243 53, 257 19 C 270 55, 282 96, 286 137 Z" fill="#FFCA28"/>
+      <path d="M 257 26 C 268 59, 278 96, 281 134 L 256 134 C 257 96, 258 59, 257 26 Z" fill="#F59B1A"/>
+      <path d="M 232 134 C 247 122, 267 122, 281 134 Z" fill="#F47A1F"/>
+      <path d="M 245 72 C 248 58, 252 47, 254 50 C 255 53, 251 70, 248 82 C 246 87, 243 83, 245 72 Z" fill="#FFF6D6" opacity="0.85"/>
+      <path d="M 227 137 C 232 95, 243 53, 257 19 C 270 55, 282 96, 286 137 Z" fill="none" stroke="#3D160B" stroke-width="11.5" stroke-linejoin="round" stroke-linecap="round"/>
+    </g>
+
+    <!-- Reusable hand-drawn wavy heraldic flame rays (2 organic variations) -->
+    <g id="wavy-ray-1">
+      <path d="M 230 138 C 213 114, 214 95, 236 78 C 256 62, 260 44, 251 22 C 278 44, 280 68, 262 86 C 246 102, 255 119, 282 138 Z" fill="#F47A1F"/>
+      <path d="M 253 29 C 273 48, 274 68, 258 85 C 244 100, 251 118, 275 135 L 255 135 C 242 117, 238 100, 252 84 C 266 67, 266 49, 253 29 Z" fill="#D95814"/>
+      <path d="M 235 131 C 222 113, 223 97, 240 81 C 255 68, 259 53, 255 39 C 258 54, 252 70, 242 84 C 231 98, 233 114, 243 131 Z" fill="#FFCA28"/>
+      <path d="M 227 107 C 225 99, 229 91, 234 88 C 236 90, 232 100, 232 107 C 231 111, 228 111, 227 107 Z" fill="#FFF6D6" opacity="0.82"/>
+      <path d="M 230 138 C 213 114, 214 95, 236 78 C 256 62, 260 44, 251 22 C 278 44, 280 68, 262 86 C 246 102, 255 119, 282 138 Z" fill="none" stroke="#3D160B" stroke-width="11" stroke-linejoin="round" stroke-linecap="round"/>
+    </g>
+
+    <g id="wavy-ray-2">
+      <path d="M 231 138 C 215 116, 215 97, 237 79 C 257 63, 262 45, 253 24 C 279 45, 281 69, 263 87 C 248 103, 256 119, 283 138 Z" fill="#F47A1F"/>
+      <path d="M 255 31 C 274 49, 275 69, 259 86 C 246 101, 252 118, 276 135 L 257 135 C 244 118, 240 100, 254 84 C 268 68, 268 50, 255 31 Z" fill="#D95814"/>
+      <path d="M 236 131 C 224 114, 224 98, 241 82 C 256 69, 260 54, 256 41 C 259 55, 253 71, 243 85 C 233 99, 234 114, 244 131 Z" fill="#FFCA28"/>
+      <path d="M 229 109 C 227 101, 231 93, 236 90 C 238 92, 234 101, 234 109 C 233 113, 230 113, 229 109 Z" fill="#FFF6D6" opacity="0.78"/>
+      <path d="M 231 138 C 215 116, 215 97, 237 79 C 257 63, 262 45, 253 24 C 279 45, 281 69, 263 87 C 248 103, 256 119, 283 138 Z" fill="none" stroke="#3D160B" stroke-width="11" stroke-linejoin="round" stroke-linecap="round"/>
+    </g>
+  </defs>
+
+  <!-- 12 Alternating Heraldic Rays (6 wavy orange + 6 pointed gold) -->
+  <g id="rays">
+    <!-- 6 Wavy flame rays at odd clock hours (1, 3, 5, 7, 9, 11) -->
+    <use href="#wavy-ray-1" xlink:href="#wavy-ray-1" transform="rotate(30 256 256)"/>
+    <use href="#wavy-ray-1" xlink:href="#wavy-ray-1" transform="rotate(90 256 256)"/>
+    <use href="#wavy-ray-1" xlink:href="#wavy-ray-1" transform="rotate(150 256 256)"/>
+    <use href="#wavy-ray-1" xlink:href="#wavy-ray-1" transform="rotate(210 256 256)"/>
+    <use href="#wavy-ray-1" xlink:href="#wavy-ray-1" transform="rotate(270 256 256)"/>
+    <use href="#wavy-ray-1" xlink:href="#wavy-ray-1" transform="rotate(330 256 256)"/>
+
+    <!-- 6 Pointed straight rays at even clock hours (12, 2, 4, 6, 8, 10) -->
+    <use href="#pointed-ray-1" xlink:href="#pointed-ray-1" transform="rotate(0 256 256)"/>
+    <use href="#pointed-ray-1" xlink:href="#pointed-ray-1" transform="rotate(60 256 256)"/>
+    <use href="#pointed-ray-1" xlink:href="#pointed-ray-1" transform="rotate(120 256 256)"/>
+    <use href="#pointed-ray-1" xlink:href="#pointed-ray-1" transform="rotate(180 256 256)"/>
+    <use href="#pointed-ray-1" xlink:href="#pointed-ray-1" transform="rotate(240 256 256)"/>
+    <use href="#pointed-ray-1" xlink:href="#pointed-ray-1" transform="rotate(300 256 256)"/>
+  </g>
+
+  <!-- Chunky Round Cartoon Sun Body with Cel-Shading and Glossy Highlights -->
+  <g id="sun-body">
+    <g clip-path="url(#sunA-disc-clip)">
+      <!-- Primary sun gold fill -->
+      <rect x="112" y="112" width="288" height="288" fill="#FFCA28"/>
+
+      <!-- Soft warm amber lower-right crescent -->
+      <path d="M 358 148 C 398 198, 400 282, 355 344 C 308 402, 214 405, 160 356 C 216 376, 290 364, 332 315 C 367 273, 376 205, 358 148 Z" fill="#F7AB1D"/>
+
+      <!-- Bold cartoon warm-orange shadow rim (echoing reference style) -->
+      <path d="M 368 178 C 402 228, 396 306, 348 354 C 302 396, 224 402, 174 366 C 228 380, 296 368, 336 325 C 369 289, 381 232, 368 178 Z" fill="#F47A1F"/>
+
+      <!-- Deep burnt-orange bottom rim kiss -->
+      <path d="M 366 268 C 364 316, 330 360, 282 378 C 254 388, 224 388, 200 380 C 252 386, 310 366, 344 328 C 358 311, 364 290, 366 268 Z" fill="#E06115"/>
+
+      <!-- Subtle sunlit top-left warm glow -->
+      <path d="M 134 254 C 132 188, 182 132, 250 130 C 284 129, 314 140, 334 156 C 296 146, 246 149, 204 176 C 166 200, 146 232, 134 254 Z" fill="#FFE066" opacity="0.72"/>
+
+      <!-- Glossy upper-left cream pill highlight + specular dot -->
+      <path d="M 160 197 C 169 178, 184 162, 202 153 C 209 150, 214 158, 208 166 C 194 176, 182 189, 175 204 C 170 212, 156 206, 160 197 Z" fill="#FFF6D6" opacity="0.94"/>
+      <circle cx="155" cy="223" r="8.5" fill="#FFF6D6" opacity="0.92"/>
+
+      <!-- Reflected lower-right glossy cream crescent + dot -->
+      <path d="M 353 302 C 346 322, 333 339, 315 351 C 308 356, 302 348, 307 341 C 321 329, 332 315, 339 299 C 343 291, 356 294, 353 302 Z" fill="#FFECBA" opacity="0.86"/>
+      <circle cx="360" cy="280" r="6" fill="#FFECBA" opacity="0.84"/>
+    </g>
+
+    <!-- Thick wobbly hand-drawn deep red-brown outline -->
+    <path d="M 256 123 C 332 122, 391 180, 390 255 C 389 332, 331 390, 255 389 C 179 388, 122 332, 123 257 C 124 181, 181 124, 256 123 Z" fill="none" stroke="#3D160B" stroke-width="13.5" stroke-linejoin="round" stroke-linecap="round"/>
+  </g>
+
+  <!-- Compact Minecraft-like Blocky Pixel Face (jolly knight's tabard sun, gentle playful tilt) -->
+  <g id="pixel-face" transform="translate(256 260) scale(1.22) translate(-256 -256)">
+    <!-- Subtle warm-sienna heraldic pixel brows -->
+    <rect x="214" y="211" width="24" height="10" rx="1.5" fill="#9A3612"/>
+    <rect x="274" y="211" width="24" height="10" rx="1.5" fill="#9A3612"/>
+
+    <!-- Bold chunky dark pixel eyes -->
+    <rect x="214" y="235" width="24" height="24" rx="1.5" fill="#2B0D06"/>
+    <rect x="274" y="235" width="24" height="24" rx="1.5" fill="#2B0D06"/>
+
+    <!-- Warm rosy heraldic pixel cheeks -->
+    <rect x="190" y="259" width="24" height="12" rx="1.5" fill="#EE631F"/>
+    <rect x="298" y="259" width="24" height="12" rx="1.5" fill="#EE631F"/>
+
+    <!-- Tiny naive medieval pixel button nose -->
+    <rect x="250" y="259" width="12" height="12" rx="1.5" fill="#E06517"/>
+
+    <!-- Broad jolly upturned pixel smile -->
+    <rect x="214" y="271" width="12" height="12" rx="1.5" fill="#2B0D06"/>
+    <rect x="286" y="271" width="12" height="12" rx="1.5" fill="#2B0D06"/>
+    <rect x="226" y="283" width="60" height="12" rx="1.5" fill="#2B0D06"/>
+  </g>
+</svg>

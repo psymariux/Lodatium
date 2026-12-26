@@ -1,0 +1,10 @@
+{
+    "commands.lodatium.version": "Lodatium %s\n",
+    "commands.lodatium.description": "Mookt dat jedermann mööglich, flinke Minecraft Server to kriegen.",
+    "commands.lodatium.minecraft_version": "(Minecraft %1$s, Protokoll %2$s)\n",
+    "commands.lodatium.github": "[GitHub-Repository]",
+    "commands.lodatium.version.hover": "Drück hier, üm de Version to koperen.",
+    "commands.lodatium.description.hover": "Drück hier, üm de Version to koperen.",
+    "commands.lodatium.minecraft_version.hover": "Drück hier, üm de Minecraft-Version to koperen.",
+    "commands.lodatium.github.hover": "Drück hier, üm de GitHub-Repository to opdoon."
+}

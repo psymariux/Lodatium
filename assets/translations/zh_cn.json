@@ -1,0 +1,10 @@
+{
+    "commands.lodatium.version": "Lodatium %s\n",
+    "commands.lodatium.description": "让每个人都能搭建快速且高效的 Minecraft 服务器。\n",
+    "commands.lodatium.minecraft_version": "(Minecraft %s，协议 %s)\n",
+    "commands.lodatium.github": "[GitHub 仓库]",
+    "commands.lodatium.version.hover": "点击复制版本号",
+    "commands.lodatium.description.hover": "点击复制描述",
+    "commands.lodatium.minecraft_version.hover": "点击复制 Minecraft 版本",
+    "commands.lodatium.github.hover": "点击打开仓库。"
+}

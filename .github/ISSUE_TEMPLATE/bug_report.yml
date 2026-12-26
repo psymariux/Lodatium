@@ -1,0 +1,60 @@
+name: "Bug Report"
+description: "File a bug report to help us improve"
+labels: ["bug"]
+body:
+  - type: checkboxes
+    id: duplicate
+    attributes:
+      label: "Before Submitting"
+      options:
+        - label: "I have searched existing issues and confirmed this is not a duplicate."
+          required: true
+
+  - type: dropdown
+    id: edition
+    attributes:
+      label: "Minecraft Edition"
+      description: "Which edition of Minecraft does this bug affect?"
+      options:
+        - "Java Edition"
+        - "Bedrock Edition"
+        - "Both / Crossplay"
+    validations:
+      required: true
+
+  - type: input
+    id: version
+    attributes:
+      label: "Server Version / Commit"
+      description: "Run `/lodatium` and paste the version and commit, or give the commit you built."
+      placeholder: "e.g., 0.3.0+26.4.1-26.70, commit 1a2b3c4"
+    validations:
+      required: true
+
+  - type: input
+    id: os
+    attributes:
+      label: "Operating System"
+      placeholder: "e.g., Windows 11, Ubuntu 22.04, macOS"
+    validations:
+      required: true
+
+  - type: textarea
+    id: description
+    attributes:
+      label: "Bug Description & Expected Behavior"
+      description: "What is currently happening, and what did you expect to happen instead?"
+    validations:
+      required: true
+
+  - type: textarea
+    id: to-reproduce
+    attributes:
+      label: "Steps to Reproduce"
+      description: "Please provide a clear, step-by-step list to replicate the issue."
+      placeholder: |
+        1. Go to...
+        2. Click on...
+        3. See error...
+    validations:
+      required: true
