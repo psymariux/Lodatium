@@ -183,6 +183,9 @@ pub fn get_test_instance_json(path: &str) -> Option<&'static str> {
         "lodatium:daylight_detector_normal_and_inverted_signal" => Some(include_str!(
             "../../../../assets/tests/datapacks/lodatium-unit-test/data/lodatium/test_instance/daylight_detector_normal_and_inverted_signal.json"
         )),
+        "lodatium:decorated_pot_contents" => Some(include_str!(
+            "../../../../assets/tests/datapacks/lodatium-unit-test/data/lodatium/test_instance/decorated_pot_contents.json"
+        )),
         "lodatium:detector_rail_activates_on_chest_minecart" => Some(include_str!(
             "../../../../assets/tests/datapacks/lodatium-unit-test/data/lodatium/test_instance/detector_rail_activates_on_chest_minecart.json"
         )),
@@ -1088,6 +1091,7 @@ pub const fn all_test_instance_names() -> &'static [&'static str] {
         "lodatium:creaking_accepts_protected_hits",
         "lodatium:creeper_should_run_from_cat",
         "lodatium:daylight_detector_normal_and_inverted_signal",
+        "lodatium:decorated_pot_contents",
         "lodatium:detector_rail_activates_on_chest_minecart",
         "lodatium:detector_rail_minecart",
         "lodatium:detector_rail_powers_adjacent_powered_rail",

@@ -1,6 +1,7 @@
 #[allow(clippy::wildcard_imports)]
 use super::*;
 use crate::item::registry::should_try_block_placement;
+use lodatium_data::item::Item;
 use lodatium_data::tag::{self, Taggable};
 use lodatium_protocol::bedrock::server::inventory_transaction::HandSlot;
 
@@ -224,7 +225,10 @@ impl BedrockClient {
                             )
                         };
                         if let Some(used_stack) = used() {
-                            if before_use.is_damageable() && used_stack.is_empty() {
+                            if before_use.is_damageable()
+                                && used_stack.is_empty()
+                                && held_item.item == &Item::AIR
+                            {
                                 player.increment_stat(
                                     lodatium_data::statistic::StatisticCategory::Broken,
                                     i32::from(before_use.item.id),
