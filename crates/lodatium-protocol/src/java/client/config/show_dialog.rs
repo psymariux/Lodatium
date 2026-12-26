@@ -24,8 +24,12 @@ impl ClientPacket for CConfigShowDialog<'_> {
         mut write: impl std::io::Write,
         version: &JavaMinecraftVersion,
     ) -> Result<(), crate::ser::WritingError> {
-        self.dialog
-            .write(&mut write, |w, dialog| dialog.write_packet_data(w, version))?;
-        Ok(())
+        // The configuration packet has no holder id, only the dialog itself.
+        match &self.dialog {
+            IdOr::Value(dialog) => dialog.write_packet_data(&mut write, version),
+            IdOr::Id(_) => Err(crate::ser::WritingError::Message(
+                "Registry dialogs cannot be shown during configuration".to_string(),
+            )),
+        }
     }
 }
