@@ -14,6 +14,7 @@ pub mod structure_loader;
 pub mod tag_loader;
 pub mod test_loader;
 pub mod trade_loader;
+mod zip_pack;
 
 use std::cell::Cell;
 use std::collections::HashMap;
@@ -1184,9 +1185,6 @@ impl DatapackManager {
                     info!("Using feature pack {} for data pack {id}", pack.id);
                     selected.push(pack.id.clone());
                 }
-            } else if is_world_archive_pack(world_path, id) {
-                warn!("Can't load data pack {id}, Lodatium only loads folder packs");
-                selected.push(id.clone());
             } else if !Self::is_embedded_pack(id) {
                 warn!("Missing data pack {id}");
             }
@@ -1235,12 +1233,15 @@ impl DatapackManager {
                 features.push(feature);
             }
         }
-        level.data_packs.disabled = disabled_packs(
-            world_path,
-            &available,
-            &selected,
-            &level.data_packs.disabled,
-        );
+        // Vanilla `getSelectedPacks` with `disableInactive`.
+        let disabled = available
+            .iter()
+            .map(|pack| &pack.id)
+            .filter(|id| !selected.contains(id))
+            .chain(unreadable_disabled_zips(world_path, level, &available))
+            .cloned()
+            .collect();
+        level.data_packs.disabled = disabled;
         level.data_packs.enabled = selected;
         level.enabled_features = features.into_iter().map(str::to_owned).collect();
     }
@@ -1490,12 +1491,8 @@ impl DatapackManager {
                 .map(|name| (*name).to_owned())
                 .collect();
 
-        // Zip packs stay in `level.dat` for vanilla, but Lodatium can't load them.
-        let world_path = server.basic_config.get_world_path();
         for pack in &server.level_info.load().data_packs.enabled {
-            if !is_world_archive_pack(&world_path, pack)
-                && !packs.iter().any(|existing| existing == pack)
-            {
+            if !packs.iter().any(|existing| existing == pack) {
                 packs.push(pack.clone());
             }
         }
@@ -1594,11 +1591,12 @@ impl DatapackManager {
                 lodatium_data::game_version::DATA_PACK_FORMAT_MAJOR as u32,
             )
         } else if let Some(stripped) = resolved_name.strip_prefix("file/") {
-            let pack_path = server
-                .basic_config
-                .get_world_path()
-                .join("datapacks")
-                .join(stripped);
+            let datapacks_dir = server.basic_config.get_world_path().join("datapacks");
+            let mut pack_path = datapacks_dir.join(stripped);
+            // A zip pack is read from its extracted copy.
+            if pack_path.is_file() {
+                pack_path = datapacks_dir.join(zip_pack::CACHE_DIR).join(stripped);
+            }
             let (desc, format, _) = read_pack_mcmeta(&pack_path);
             (resolved_name.to_owned(), stripped.to_string(), desc, format)
         } else {
@@ -1971,7 +1969,7 @@ fn bundled_datapacks_dirs() -> Vec<PathBuf> {
     dirs
 }
 
-/// The folder packs in a world's `datapacks` directory, by folder name.
+/// The packs in a world's `datapacks` directory by file name, with the folder each is read from.
 fn world_pack_dirs(datapacks_dir: &Path) -> Vec<(String, PathBuf)> {
     if !datapacks_dir.is_dir() {
         return Vec::new();
@@ -1986,16 +1984,22 @@ fn world_pack_dirs(datapacks_dir: &Path) -> Vec<(String, PathBuf)> {
             return Vec::new();
         }
     };
-    entries
-        .flatten()
-        .map(|entry| {
-            (
-                entry.file_name().to_string_lossy().into_owned(),
-                entry.path(),
-            )
-        })
-        .filter(|(name, path)| !name.starts_with('.') && path.is_dir())
-        .collect()
+    let mut packs = Vec::new();
+    let mut zips = Vec::new();
+    for entry in entries.flatten() {
+        let name = entry.file_name().to_string_lossy().into_owned();
+        let path = entry.path();
+        if name.starts_with('.') {
+            continue;
+        }
+        if path.is_dir() {
+            packs.push((name, path));
+        } else if zip_pack::is_zip_name(&name) && path.is_file() {
+            zips.push((name, path));
+        }
+    }
+    packs.extend(zip_pack::extract_zip_packs(datapacks_dir, zips));
+    packs
 }
 
 /// Loads the enabled world and feature packs in `DataPacks.Enabled` order, so a later pack
@@ -2404,46 +2408,18 @@ fn missing_flags<S: AsRef<str>>(requested: &[&'static str], allowed: &[S]) -> Ve
         .collect()
 }
 
-/// Vanilla zip packs are `file/<name>.zip`. Lodatium keeps them in `level.dat` but doesn't load
-/// them.
-// TODO: read and load zip data packs like vanilla `FilePackResources`.
-#[expect(
-    clippy::case_sensitive_file_extension_comparisons,
-    reason = "vanilla `PackDetector` matches `.zip` case-sensitively"
-)]
-fn is_archive_pack(id: &str) -> bool {
-    id.strip_prefix("file/")
-        .is_some_and(|name| name.ends_with(".zip"))
-}
-
-fn is_world_archive_pack(world_path: &Path, id: &str) -> bool {
-    is_archive_pack(id)
-        && id
-            .strip_prefix("file/")
-            .is_some_and(|name| world_path.join("datapacks").join(name).is_file())
-}
-
-/// Vanilla `MinecraftServer.getSelectedPacks` with `disableInactive`: every available pack that
-/// isn't selected, plus the zip packs `previous` disabled.
-fn disabled_packs(
-    world_path: &Path,
-    available: &[AvailablePack],
-    selected: &[String],
-    previous: &[String],
-) -> Vec<String> {
-    let mut disabled: Vec<String> = available
-        .iter()
-        .map(|pack| &pack.id)
-        .filter(|id| !selected.contains(id))
-        .cloned()
-        .collect();
-    for id in previous {
-        if !disabled.contains(id) && !selected.contains(id) && is_world_archive_pack(world_path, id)
-        {
-            disabled.push(id.clone());
-        }
-    }
-    disabled
+/// The disabled zip packs we can't read. Vanilla would enable one that dropped out of the list.
+fn unreadable_disabled_zips<'a>(
+    world_path: &'a Path,
+    level: &'a LevelData,
+    available: &'a [AvailablePack],
+) -> impl Iterator<Item = &'a String> {
+    level.data_packs.disabled.iter().filter(move |id| {
+        !available.iter().any(|pack| pack.id == **id)
+            && id.strip_prefix("file/").is_some_and(|name| {
+                zip_pack::is_zip_name(name) && world_path.join("datapacks").join(name).is_file()
+            })
+    })
 }
 
 /// Older Lodatium took flags from these pack names without saving `enabled_features`, so a
@@ -2566,28 +2542,24 @@ fn available_packs(world_path: &Path, warn_unreadable: bool) -> Vec<AvailablePac
         path: None,
     }];
     packs.extend(feature_packs());
-    if let Ok(entries) = fs::read_dir(world_path.join("datapacks")) {
-        for entry in entries.flatten() {
-            let name = entry.file_name().to_string_lossy().into_owned();
-            let path = entry.path();
-            // `PackDetector`: a folder is a pack only with a `pack.mcmeta`.
-            if name.starts_with('.') || !path.join("pack.mcmeta").is_file() {
-                continue;
-            }
-            let id = format!("file/{name}");
-            let requested_features = if warn_unreadable {
-                read_pack_features(&id, &path)
-            } else {
-                mcmeta_features(&path).ok()
-            };
-            if let Some(requested_features) = requested_features {
-                packs.push(AvailablePack {
-                    id,
-                    source: PackSource::World,
-                    requested_features,
-                    path: Some(path),
-                });
-            }
+    for (name, path) in world_pack_dirs(&world_path.join("datapacks")) {
+        // `PackDetector`: a folder is a pack only with a `pack.mcmeta`.
+        if !path.join("pack.mcmeta").is_file() {
+            continue;
+        }
+        let id = format!("file/{name}");
+        let requested_features = if warn_unreadable {
+            read_pack_features(&id, &path)
+        } else {
+            mcmeta_features(&path).ok()
+        };
+        if let Some(requested_features) = requested_features {
+            packs.push(AvailablePack {
+                id,
+                source: PackSource::World,
+                requested_features,
+                path: Some(path),
+            });
         }
     }
     packs.sort_by(|a, b| a.id.cmp(&b.id));
@@ -3251,15 +3223,11 @@ mod tests {
                 .contains(&pack("lodatium-unit-test"))
         );
 
-        // A world saved without the flag disables a pack that needs it, and keeps a zip pack
-        // Lodatium can't read.
-        std::fs::write(world.path().join("datapacks").join("old.zip"), b"").unwrap();
+        // A world saved without the flag disables a pack that needs it.
         let mut plain = level();
         plain.data_packs.enabled.push(pack("file/carts"));
-        plain.data_packs.enabled.push(pack("file/old.zip"));
         DatapackManager::configure_world_packs(world.path(), &mut plain, false);
         assert!(plain.data_packs.disabled.contains(&pack("file/carts")));
-        assert!(plain.data_packs.enabled.contains(&pack("file/old.zip")));
         assert_eq!(plain.enabled_features, ["minecraft:vanilla"]);
 
         // Older Lodatium enabled a feature from the pack name alone, but only saves without
@@ -3440,6 +3408,98 @@ mod tests {
         assert_eq!(
             dimensions["minecraft:overworld"]["generator"]["settings"]["features"].as_bool(),
             Some(true)
+        );
+    }
+
+    fn write_zip(path: &std::path::Path, files: &[(&str, &str)]) {
+        std::fs::create_dir_all(path.parent().unwrap()).unwrap();
+        let mut writer = zip::ZipWriter::new(std::fs::File::create(path).unwrap());
+        for (name, content) in files {
+            writer
+                .start_file(*name, zip::write::SimpleFileOptions::default())
+                .unwrap();
+            std::io::Write::write_all(&mut writer, content.as_bytes()).unwrap();
+        }
+        writer.finish().unwrap();
+    }
+
+    #[test]
+    fn zip_packs_load_like_folder_packs() {
+        let world = tempfile::tempdir().unwrap();
+        let zip = world.path().join("datapacks/packed.zip");
+        write_zip(
+            &zip,
+            &[
+                ("pack.mcmeta", r#"{"pack":{"description":""}}"#),
+                ("data/test/function/f.mcfunction", "say zipped"),
+            ],
+        );
+
+        let mut level =
+            lodatium_world::world_info::LevelData::default(lodatium_util::world_seed::Seed(0));
+        DatapackManager::configure_world_packs(world.path(), &mut level, true);
+        let id = "file/packed.zip".to_owned();
+        assert!(level.data_packs.enabled.contains(&id));
+
+        let manager = DatapackManager::new();
+        manager.load_all(world.path(), &[id], &super::RecipeManager::new());
+        assert_eq!(
+            manager
+                .functions
+                .read()
+                .unwrap_or_else(std::sync::PoisonError::into_inner)["test:f"]
+                .to_vec(),
+            ["say zipped"]
+        );
+
+        std::fs::remove_file(zip).unwrap();
+        assert!(
+            super::available_packs(world.path(), false)
+                .iter()
+                .all(|pack| pack.id != "file/packed.zip")
+        );
+        assert!(
+            !world
+                .path()
+                .join("datapacks/.extracted/packed.zip")
+                .exists()
+        );
+    }
+
+    #[test]
+    fn unsafe_zip_packs_are_refused() {
+        let world = tempfile::tempdir().unwrap();
+        let datapacks = world.path().join("datapacks");
+        let meta = r#"{"pack":{"description":""}}"#;
+        write_zip(
+            &datapacks.join("escape.zip"),
+            &[("pack.mcmeta", meta), ("data/../../../escaped", "")],
+        );
+        write_zip(
+            &datapacks.join("nested.zip"),
+            &[("nested/pack.mcmeta", meta)],
+        );
+
+        let ids: Vec<String> = super::available_packs(world.path(), false)
+            .into_iter()
+            .map(|pack| pack.id)
+            .collect();
+        assert!(!ids.contains(&"file/escape.zip".to_owned()));
+        assert!(!ids.contains(&"file/nested.zip".to_owned()));
+        assert!(!datapacks.join("escaped").exists());
+
+        // Dropping it from the list would make vanilla enable it.
+        let mut level =
+            lodatium_world::world_info::LevelData::default(lodatium_util::world_seed::Seed(0));
+        let refused = "file/escape.zip".to_owned();
+        level.data_packs.disabled = vec![refused.clone(), "file/gone.zip".to_owned()];
+        DatapackManager::configure_world_packs(world.path(), &mut level, false);
+        assert!(level.data_packs.disabled.contains(&refused));
+        assert!(
+            !level
+                .data_packs
+                .disabled
+                .contains(&"file/gone.zip".to_owned())
         );
     }
 

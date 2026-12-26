@@ -1,0 +1,161 @@
+//! Zip data packs: the loaders work on folders, so each zip is extracted into a hidden cache.
+
+use std::fs;
+use std::io::{self, Read};
+use std::path::{Path, PathBuf};
+use std::sync::{Mutex, PoisonError};
+use std::time::UNIX_EPOCH;
+
+use tracing::warn;
+use zip::ZipArchive;
+
+/// Inside `datapacks/`; dot folders are never packs.
+pub const CACHE_DIR: &str = ".extracted";
+const STAGING_DIR: &str = ".staging";
+/// Size and modification time of the zip a cached folder comes from.
+const SOURCE_MARKER: &str = ".zip-source";
+const MAX_ZIP_PACK_ENTRIES: usize = 65_536;
+const MAX_ZIP_PACK_BYTES: u64 = 256 * 1024 * 1024;
+
+#[expect(
+    clippy::case_sensitive_file_extension_comparisons,
+    reason = "vanilla `PackDetector` matches `.zip` case-sensitively"
+)]
+pub fn is_zip_name(name: &str) -> bool {
+    name.ends_with(".zip")
+}
+
+/// The folder each `(name, path)` zip is read from, leaving out the refused ones. Also drops the
+/// cached folders of removed zips.
+pub fn extract_zip_packs(
+    datapacks_dir: &Path,
+    zips: Vec<(String, PathBuf)>,
+) -> Vec<(String, PathBuf)> {
+    // Commands list packs while a reload runs, and both write the cache.
+    static CACHE_LOCK: Mutex<()> = Mutex::new(());
+    let _guard = CACHE_LOCK.lock().unwrap_or_else(PoisonError::into_inner);
+
+    let cache = datapacks_dir.join(CACHE_DIR);
+    // A link in a downloaded world must not make us write or delete somewhere else.
+    if fs::symlink_metadata(&cache).is_ok_and(|metadata| !metadata.is_dir()) {
+        if !zips.is_empty() {
+            warn!(
+                "Can't load zip data packs, '{}' is not a folder",
+                cache.display()
+            );
+        }
+        return Vec::new();
+    }
+    if let Ok(entries) = fs::read_dir(&cache) {
+        for entry in entries.flatten() {
+            let path = entry.path();
+            let file_name = entry.file_name();
+            let cached_name = file_name.to_string_lossy();
+            // Only ever delete folders we extracted.
+            if path.join(SOURCE_MARKER).is_file()
+                && !zips.iter().any(|(name, _)| cached_name == name.as_str())
+                && let Err(error) = remove_dir(&path)
+            {
+                warn!("Failed to remove '{}': {error}", path.display());
+            }
+        }
+    }
+
+    zips.into_iter()
+        .filter_map(|(name, zip_path)| {
+            let folder = cache.join(&name);
+            if let Err(error) = refresh(&zip_path, &cache, &folder) {
+                warn!("Skipping data pack file/{name}: {error}");
+                return None;
+            }
+            folder
+                .join("pack.mcmeta")
+                .is_file()
+                .then_some((name, folder))
+        })
+        .collect()
+}
+
+/// Extracts `zip_path` into `folder`, unless that already holds this version of the zip.
+fn refresh(zip_path: &Path, cache: &Path, folder: &Path) -> io::Result<()> {
+    let metadata = fs::metadata(zip_path)?;
+    let modified = metadata
+        .modified()?
+        .duration_since(UNIX_EPOCH)
+        .unwrap_or_default();
+    let source = format!("{} {}", metadata.len(), modified.as_nanos());
+    if fs::read_to_string(folder.join(SOURCE_MARKER)).is_ok_and(|saved| saved == source) {
+        return Ok(());
+    }
+
+    let zip = fs::File::open(zip_path)?;
+    let staging = cache.join(STAGING_DIR);
+    remove_dir(&staging)?;
+    fs::create_dir_all(&staging)?;
+    let extracted = extract(zip, &staging);
+    if let Err(error) = &extracted {
+        remove_dir(&staging)?;
+        if matches!(
+            error.kind(),
+            io::ErrorKind::StorageFull | io::ErrorKind::PermissionDenied
+        ) {
+            return extracted;
+        }
+        // Keeping only the marker reports a refused zip once, until it changes.
+        fs::create_dir(&staging)?;
+    }
+    fs::write(staging.join(SOURCE_MARKER), source)?;
+    remove_dir(folder)?;
+    fs::rename(&staging, folder)?;
+    extracted
+}
+
+/// Writes the `pack.mcmeta` and `data/` of an untrusted zip into `folder`.
+fn extract(zip: fs::File, folder: &Path) -> io::Result<()> {
+    let mut archive = ZipArchive::new(zip)?;
+    if archive.len() > MAX_ZIP_PACK_ENTRIES {
+        return Err(refused("too many files"));
+    }
+    let mut remaining = MAX_ZIP_PACK_BYTES;
+    for index in 0..archive.len() {
+        let mut entry = archive.by_index(index)?;
+        let climbs = {
+            let name = entry.name()?;
+            name.starts_with(['/', '\\']) || name.split(['/', '\\']).any(|part| part == "..")
+        };
+        let Some(path) = entry
+            .enclosed_name()
+            .filter(|_| !climbs && !entry.is_symlink())
+        else {
+            return Err(refused("unsafe path or symbolic link"));
+        };
+        if entry.is_dir() || !(path.starts_with("data") || path.as_os_str() == "pack.mcmeta") {
+            continue;
+        }
+        let target = folder.join(path);
+        if let Some(parent) = target.parent() {
+            fs::create_dir_all(parent)?;
+        }
+        let mut output = fs::File::create(target)?;
+        // One byte past the limit, so the size in the header is never trusted.
+        let written = io::copy(&mut entry.by_ref().take(remaining + 1), &mut output)?;
+        remaining = remaining
+            .checked_sub(written)
+            .ok_or_else(|| refused("too large"))?;
+    }
+    if !folder.join("pack.mcmeta").is_file() {
+        return Err(refused("no pack.mcmeta at its root"));
+    }
+    Ok(())
+}
+
+fn refused(reason: &str) -> io::Error {
+    io::Error::new(io::ErrorKind::InvalidData, reason)
+}
+
+fn remove_dir(path: &Path) -> io::Result<()> {
+    match fs::remove_dir_all(path) {
+        Err(error) if error.kind() != io::ErrorKind::NotFound => Err(error),
+        _ => Ok(()),
+    }
+}
