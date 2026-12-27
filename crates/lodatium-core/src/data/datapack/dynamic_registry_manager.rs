@@ -561,9 +561,12 @@ impl DynamicRegistryManager {
                     .iter()
                     .map(|entry| {
                         let norm_entry = Self::normalize_id(&entry.entry_id);
+                        // Our own chat type is in no client's files.
+                        let is_vanilla =
+                            norm_reg != "minecraft:chat_type" || norm_entry != "minecraft:raw";
                         let client_already_has = provenance_guard
                             .get(&(norm_reg.clone(), norm_entry))
-                            .map_or(client_has_vanilla_core, |pack_kps| {
+                            .map_or(client_has_vanilla_core && is_vanilla, |pack_kps| {
                                 pack_kps.iter().any(|kp| {
                                     client_set.contains(&(
                                         kp.namespace.as_str(),
@@ -618,6 +621,33 @@ impl DynamicRegistryManager {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    /// A client that confirms the core pack reads the entries sent without data from its own files,
+    /// and disconnects when one is missing.
+    #[test]
+    fn entries_sent_without_data_exist_in_the_client() {
+        let manager = DynamicRegistryManager::new(CURRENT_MC_VERSION);
+        let core = [KnownPack {
+            namespace: "minecraft",
+            id: "core",
+            version: "26.4.1",
+        }];
+        let files = std::path::Path::new(env!("CARGO_MANIFEST_DIR"))
+            .join("../../assets/datapack/data/minecraft");
+        let mut omitted = 0;
+        for registry in manager.get_synced_registries_filtered(&core, "26.4.1") {
+            let folder = files.join(registry.registry_id.trim_start_matches("minecraft:"));
+            for entry in &registry.registry_entries {
+                if entry.data.is_none() {
+                    let name = entry.entry_id.trim_start_matches("minecraft:");
+                    let file = folder.join(format!("{name}.json"));
+                    assert!(file.is_file(), "{}: {name}", registry.registry_id);
+                    omitted += 1;
+                }
+            }
+        }
+        assert!(omitted > 500);
+    }
 
     #[test]
     fn dynamic_registry_manager_initializes_with_vanilla() {
