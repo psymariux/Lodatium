@@ -888,6 +888,8 @@ pub struct Player {
     pub is_movement_locked: AtomicBool,
     /// The amount of time (in ticks) the client has to report having finished loading before being timed out.
     pub client_loaded_timeout: AtomicU32,
+    /// Dead, and the client has not asked to respawn yet.
+    pub waiting_for_respawn: AtomicBool,
     /// Counter for tracking chat and command spam. Decays each server tick.
     pub chat_spam_tick_count: AtomicU32,
     /// Item usage tracking for bows, crossbows, etc.
@@ -1238,6 +1240,7 @@ impl Player {
             client_loaded: AtomicBool::new(initially_loaded),
             bedrock_spawned: AtomicBool::new(false),
             client_loaded_timeout: AtomicU32::new(if initially_loaded { 0 } else { 60 }),
+            waiting_for_respawn: AtomicBool::new(false),
             chat_spam_tick_count: AtomicU32::new(0),
             // Item usage tracking
             using_item: AtomicBool::new(false),
@@ -4741,11 +4744,20 @@ impl Player {
 
     #[must_use]
     pub fn has_client_loaded(&self) -> bool {
-        if !self.supports_player_loaded() {
-            return true;
-        }
-        self.client_loaded.load(Ordering::Relaxed)
-            || self.client_loaded_timeout.load(Ordering::Relaxed) == 0
+        !self.waiting_for_respawn.load(Ordering::Relaxed) && !self.is_client_loading()
+    }
+
+    /// Unlike [`Self::has_client_loaded`], a dead player's client counts as there: it is still
+    /// told about health and experience.
+    pub(crate) fn is_client_loading(&self) -> bool {
+        self.supports_player_loaded()
+            && !self.client_loaded.load(Ordering::Relaxed)
+            && self.client_loaded_timeout.load(Ordering::Relaxed) > 0
+    }
+
+    pub(crate) fn restart_client_load_timer_after_respawn(&self) {
+        self.waiting_for_respawn.store(false, Ordering::Relaxed);
+        self.set_client_loaded(false);
     }
 
     pub fn set_client_loaded(&self, loaded: bool) {
@@ -7180,7 +7192,7 @@ impl Player {
     }
 
     pub fn send_health(&self) {
-        if !self.has_client_loaded() {
+        if self.is_client_loading() {
             return;
         }
 
@@ -7242,7 +7254,7 @@ impl Player {
     }
 
     pub fn tick_health(&self) {
-        if !self.has_client_loaded() {
+        if self.is_client_loading() {
             return;
         }
 
@@ -7731,7 +7743,7 @@ impl Player {
         self.breath_manager.reset(self);
 
         if matches!(self.client.as_ref(), ClientPlatform::Java(_)) {
-            self.set_client_loaded(false);
+            self.waiting_for_respawn.store(true, Ordering::Relaxed);
         }
         self.send_combat_death(death_msg);
         self.send_health();
@@ -8133,7 +8145,7 @@ impl Player {
     }
 
     pub fn tick_experience(&self) {
-        if !self.has_client_loaded() {
+        if self.is_client_loading() {
             return;
         }
 
