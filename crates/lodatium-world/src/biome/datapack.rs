@@ -1,10 +1,13 @@
 //! Dynamic biome suppliers for datapack `multi_noise`, `checkerboard`, and `fixed` biome
 //! sources supporting both vanilla and custom runtime biome raw IDs (`u8`).
 
+use std::collections::BTreeSet;
+
 use lodatium_data::chunk::{Biome, quantize_coord};
 use lodatium_data::tag::RegistryKey;
 use rustc_hash::FxHashSet;
 use serde_json::Value;
+use tracing::warn;
 
 use crate::generation::noise::router::multi_noise_sampler::MultiNoiseSampler;
 use crate::world_info::{ClimateParameterValue, MultiNoiseBiomeEntry, MultiNoiseParameters};
@@ -247,45 +250,59 @@ fn flatten_tree(
     start
 }
 
-fn quantize_bounds(val: &ClimateParameterValue) -> (i32, i32) {
-    let (a, b) = val.bounds();
-    let qa = quantize_coord(a as f32).clamp(-1_000_000_000, 1_000_000_000) as i32;
-    let qb = quantize_coord(b as f32).clamp(-1_000_000_000, 1_000_000_000) as i32;
-    (qa.min(qb), qa.max(qb))
+/// Java `Climate.Parameter.CODEC`, which refuses the whole list of a parameter out of bounds.
+fn quantize_bounds(name: &str, val: &ClimateParameterValue) -> Result<(i32, i32), String> {
+    let (min, max) = val.bounds();
+    let (min, max) = (min as f32, max as f32);
+    if !(-2.0..=2.0).contains(&min) || !(-2.0..=2.0).contains(&max) || min > max {
+        return Err(format!("`{name}` cannot go from {min} to {max}"));
+    }
+    Ok((quantize_coord(min) as i32, quantize_coord(max) as i32))
 }
 
-fn params_to_bounds(params: &MultiNoiseParameters) -> ([i32; 7], [i32; 7]) {
-    let t = quantize_bounds(&params.temperature);
-    let h = quantize_bounds(&params.humidity);
-    let c = quantize_bounds(&params.continentalness);
-    let e = quantize_bounds(&params.erosion);
-    let d = quantize_bounds(&params.depth);
-    let w = quantize_bounds(&params.weirdness);
-    let o = quantize_coord(params.offset as f32).clamp(-1_000_000_000, 1_000_000_000) as i32;
+fn params_to_bounds(params: &MultiNoiseParameters) -> Result<([i32; 7], [i32; 7]), String> {
+    let t = quantize_bounds("temperature", &params.temperature)?;
+    let h = quantize_bounds("humidity", &params.humidity)?;
+    let c = quantize_bounds("continentalness", &params.continentalness)?;
+    let e = quantize_bounds("erosion", &params.erosion)?;
+    let d = quantize_bounds("depth", &params.depth)?;
+    let w = quantize_bounds("weirdness", &params.weirdness)?;
+    let offset = params.offset as f32;
+    if !(0.0..=1.0).contains(&offset) {
+        return Err(format!("`offset` cannot be {offset}"));
+    }
+    let o = quantize_coord(offset) as i32;
     // Order matches `TargetPoint::convert_to_list()`:
     // [temperature, humidity, continentalness, erosion, depth, weirdness, offset]
-    (
+    Ok((
         [t.0, h.0, c.0, e.0, d.0, w.0, o],
         [t.1, h.1, c.1, e.1, d.1, w.1, o],
-    )
+    ))
 }
 
 impl DynamicMultiNoiseBiomeSupplier {
-    /// Builds an R-tree supplier from parsed `MultiNoiseBiomeEntry` records.
-    #[must_use]
-    pub fn from_entries(entries: &[MultiNoiseBiomeEntry]) -> Option<Self> {
+    /// Builds an R-tree supplier from parsed `MultiNoiseBiomeEntry` records, or explains why
+    /// the list cannot be used. Biomes that do not exist are left out.
+    pub fn from_entries(entries: &[MultiNoiseBiomeEntry]) -> Result<Self, String> {
         let mut build_entries: Vec<BuildEntry> = Vec::with_capacity(entries.len());
         let mut possible = FxHashSet::default();
+        let mut unknown = BTreeSet::new();
         for entry in entries {
+            let (min, max) = params_to_bounds(&entry.parameters)
+                .map_err(|error| format!("{} at `{}`", error, entry.biome))?;
             let Some(biome_id) = resolve_biome_id(&entry.biome) else {
+                unknown.insert(entry.biome.as_str());
                 continue;
             };
-            let (min, max) = params_to_bounds(&entry.parameters);
             possible.insert(u16::from(biome_id));
             build_entries.push(BuildEntry { min, max, biome_id });
         }
+        if !unknown.is_empty() {
+            let names: Vec<&str> = unknown.into_iter().collect();
+            warn!("Leaving unknown biomes out of a list: {}", names.join(", "));
+        }
         if build_entries.is_empty() {
-            return None;
+            return Err("no known biome".to_owned());
         }
 
         let leaves_as_trees: Vec<BuildTree> = build_entries
@@ -301,7 +318,7 @@ impl DynamicMultiNoiseBiomeSupplier {
         let mut leaves = Vec::new();
         flatten_tree(&root_children, &mut nodes, &mut leaves);
 
-        Some(Self {
+        Ok(Self {
             nodes: nodes.into_boxed_slice(),
             leaves: leaves.into_boxed_slice(),
             root_len: root_children.len(),
@@ -310,9 +327,9 @@ impl DynamicMultiNoiseBiomeSupplier {
     }
 
     /// Parses a JSON array of `{ "biome": ..., "parameters": ... }` entries into a supplier.
-    #[must_use]
-    pub fn from_json_entries(val: &Value) -> Option<Self> {
-        let entries: Vec<MultiNoiseBiomeEntry> = serde_json::from_value(val.clone()).ok()?;
+    pub fn from_json_entries(val: &Value) -> Result<Self, String> {
+        let entries: Vec<MultiNoiseBiomeEntry> =
+            serde_json::from_value(val.clone()).map_err(|error| error.to_string())?;
         Self::from_entries(&entries)
     }
 
@@ -466,6 +483,30 @@ mod tests {
         assert_eq!(cold, 211);
         assert!(supplier.possible_biomes().contains(&210));
         assert!(supplier.possible_biomes().contains(&211));
+    }
+
+    #[test]
+    fn climate_parameters_out_of_bounds_refuse_the_list() {
+        let list = |temperature: serde_json::Value, offset: f64| {
+            let json = serde_json::json!([{
+                "biome": "minecraft:plains",
+                "parameters": {
+                    "temperature": temperature,
+                    "humidity": 0.0, "continentalness": 0.0, "erosion": 0.0,
+                    "weirdness": 0.0, "depth": 0.0, "offset": offset
+                }
+            }]);
+            DynamicMultiNoiseBiomeSupplier::from_json_entries(&json).map(|_| ())
+        };
+        assert_eq!(list(serde_json::json!([-2.0, 2.0]), 1.0), Ok(()));
+        for temperature in [
+            serde_json::json!(2.1),
+            serde_json::json!([-3.0, 0.0]),
+            serde_json::json!([0.5, -0.5]),
+        ] {
+            assert!(list(temperature, 0.0).is_err_and(|error| error.contains("temperature")));
+        }
+        assert!(list(serde_json::json!(0.0), -0.1).is_err_and(|error| error.contains("offset")));
     }
 
     #[test]

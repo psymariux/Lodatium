@@ -8,7 +8,7 @@ use lodatium_data::noise_settings::NoiseSettings;
 use super::noise::router::proto_noise_router::ProtoNoiseRouters;
 use crate::biome::BiomeSupplier;
 use crate::generation::datapack_router::{
-    CompileError, CompiledTerrain, DatapackTerrain, biome_table,
+    CompileError, CompiledTerrain, DatapackTerrain, PackCarvers, VerticalAnchors, biome_table,
 };
 use crate::generation::datapack_worldgen::{
     DatapackNoiseSettings, DatapackWorldgenSnapshot, datapack_worldgen, has_datapack_worldgen,
@@ -914,6 +914,8 @@ pub struct VanillaGenerator {
     configured_structure_sets: FxHashSet<usize>,
     pub enabled_structure_sets: FxHashSet<usize>,
     pub uniform_carvers: Option<&'static [&'static lodatium_data::carver::CarverConfig]>,
+    /// Replaces the carvers of `biomes` when datapacks change biomes or carvers.
+    pub pack_carvers: Option<PackCarvers>,
     pub possible_biomes: FxHashSet<u16>,
     /// Biomes by raw id, including the ones datapacks add.
     pub biomes: &'static BiomeTable,
@@ -930,6 +932,20 @@ struct TerrainSource {
     terrain_cache: TerrainCache,
     biomes: &'static BiomeTable,
     datapack: Option<Box<DatapackTerrain>>,
+    pack_carvers: Option<PackCarvers>,
+}
+
+fn pack_carvers(
+    snapshot: &DatapackWorldgenSnapshot,
+    biomes: &crate::biome::ActiveBiomeSupplier,
+    settings: &NoiseSettings,
+) -> Option<PackCarvers> {
+    let anchors = VerticalAnchors {
+        min_y: i32::from(settings.shape.min_y),
+        height: i32::from(settings.shape.height),
+        sea_level: settings.sea_level,
+    };
+    PackCarvers::new(snapshot, &biomes.possible_biomes(), anchors)
 }
 
 impl VanillaGenerator {
@@ -1017,25 +1033,6 @@ impl VanillaGenerator {
         biome_source: Option<&crate::world_info::BiomeSource>,
         structure_overrides: Option<&[String]>,
     ) -> Self {
-        Self::new_with_datapack_climate(
-            seed,
-            dimension,
-            settings_name,
-            biome_source,
-            structure_overrides,
-            None,
-        )
-    }
-
-    #[must_use]
-    pub fn new_with_datapack_climate(
-        seed: Seed,
-        dimension: Dimension,
-        settings_name: Option<&str>,
-        biome_source: Option<&crate::world_info::BiomeSource>,
-        structure_overrides: Option<&[String]>,
-        climate_router: Option<Arc<crate::generation::datapack_worldgen::CompiledClimateRouter>>,
-    ) -> Self {
         let settings = settings_name
             .and_then(NoiseSettings::from_name)
             .unwrap_or_else(|| NoiseSettings::from_dimension(&dimension));
@@ -1043,8 +1040,7 @@ impl VanillaGenerator {
             .and_then(MaterialRule::from_name)
             .unwrap_or_else(|| MaterialRule::from_dimension(&dimension));
         let biome_supplier =
-            crate::biome::ActiveBiomeSupplier::from_biome_source(biome_source, &dimension)
-                .with_climate_router(climate_router);
+            crate::biome::ActiveBiomeSupplier::from_biome_source(biome_source, &dimension);
         let random_config = GlobalRandomConfig::new(seed.0, settings.legacy_random_source);
 
         let base = settings_name
@@ -1061,6 +1057,9 @@ impl VanillaGenerator {
             } else {
                 &VANILLA_BIOMES
             },
+            pack_carvers: has_datapack_worldgen()
+                .then(|| pack_carvers(&datapack_worldgen(), &biome_supplier, settings))
+                .flatten(),
             datapack: None,
         };
         Self::build(
@@ -1097,6 +1096,7 @@ impl VanillaGenerator {
             surface_rule,
             terrain_cache,
             biomes,
+            pack_carvers: pack_carvers(snapshot, &biome_supplier, settings),
             datapack: Some(Box::new(datapack)),
         };
         Ok(Self::build(
@@ -1123,6 +1123,7 @@ impl VanillaGenerator {
             terrain_cache,
             biomes,
             datapack,
+            pack_carvers,
         } = terrain;
         let default_block = settings.default_block;
         let biome_mixer_seed = crate::biome::hash_seed(seed.0);
@@ -1136,24 +1137,27 @@ impl VanillaGenerator {
         }
 
         let possible_biomes = biome_supplier.possible_biomes();
-        let uniform_carvers = {
-            let mut iter = possible_biomes
-                .iter()
-                .map(|&id| biomes[usize::from(id as u8)].carvers);
-            iter.next().map_or(Some(&[][..]), |first| {
-                iter.all(|carvers| {
-                    std::ptr::eq(first, carvers)
-                        || (first.len() == carvers.len()
-                            && first
-                                .iter()
-                                .zip(carvers.iter())
-                                .all(|(&a, &b)| std::ptr::eq(a, b)))
+        let uniform_carvers = pack_carvers.as_ref().map_or_else(
+            || {
+                let mut iter = possible_biomes
+                    .iter()
+                    .map(|&id| biomes[usize::from(id as u8)].carvers);
+                iter.next().map_or(Some(&[][..]), |first| {
+                    iter.all(|carvers| {
+                        std::ptr::eq(first, carvers)
+                            || (first.len() == carvers.len()
+                                && first
+                                    .iter()
+                                    .zip(carvers.iter())
+                                    .all(|(&a, &b)| std::ptr::eq(a, b)))
+                    })
+                    .then_some(first)
                 })
-                .then_some(first)
-            })
-        };
+            },
+            |pack| pack.is_empty().then_some(&[][..]),
+        );
         let mut configured_structure_sets = FxHashSet::default();
-        let enabled_structure_sets = StructureSet::NAMES
+        let enabled_structure_sets: FxHashSet<usize> = StructureSet::NAMES
             .iter()
             .enumerate()
             .filter_map(|(index, &name)| {
@@ -1172,7 +1176,10 @@ impl VanillaGenerator {
             })
             .collect();
 
-        let global_structure_cache = if dimension == Dimension::OVERWORLD {
+        let has_strongholds = enabled_structure_sets
+            .iter()
+            .any(|&index| StructureSet::NAMES[index] == "strongholds");
+        let global_structure_cache = if dimension == Dimension::OVERWORLD || has_strongholds {
             let lodatium_data::structures::StructurePlacementType::ConcentricRings(rings) =
                 &StructureSet::STRONGHOLDS.placement.placement_type
             else {
@@ -1182,6 +1189,7 @@ impl VanillaGenerator {
                 seed.0 as i64,
                 rings,
                 &base_router.multi_noise,
+                &biome_supplier,
             )
         } else {
             crate::generation::structure::placement::GlobalStructureCache::new()
@@ -1203,6 +1211,7 @@ impl VanillaGenerator {
             configured_structure_sets,
             enabled_structure_sets,
             uniform_carvers,
+            pack_carvers,
             possible_biomes,
             biomes,
             datapack,

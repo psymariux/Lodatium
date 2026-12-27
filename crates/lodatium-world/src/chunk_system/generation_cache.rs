@@ -2,6 +2,7 @@ use super::chunk_state::{Chunk, StagedChunkEnum};
 use crate::ProtoChunk;
 use crate::chunk::ChunkHeightmapType;
 use crate::generation::biome_coords;
+use crate::generation::datapack_worldgen::biome_by_id;
 use crate::generation::generator;
 use crate::generation::height_limit::HeightLimitView;
 use crate::generation::proto_chunk::GenerationCache;
@@ -438,7 +439,7 @@ impl GenerationCache for Cache {
         crate::lighting::engine::cache_block_light(self, pos)
     }
     fn get_biome_for_terrain_gen(&self, x: i32, y: i32, z: i32) -> &'static Biome {
-        Biome::from_id(self.get_biome_id_for_terrain_gen(x, y, z)).unwrap_or(&Biome::PLAINS)
+        biome_by_id(self.get_biome_id_for_terrain_gen(x, y, z)).unwrap_or(&Biome::PLAINS)
     }
     fn get_biome_id_for_terrain_gen(&self, x: i32, y: i32, z: i32) -> u8 {
         let biome_pos = self.get_center_chunk().get_terrain_gen_biome_pos(x, y, z);

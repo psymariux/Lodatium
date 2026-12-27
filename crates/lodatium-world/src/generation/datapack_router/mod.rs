@@ -4,9 +4,11 @@
 //! `tools/lodatium-codegen/src/noise_router.rs` does the same at build time for vanilla's own data.
 
 mod biomes;
+mod carvers;
 mod functions;
 mod graph;
 mod material;
+mod providers;
 mod terrain;
 #[cfg(test)]
 mod tests;
@@ -32,8 +34,10 @@ use crate::generation::noise::router::proto_noise_router::{
 };
 use crate::generation::surface::BiomeTable;
 
-pub use biomes::biome_table;
-use functions::{Compiler, MAX_Y, MIN_Y, VerticalAnchors, field, number_in};
+pub use biomes::{PackBiomes, biome_table, pack_spawn_costs};
+pub use carvers::PackCarvers;
+pub use functions::VerticalAnchors;
+use functions::{Compiler, MAX_Y, MIN_Y, field, number_in};
 use graph::{AXES_ALL, NodeId, StackBuilder};
 use material::{MaterialCompiler, VeinFunctions, block_rule};
 use terrain::SpawnPoint;

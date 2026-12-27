@@ -1,4 +1,5 @@
 use crate::chunk_system::{ChunkListener, ChunkLoading, GenerationSchedule, LevelChannel};
+use crate::generation::datapack_worldgen::biome_by_id;
 use crate::generation::generator::WorldGenerator;
 use crate::lighting::DynamicLightEngine;
 use crate::world_info::{Generator, data_files::read_world_gen_settings};
@@ -1532,7 +1533,7 @@ impl Level {
     pub fn get_rough_biome(&self, position: &BlockPos) -> &'static Biome {
         self.get_rough_biome_id(position)
             .map_or(&Biome::THE_VOID, |id| {
-                Biome::from_id(id).unwrap_or(&Biome::PLAINS)
+                biome_by_id(id).unwrap_or(&Biome::PLAINS)
             })
     }
 
@@ -1584,7 +1585,7 @@ impl Level {
     /// Resolves a block biome using the same quart cells as the chunk sent to the client.
     #[must_use]
     pub fn try_get_biome(&self, position: &BlockPos) -> Option<&'static Biome> {
-        self.try_get_biome_id(position).and_then(Biome::from_id)
+        self.try_get_biome_id(position).and_then(biome_by_id)
     }
 
     /// Resolves the biome at `position` using vanilla's Voronoi `BiomeManager.getBiome` zoom,

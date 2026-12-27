@@ -1,6 +1,5 @@
-use super::cave::get_height;
-use super::{Carver, CarverOutput};
-use lodatium_data::carver::{CarverAdditionalConfig, CarverConfig};
+use super::{Carver, CarverOutput, StartHeight};
+use lodatium_data::carver::CarverAdditionalConfig;
 use lodatium_util::math::vector2::Vector2;
 use lodatium_util::random::{RandomGenerator, RandomImpl};
 use std::f32::consts::PI;
@@ -10,7 +9,8 @@ pub struct CanyonCarver;
 impl Carver for CanyonCarver {
     fn carve(
         &self,
-        config: &CarverConfig,
+        config: &CarverAdditionalConfig,
+        start_height: StartHeight<'_>,
         output: &mut dyn CarverOutput,
         random: &mut RandomGenerator,
         chunk_pos: &Vector2<i32>,
@@ -19,14 +19,14 @@ impl Carver for CanyonCarver {
         gen_depth: u16,
         legacy_random_source: bool,
     ) {
-        let CarverAdditionalConfig::Canyon(ref canyon_config) = config.additional else {
+        let CarverAdditionalConfig::Canyon(canyon_config) = config else {
             return;
         };
 
         let max_distance = (4 * 2 - 1) * 16;
 
         let x = (carver_chunk_pos.x << 4) + random.next_bounded_i32(16);
-        let y = get_height(&config.y, random, min_gen_y, gen_depth);
+        let y = start_height(random);
         let z = (carver_chunk_pos.y << 4) + random.next_bounded_i32(16);
 
         let horizontal_rotation = random.next_f32() * PI * 2.0;
@@ -61,7 +61,7 @@ impl Carver for CanyonCarver {
 impl CanyonCarver {
     #[allow(clippy::too_many_arguments)]
     fn do_carve(
-        config: &CarverConfig,
+        config: &CarverAdditionalConfig,
         chunk_pos: Vector2<i32>,
         output: &mut dyn CarverOutput,
         min_gen_y: i8,
@@ -84,7 +84,7 @@ impl CanyonCarver {
         let mut y_rota = 0.0f32;
         let mut x_rota = 0.0f32;
 
-        let CarverAdditionalConfig::Canyon(ref canyon_config) = config.additional else {
+        let CarverAdditionalConfig::Canyon(canyon_config) = config else {
             return;
         };
 
@@ -148,10 +148,10 @@ impl CanyonCarver {
 
     fn init_width_factors(
         depth: usize,
-        config: &CarverConfig,
+        config: &CarverAdditionalConfig,
         random: &mut RandomGenerator,
     ) -> Vec<f32> {
-        let CarverAdditionalConfig::Canyon(ref canyon_config) = config.additional else {
+        let CarverAdditionalConfig::Canyon(canyon_config) = config else {
             return vec![1.0; depth];
         };
         let mut width_factor_per_height = vec![0.0; depth];
@@ -167,13 +167,13 @@ impl CanyonCarver {
     }
 
     fn update_vertical_radius(
-        config: &CarverConfig,
+        config: &CarverAdditionalConfig,
         random: &mut RandomGenerator,
         vertical_radius: f64,
         distance: f32,
         current_step: f32,
     ) -> f64 {
-        let CarverAdditionalConfig::Canyon(ref canyon_config) = config.additional else {
+        let CarverAdditionalConfig::Canyon(canyon_config) = config else {
             return vertical_radius;
         };
         let vertical_multiplier = 1.0 - (0.5 - current_step / distance).abs() * 2.0;
@@ -201,6 +201,7 @@ impl CanyonCarver {
 #[cfg(test)]
 mod tests {
     use super::*;
+    use crate::generation::carver::cave::get_height;
     use crate::generation::carver::mask::CarvingMask;
     use lodatium_data::carver::CANYON;
     use lodatium_util::random::RandomGenerator;
@@ -215,7 +216,8 @@ mod tests {
         );
 
         CanyonCarver.carve(
-            &CANYON,
+            &CANYON.additional,
+            &|random| get_height(&CANYON.y, random, -64, 384),
             &mut mask,
             &mut random,
             &chunk_pos,

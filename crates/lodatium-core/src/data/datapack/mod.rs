@@ -1,4 +1,5 @@
 pub mod advancement_loader;
+mod bundled;
 pub mod context_provider_loader;
 pub mod damage_type_loader;
 mod dimension_type;
@@ -51,7 +52,7 @@ use self::context_provider_loader::ContextProviderRegistry;
 use self::damage_type_loader::{DamageTypeDefinition, DamageTypeEntry, DamageTypeRegistry};
 use self::pack_meta::{
     PackCompatibility, PackFilterPattern, PackFormatRange, PackMetaError, current_data_pack_format,
-    parse_pack_mcmeta,
+    parse_pack_mcmeta, parse_pack_mcmeta_str,
 };
 use self::pack_resources::{
     PackLayer, VanillaResourceFilter, filter_map_entries, find_highest_priority_file,
@@ -2503,32 +2504,6 @@ impl PackContentCounts {
     }
 }
 
-/// The bundled copies of the vanilla jar's `data/minecraft/datapacks`, which hold the feature
-/// packs, in lookup order.
-fn bundled_datapacks_dirs() -> Vec<PathBuf> {
-    let sub = "assets/datapack/data/minecraft/datapacks";
-    let mut dirs = vec![
-        PathBuf::from(sub),
-        PathBuf::from(format!("../{sub}")),
-        PathBuf::from(format!("../../{sub}")),
-    ];
-    if let Ok(manifest_dir) = std::env::var("CARGO_MANIFEST_DIR") {
-        dirs.push(Path::new(&manifest_dir).join(format!("../../{sub}")));
-    }
-    if let Ok(exe_path) = std::env::current_exe()
-        && let Some(exe_dir) = exe_path.parent()
-    {
-        dirs.extend(
-            exe_dir
-                .ancestors()
-                .take(5)
-                .map(|ancestor| ancestor.join(sub)),
-        );
-    }
-    dirs.retain(|dir| dir.is_dir());
-    dirs
-}
-
 /// The packs in a world's `datapacks` directory by file name, with the folder each is read from.
 fn world_pack_dirs(datapacks_dir: &Path) -> Vec<(String, PathBuf)> {
     if !datapacks_dir.is_dir() {
@@ -2560,31 +2535,6 @@ fn world_pack_dirs(datapacks_dir: &Path) -> Vec<(String, PathBuf)> {
     }
     packs.extend(zip_pack::extract_zip_packs(datapacks_dir, zips));
     packs
-}
-
-/// Locate `assets/datapack/data/minecraft/worldgen` so datapack density functions and noises
-/// referencing vanilla IDs (like `minecraft:shift_x`, `minecraft:overworld/temperature`) resolve.
-fn vanilla_worldgen_dir() -> Option<PathBuf> {
-    let sub = "assets/datapack/data/minecraft/worldgen";
-    let mut dirs = vec![
-        PathBuf::from(sub),
-        PathBuf::from(format!("../{sub}")),
-        PathBuf::from(format!("../../{sub}")),
-    ];
-    if let Ok(manifest_dir) = std::env::var("CARGO_MANIFEST_DIR") {
-        dirs.push(Path::new(&manifest_dir).join(format!("../../{sub}")));
-    }
-    if let Ok(exe_path) = std::env::current_exe()
-        && let Some(exe_dir) = exe_path.parent()
-    {
-        dirs.extend(
-            exe_dir
-                .ancestors()
-                .take(5)
-                .map(|ancestor| ancestor.join(sub)),
-        );
-    }
-    dirs.into_iter().find(|dir| dir.is_dir())
 }
 
 /// Builds the runtime [`lodatium_world::generation::datapack_worldgen::DatapackWorldgenSnapshot`]
@@ -2634,6 +2584,9 @@ fn build_worldgen_snapshot_from_packs(
                 "worldgen/noise_settings",
                 "json",
             );
+            for directory in ["worldgen/carver", "worldgen/configured_carver"] {
+                filter_map_entries(&mut snap.carvers, &pack.filters, directory, "json");
+            }
             filter_map_entries(
                 &mut snap.material_rules,
                 &pack.filters,
@@ -2708,6 +2661,9 @@ fn build_worldgen_snapshot_from_packs(
                     &mut param_list_jsons,
                 );
                 collect_worldgen_json_dir(&ns, &wg_dir.join("noise"), &mut noise_jsons);
+                for directory in ["configured_carver", "carver"] {
+                    collect_worldgen_json_dir(&ns, &wg_dir.join(directory), &mut snap.carvers);
+                }
                 collect_worldgen_json_dir(
                     &ns,
                     &wg_dir.join("density_function"),
@@ -2760,28 +2716,27 @@ fn build_worldgen_snapshot_from_packs(
 
     // When any datapack changes terrain data, backfill the vanilla entries it builds on, so
     // references like `minecraft:shift_x` or `minecraft:on_floor` resolve.
-    if (!snap.density_functions.is_empty()
+    if !snap.density_functions.is_empty()
         || !noise_settings_jsons.is_empty()
         || !noise_jsons.is_empty()
         || !snap.material_rules.is_empty()
-        || !snap.material_conditions.is_empty())
-        && let Some(vanilla_wg) = vanilla_worldgen_dir()
+        || !snap.material_conditions.is_empty()
     {
-        let backfill = |registry: &str, entries: &mut HashMap<String, serde_json::Value>| {
-            let mut vanilla = HashMap::new();
-            collect_worldgen_json_dir("minecraft", &vanilla_wg.join(registry), &mut vanilla);
+        for (registry, mut vanilla) in bundled::worldgen() {
+            let directory = format!("worldgen/{registry}");
             for pack in loaded_packs {
-                let directory = format!("worldgen/{registry}");
                 filter_map_entries(&mut vanilla, &pack.filters, &directory, "json");
             }
+            let entries = match registry {
+                "noise" => &mut noise_jsons,
+                "density_function" => &mut snap.density_functions,
+                "material_rule" => &mut snap.material_rules,
+                _ => &mut snap.material_conditions,
+            };
             for (id, val) in vanilla {
                 entries.entry(id).or_insert(val);
             }
-        };
-        backfill("noise", &mut noise_jsons);
-        backfill("density_function", &mut snap.density_functions);
-        backfill("material_rule", &mut snap.material_rules);
-        backfill("material_condition", &mut snap.material_conditions);
+        }
     }
 
     for (id, val) in biome_jsons {
@@ -2789,25 +2744,37 @@ fn build_worldgen_snapshot_from_packs(
             .get_raw_id("minecraft:worldgen/biome", &id)
             .and_then(|r| u8::try_from(r).ok())
         {
+            if let Some(attributes) = val.get("attributes") {
+                snap.biome_attributes.insert(raw_id, attributes.clone());
+            }
             snap.biomes
                 .insert(raw_id, parse_biome_json(raw_id, id, &val));
         }
     }
     for (id, val) in param_list_jsons {
-        if let Some(biomes_val) = val.get("biomes")
-            && let Some(supplier) = DynamicMultiNoiseBiomeSupplier::from_json_entries(biomes_val)
-        {
-            snap.multi_noise_presets.insert(id, Arc::new(supplier));
+        let Some(biomes_val) = val.get("biomes") else {
+            continue;
+        };
+        match DynamicMultiNoiseBiomeSupplier::from_json_entries(biomes_val) {
+            Ok(supplier) => {
+                snap.multi_noise_presets.insert(id, Arc::new(supplier));
+            }
+            Err(error) => warn!("Skipping biome list {id}: {error}"),
         }
     }
     for (id, val) in noise_jsons {
         if let Some(params) = parse_noise_params_json(&val) {
             snap.noises.insert(id, params);
+        } else {
+            warn!("Skipping noise {id}: its parameters are not valid");
         }
     }
     for (id, val) in noise_settings_jsons {
-        if let Some(settings) = parse_noise_settings_json(id.clone(), &val) {
-            snap.noise_settings.insert(id, settings);
+        match parse_noise_settings_json(id.clone(), &val) {
+            Ok(settings) => {
+                snap.noise_settings.insert(id, settings);
+            }
+            Err(error) => warn!("Skipping noise settings {id}: {error}"),
         }
     }
     snap.compile_custom_structures();
@@ -2850,10 +2817,14 @@ fn collect_worldgen_json_recursive(
             }
             let stem = stem.replace('\\', "/");
             let id = format!("{namespace}:{stem}");
-            if let Ok(content) = read_json_file(&path)
-                && let Ok(val) = serde_json::from_str::<serde_json::Value>(&content)
-            {
-                out.insert(id, val);
+            let parsed = read_json_file(&path)
+                .map_err(|error| error.to_string())
+                .and_then(|json| serde_json::from_str(&json).map_err(|error| error.to_string()));
+            match parsed {
+                Ok(json) => {
+                    out.insert(id, json);
+                }
+                Err(error) => warn!("Skipping {}: {error}", path.display()),
             }
         }
     }
@@ -2927,12 +2898,14 @@ fn load_enabled_packs(
                 continue;
             };
             (name, path.clone(), "datapack")
-        } else if let Some(path) = feature_packs
-            .iter()
-            .find(|pack| pack.id == *id)
-            .and_then(|pack| pack.path.clone())
-        {
-            (id.as_str(), path, "bundled datapack")
+        } else if feature_packs.iter().any(|pack| pack.id == *id) {
+            match zip_pack::extract_feature_pack(datapacks_dir, id) {
+                Ok(path) => (id.as_str(), path, "bundled datapack"),
+                Err(error) => {
+                    warn!("Skipping data pack {id}: {error}");
+                    continue;
+                }
+            }
         } else {
             continue;
         };
@@ -3378,8 +3351,6 @@ struct AvailablePack {
     id: String,
     source: PackSource,
     requested_features: Vec<&'static str>,
-    /// Where the pack's files are, `None` for the built-in `vanilla` pack.
-    path: Option<PathBuf>,
 }
 
 /// The flags of `requested` that `allowed` lacks, vanilla `FeatureFlags.printMissingFlags`.
@@ -3482,37 +3453,18 @@ fn enable_forced_feature_packs(
     }
 }
 
-/// Vanilla `ServerPacksSource` feature packs: the bundled `data/minecraft/datapacks/*`. None
-/// when the bundled assets are missing.
+/// Vanilla `ServerPacksSource` feature packs: the bundled `data/minecraft/datapacks/*`.
 fn feature_packs() -> Vec<AvailablePack> {
-    // The first copy of each pack wins, so an incomplete copy doesn't hide a later one.
-    let mut found: Vec<(String, PathBuf)> = Vec::new();
-    for dir in bundled_datapacks_dirs() {
-        let Ok(entries) = fs::read_dir(dir) else {
-            continue;
-        };
-        for entry in entries.flatten() {
-            let id = entry.file_name().to_string_lossy().into_owned();
-            let path = entry.path();
-            if path.join("pack.mcmeta").is_file() && !found.iter().any(|(known, _)| *known == id) {
-                found.push((id, path));
-            }
-        }
-    }
-    let mut packs: Vec<AvailablePack> = found
-        .into_iter()
-        .filter_map(|(id, path)| {
-            let requested_features = read_pack_features(&id, &path)?;
+    bundled::feature_packs()
+        .filter_map(|(id, mcmeta)| {
+            let mcmeta = str::from_utf8(mcmeta).ok()?;
             Some(AvailablePack {
-                id,
+                id: id.to_owned(),
                 source: PackSource::Feature,
-                requested_features,
-                path: Some(path),
+                requested_features: parse_pack_mcmeta_str(mcmeta).ok()?.requested_features,
             })
         })
-        .collect();
-    packs.sort_by(|a, b| a.id.cmp(&b.id));
-    packs
+        .collect()
 }
 
 /// Every pack a world can select, vanilla `PackRepository.available`, sorted by id like its
@@ -3522,7 +3474,6 @@ fn available_packs(world_path: &Path, warn_unreadable: bool) -> Vec<AvailablePac
         id: DEFAULT_ENABLED_DATA_PACK.to_owned(),
         source: PackSource::BuiltIn,
         requested_features: Vec::new(),
-        path: None,
     }];
     packs.extend(feature_packs());
     for (name, path) in world_pack_dirs(&world_path.join("datapacks")) {
@@ -3541,7 +3492,6 @@ fn available_packs(world_path: &Path, warn_unreadable: bool) -> Vec<AvailablePac
                 id,
                 source: PackSource::World,
                 requested_features,
-                path: Some(path),
             });
         }
     }
@@ -4460,56 +4410,53 @@ mod tests {
 
     #[test]
     fn bundled_trade_rebalance_coverage_test() {
-        if let Some(pack_path) = super::feature_packs()
-            .into_iter()
-            .find(|pack| pack.id == "trade_rebalance")
-            .and_then(|pack| pack.path)
-        {
-            let mut recipes = Vec::new();
-            let mut functions = std::collections::HashMap::new();
-            let mut test_instances = std::collections::HashMap::new();
-            let mut damage_types = std::collections::HashMap::new();
-            let mut context_int_providers = std::collections::HashMap::new();
-            let mut context_float_providers = std::collections::HashMap::new();
-            let mut loot_tables = std::collections::HashMap::new();
-            let mut dynamic_registries = std::collections::HashMap::new();
-            let mut trade_registry = super::TradeRegistry::new();
-            let mut advancements = std::collections::HashMap::new();
-            let mut predicates = std::collections::HashMap::new();
-            let mut item_modifiers = std::collections::HashMap::new();
-            let mut slot_sources = std::collections::HashMap::new();
-            let mut raw_tags = std::collections::HashMap::new();
+        let world = tempfile::tempdir().unwrap();
+        let pack_path =
+            super::zip_pack::extract_feature_pack(world.path(), "trade_rebalance").unwrap();
+        let mut recipes = Vec::new();
+        let mut functions = std::collections::HashMap::new();
+        let mut test_instances = std::collections::HashMap::new();
+        let mut damage_types = std::collections::HashMap::new();
+        let mut context_int_providers = std::collections::HashMap::new();
+        let mut context_float_providers = std::collections::HashMap::new();
+        let mut loot_tables = std::collections::HashMap::new();
+        let mut dynamic_registries = std::collections::HashMap::new();
+        let mut trade_registry = super::TradeRegistry::new();
+        let mut advancements = std::collections::HashMap::new();
+        let mut predicates = std::collections::HashMap::new();
+        let mut item_modifiers = std::collections::HashMap::new();
+        let mut slot_sources = std::collections::HashMap::new();
+        let mut raw_tags = std::collections::HashMap::new();
 
-            let mut acc = super::PackContentAccumulators {
-                recipes: &mut recipes,
-                functions: &mut functions,
-                test_instances: &mut test_instances,
-                damage_types: &mut damage_types,
-                context_int_providers: &mut context_int_providers,
-                context_float_providers: &mut context_float_providers,
-                loot_tables: &mut loot_tables,
-                dynamic_registries: &mut dynamic_registries,
-                dimension_definitions: None,
-                trade_registry: &mut trade_registry,
-                advancements: &mut advancements,
-                predicates: &mut predicates,
-                item_modifiers: &mut item_modifiers,
-                slot_sources: &mut slot_sources,
-                raw_tags: &mut raw_tags,
-                load_global_worldgen_caches: true,
-            };
+        let mut acc = super::PackContentAccumulators {
+            recipes: &mut recipes,
+            functions: &mut functions,
+            test_instances: &mut test_instances,
+            damage_types: &mut damage_types,
+            context_int_providers: &mut context_int_providers,
+            context_float_providers: &mut context_float_providers,
+            loot_tables: &mut loot_tables,
+            dynamic_registries: &mut dynamic_registries,
+            dimension_definitions: None,
+            trade_registry: &mut trade_registry,
+            advancements: &mut advancements,
+            predicates: &mut predicates,
+            item_modifiers: &mut item_modifiers,
+            slot_sources: &mut slot_sources,
+            raw_tags: &mut raw_tags,
+            load_global_worldgen_caches: true,
+        };
 
-            let counts = super::load_pack_contents(&pack_path, &mut acc);
-            assert!(counts.trades > 0, "trade rebalance must load trades");
-            assert!(
-                counts.trade_tags > 0,
-                "trade rebalance must load trade tags"
-            );
-            assert!(
-                counts.loot_tables > 0,
-                "trade rebalance must load loot tables"
-            );
-        }
+        let counts = super::load_pack_contents(&pack_path, &mut acc);
+        assert!(counts.trades > 0, "trade rebalance must load trades");
+        assert!(
+            counts.trade_tags > 0,
+            "trade rebalance must load trade tags"
+        );
+        assert!(
+            counts.loot_tables > 0,
+            "trade rebalance must load loot tables"
+        );
     }
 
     #[test]
@@ -5387,6 +5334,8 @@ mod tests {
     async fn datapack_custom_biomes_noise_settings_and_custom_dimension_generate_terrain() {
         use lodatium_data::Block;
         use lodatium_data::dimension::Dimension;
+        use lodatium_data::entity::{EntityType, MobCategory};
+        use lodatium_util::math::position::BlockPos;
         use lodatium_util::math::vector2::Vector2;
 
         let dir = tempfile::tempdir().expect("tempdir");
@@ -5416,8 +5365,17 @@ mod tests {
                     "water_color": 4159204,
                     "water_fog_color": 329011
                 },
-                "spawners": {},
-                "spawn_costs": {},
+                "attributes": {
+                    "minecraft:gameplay/natural_mob_spawns": {
+                        "modifier": "overlay",
+                        "argument": {
+                            "spawns_by_category": {
+                                "creature": [{"type": "minecraft:llama", "weight": 1, "count": 2}]
+                            },
+                            "spawn_costs": {"minecraft:vex": {"energy_budget": 0.2, "charge": 0.5}}
+                        }
+                    }
+                },
                 "carvers": [],
                 "features": []
             }"#,
@@ -5553,6 +5511,27 @@ mod tests {
             })
             .await;
 
+        // Mobs spawn from the pack's lists.
+        let pos = BlockPos::new(0, 64, 0);
+        assert_eq!(
+            overworld.get_biome(&pos).registry_id,
+            "crystal:amethyst_plains"
+        );
+        let attributes = overworld.environment_attributes();
+        let creatures = attributes.get_natural_mob_spawners(&MobCategory::CREATURE, &pos);
+        assert_eq!(creatures.len(), 1);
+        assert_eq!(creatures[0].r#type, "llama");
+        assert!(
+            attributes
+                .get_natural_mob_spawners(&MobCategory::MONSTER, &pos)
+                .is_empty()
+        );
+        assert!(
+            attributes
+                .get_natural_mob_spawn_cost(&EntityType::VEX, &pos)
+                .is_some()
+        );
+
         // Verify `/locate biome crystal:amethyst_plains` AND `/execute if biome` succeed!
         let source = crate::command::CommandSender::Console.into_source(&server);
         server
@@ -5628,10 +5607,9 @@ mod tests {
                 "pack": {"description": "Terrain", "min_format": 129, "max_format": 129}
             }),
         );
-        let vanilla = super::vanilla_worldgen_dir().unwrap();
-        let mut settings: serde_json::Value = serde_json::from_slice(
-            &std::fs::read(vanilla.join("noise_settings/overworld.json")).unwrap(),
-        )
+        let mut settings: serde_json::Value = serde_json::from_str(include_str!(
+            "../../../../../assets/datapack/data/minecraft/worldgen/noise_settings/overworld.json"
+        ))
         .unwrap();
         settings["sea_level"] = 80.into();
         settings["material_rule"] = "test:ground".into();

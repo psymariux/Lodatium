@@ -105,6 +105,7 @@ pub const DYNAMIC_REGISTRIES: &[(&str, &[&str])] = &[
         "minecraft:block_sound_set",
         &["block_sound_set", "block_sound_sets"],
     ),
+    ("minecraft:dispense_behavior", &["dispense_behavior"]),
     (
         "minecraft:trial_spawner",
         &["trial_spawner", "trial_spawners"],
@@ -405,34 +406,7 @@ fn load_registry_dir<S: std::hash::BuildHasher>(
     registry.len() - before
 }
 
-const EXCLUDED_REGISTRY_DIRS: &[&str] = &[
-    "recipe",
-    "recipes",
-    "function",
-    "functions",
-    "tags",
-    "structure",
-    "structures",
-    "advancement",
-    "advancements",
-    "loot_table",
-    "loot_tables",
-    "predicate",
-    "predicates",
-    "item_modifier",
-    "item_modifiers",
-    "slot_source",
-    "slot_sources",
-    "context_int_provider",
-    "context_int_providers",
-    "context_float_provider",
-    "context_float_providers",
-    "damage_type",
-    "damage_types",
-    "datapacks",
-];
-
-/// Scans a namespace directory for any dynamic registry subfolders and loads their JSON definitions.
+/// Loads the registry folders of a namespace. Like in vanilla, folders of no registry are ignored.
 pub(crate) fn load_dynamic_registries_from_ns<
     S1: std::hash::BuildHasher + Default,
     S2: std::hash::BuildHasher,
@@ -443,14 +417,12 @@ pub(crate) fn load_dynamic_registries_from_ns<
     mut dimension_definitions: Option<&mut HashMap<String, Value>>,
 ) -> usize {
     let mut total_loaded = 0;
-    let mut visited_paths = HashSet::new();
 
     for &(registry_id, dir_names) in DYNAMIC_REGISTRIES {
         let registry_map = registries.entry(registry_id.to_string()).or_default();
         for &dir_name in dir_names {
             let reg_dir = ns_path.join(dir_name);
             if reg_dir.is_dir() {
-                visited_paths.insert(reg_dir.clone());
                 let dimension_definitions = if registry_id == "minecraft:dimension" {
                     dimension_definitions.as_deref_mut()
                 } else {
@@ -463,44 +435,6 @@ pub(crate) fn load_dynamic_registries_from_ns<
                     registry_map,
                     dimension_definitions,
                 );
-            }
-        }
-    }
-
-    // Auto-discover any additional registry folders in the namespace (including custom/modded ones)
-    if let Ok(entries) = fs::read_dir(ns_path) {
-        for entry in entries.flatten() {
-            let path = entry.path();
-            let name = entry.file_name().to_string_lossy().to_string();
-            if !path.is_dir()
-                || EXCLUDED_REGISTRY_DIRS.contains(&name.as_str())
-                || visited_paths.contains(&path)
-            {
-                continue;
-            }
-
-            if name == "worldgen" {
-                if let Ok(sub_entries) = fs::read_dir(&path) {
-                    for sub_entry in sub_entries.flatten() {
-                        let sub_path = sub_entry.path();
-                        let sub_name = sub_entry.file_name().to_string_lossy().to_string();
-                        if sub_path.is_dir() && !visited_paths.contains(&sub_path) {
-                            let reg_id = format!("{namespace}:worldgen/{sub_name}");
-                            let registry_map = registries.entry(reg_id.clone()).or_default();
-                            total_loaded += load_registry_dir(
-                                &reg_id,
-                                namespace,
-                                &sub_path,
-                                registry_map,
-                                None,
-                            );
-                        }
-                    }
-                }
-            } else {
-                let reg_id = format!("{namespace}:{name}");
-                let registry_map = registries.entry(reg_id.clone()).or_default();
-                total_loaded += load_registry_dir(&reg_id, namespace, &path, registry_map, None);
             }
         }
     }
@@ -602,6 +536,30 @@ mod tests {
         assert_eq!(nbt.get_string("asset_id"), Some("custom:entity/cat/fluffy"));
         assert_eq!(nbt.get_int("number"), Some(42));
         assert_eq!(nbt.get_byte("flag"), Some(1));
+    }
+
+    #[test]
+    fn folders_of_no_registry_are_ignored() {
+        let namespace = tempfile::tempdir().unwrap();
+        for folder in [
+            "unjank",
+            "worldgen/unjank",
+            "dispense_behavior",
+            "worldgen/noise",
+        ] {
+            let folder = namespace.path().join(folder);
+            fs::create_dir_all(&folder).unwrap();
+            fs::write(folder.join("entry.json"), "{}").unwrap();
+        }
+        let mut registries: HashMap<String, HashMap<String, RegistryEntryData>> = HashMap::new();
+        load_dynamic_registries_from_ns("test", namespace.path(), &mut registries, None);
+        registries.retain(|_, entries| !entries.is_empty());
+        let mut loaded: Vec<_> = registries.into_keys().collect();
+        loaded.sort_unstable();
+        assert_eq!(
+            loaded,
+            ["minecraft:dispense_behavior", "minecraft:worldgen/noise"]
+        );
     }
 
     #[test]

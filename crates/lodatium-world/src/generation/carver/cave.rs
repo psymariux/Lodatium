@@ -1,5 +1,4 @@
-use super::CarverOutput;
-use super::{Carver, overworld_carve_state, place_carved_block};
+use super::{Carver, CarverOutput, StartHeight, overworld_carve_state, place_carved_block};
 use lodatium_data::carver::{CarverAdditionalConfig, CarverConfig, HeightProvider};
 use lodatium_util::math::vector2::Vector2;
 use lodatium_util::math::vector3::Vector3;
@@ -11,16 +10,17 @@ pub struct CaveCarver;
 impl Carver for CaveCarver {
     fn carve(
         &self,
-        config: &CarverConfig,
+        config: &CarverAdditionalConfig,
+        start_height: StartHeight<'_>,
         output: &mut dyn CarverOutput,
         random: &mut RandomGenerator,
         chunk_pos: &Vector2<i32>,
         carver_chunk_pos: &Vector2<i32>,
-        min_gen_y: i8,
-        gen_depth: u16,
+        _min_gen_y: i8,
+        _gen_depth: u16,
         legacy_random_source: bool,
     ) {
-        let CarverAdditionalConfig::Cave(ref cave_config) = config.additional else {
+        let CarverAdditionalConfig::Cave(cave_config) = config else {
             return;
         };
 
@@ -29,7 +29,7 @@ impl Carver for CaveCarver {
 
         for _ in 0..cave_count {
             let x = (carver_chunk_pos.x << 4) + random.next_bounded_i32(16);
-            let y = get_height(&config.y, random, min_gen_y, gen_depth) as f64;
+            let y = start_height(random) as f64;
             let z = (carver_chunk_pos.y << 4) + random.next_bounded_i32(16);
 
             let horizontal_radius_multiplier =
@@ -325,7 +325,8 @@ mod tests {
         );
 
         CaveCarver.carve(
-            &CAVE,
+            &CAVE.additional,
+            &|random| get_height(&CAVE.y, random, -64, 384),
             &mut mask,
             &mut random,
             &chunk_pos,

@@ -120,6 +120,13 @@ pub fn get_world_gen_with_datapack_settings(
                 format!("inline:{}", dimension.minecraft_name),
                 val,
             )
+            .inspect_err(|error| {
+                tracing::warn!(
+                    "Using vanilla terrain for {}: {error}",
+                    dimension.minecraft_name
+                );
+            })
+            .ok()
         }
         Some(crate::world_info::GeneratorSettings::Reference(id))
             if datapack_worldgen::has_datapack_worldgen() =>
@@ -158,7 +165,6 @@ pub fn get_world_gen_with_datapack_settings(
                 let base = datapack_worldgen::DatapackNoiseGenerator::from_terrain(
                     settings,
                     terrain.clone(),
-                    snapshot,
                 );
                 // Every phase runs on the compiled generator, so structures, carvers and
                 // `/locate` read the same terrain.

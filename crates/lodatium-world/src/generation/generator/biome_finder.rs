@@ -3,6 +3,7 @@ use lodatium_util::math::position::BlockPos;
 use rustc_hash::FxHashSet;
 
 use crate::generation::biome_coords;
+use crate::generation::datapack_worldgen::biome_by_id;
 use crate::generation::noise::router::multi_noise_sampler::MultiNoiseSampler;
 
 use super::{VanillaGenerator, WorldGenerator};
@@ -78,7 +79,7 @@ pub fn find_closest_biome_3d(
         horizontal_step,
         vertical_step,
     )?;
-    Some((pos, Biome::from_id(id).unwrap_or(&Biome::PLAINS)))
+    Some((pos, biome_by_id(id).unwrap_or(&Biome::PLAINS)))
 }
 
 fn find_id_in_noise_world(

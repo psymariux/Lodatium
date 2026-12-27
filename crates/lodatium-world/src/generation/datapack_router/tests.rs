@@ -2,6 +2,7 @@ use std::collections::HashMap;
 use std::path::Path;
 use std::sync::Arc;
 
+use lodatium_data::biome::Biome;
 use lodatium_data::dimension::Dimension;
 use lodatium_data::noise_parameter::DoublePerlinNoiseParameters;
 use lodatium_data::{Block, BlockStateId};
@@ -13,11 +14,11 @@ use serde_json::{Value, json};
 
 use super::functions::{Compiler, VerticalAnchors};
 use super::graph::{AXES_ALL, StackBuilder};
-use super::{CompiledTerrain, biome_table};
+use super::{CompiledTerrain, PackCarvers, biome_table, pack_spawn_costs};
 use crate::chunk_system::StagedChunkEnum;
 use crate::generation::GlobalRandomConfig;
 use crate::generation::datapack_worldgen::{
-    DatapackWorldgenSnapshot, parse_noise_params_json, parse_noise_settings_json,
+    DatapackWorldgenSnapshot, parse_biome_json, parse_noise_params_json, parse_noise_settings_json,
 };
 use crate::generation::generator::{VanillaGenerator, WorldGenerator};
 use crate::generation::get_world_gen_with_datapack_settings;
@@ -68,6 +69,7 @@ fn vanilla_snapshot() -> DatapackWorldgenSnapshot {
         density_functions: read_registry("density_function"),
         material_rules: read_registry("material_rule"),
         material_conditions: read_registry("material_condition"),
+        carvers: read_registry("carver"),
         ..Default::default()
     }
 }
@@ -596,6 +598,10 @@ fn values_outside_the_vanilla_codecs_are_refused() {
         let error = compile_error(&settings, &snapshot);
         assert!(error.contains(problem), "{problem}: {error}");
     }
+    let mut worded = custom_settings(&json!(1.0), &stone());
+    worded["noise"]["min_y"] = json!("bottom");
+    let error = parse_noise_settings_json("test:settings".to_owned(), &worded).unwrap_err();
+    assert!(error.contains("min_y"), "{error}");
     let octaves = |count: i32| json!({"base_octave": -3, "octave_count": count});
     assert!(parse_noise_params_json(&octaves(32)).is_some());
     assert!(parse_noise_params_json(&octaves(33)).is_none());
@@ -986,4 +992,233 @@ fn value_ranges_hold_for_functions_that_leave_their_inputs_range() {
         }
     }
     assert!(wrong.is_empty(), "{wrong:#?}");
+}
+
+fn add_biome(snapshot: &mut DatapackWorldgenSnapshot, id: u8, name: &str, json: &Value) {
+    let attributes = json["attributes"].clone();
+    snapshot.biome_attributes.insert(id, attributes);
+    let definition = parse_biome_json(id, name.to_owned(), json);
+    snapshot.biomes.insert(id, definition);
+}
+
+#[test]
+fn vanilla_biome_files_match_the_generated_biomes() {
+    let mut snapshot = DatapackWorldgenSnapshot::default();
+    let files = read_registry("biome");
+    for (name, json) in &files {
+        let biome = Biome::from_name(super::functions::strip_minecraft(name)).unwrap();
+        add_biome(&mut snapshot, biome.id, name, json);
+    }
+    let table = biome_table(&snapshot);
+    for &id in snapshot.biomes.keys() {
+        let (ours, theirs) = (table[usize::from(id)], Biome::from_id(id).unwrap());
+        let name = theirs.registry_id;
+        assert_eq!(ours.registry_id, name);
+        assert_eq!(
+            format!("{:?}", ours.weather),
+            format!("{:?}", theirs.weather),
+            "{name}"
+        );
+        assert_eq!(ours.features, theirs.features, "{name}");
+        assert_eq!(
+            ours.creature_spawn_probability.to_bits(),
+            theirs.creature_spawn_probability.to_bits(),
+            "{name}"
+        );
+        let booleans = [ours, theirs].map(|biome| {
+            let mut booleans: Vec<_> = biome
+                .boolean_attributes
+                .iter()
+                .map(|(attribute, value)| (attribute.name(), *value))
+                .collect();
+            booleans.sort_unstable();
+            booleans
+        });
+        assert_eq!(booleans[0], booleans[1], "{name}");
+        let spawners = |biome: &Biome| format!("{:?}", biome.spawners).replace("minecraft:", "");
+        assert_eq!(spawners(ours), spawners(theirs), "{name}");
+        for (entity, theirs) in theirs.spawn_costs.entries() {
+            let ours = pack_spawn_costs(&snapshot, id, entity).unwrap();
+            assert_eq!(
+                format!("{ours:?}"),
+                format!("{theirs:?}"),
+                "{entity} in {name}"
+            );
+        }
+    }
+}
+
+#[test]
+fn unreadable_spawns_leave_the_rest_of_the_biome() {
+    let mut snapshot = DatapackWorldgenSnapshot::default();
+    let spawner = |entity: &str, count: Value| json!({"type": entity, "weight": 5, "count": count});
+    let json = json!({"attributes": {
+        "gameplay/natural_mob_spawns": {
+            "spawns_by_category": {"creature": [
+                spawner("test:unicorn", json!(1)),
+                spawner("minecraft:cow", json!({"type": "uniform", "min_inclusive": 4, "max_inclusive": 2})),
+                spawner("minecraft:llama", json!({"type": "uniform", "min_inclusive": 2, "max_inclusive": 3})),
+                spawner("minecraft:item", json!(1)),
+            ]},
+            "spawn_costs": {"minecraft:vex": {"energy_budget": 0.2, "charge": 0.5}}
+        },
+        // At 1 the spawner would never stop.
+        "minecraft:gameplay/creature_world_gen_spawn_probability": 1.0
+    }});
+    add_biome(&mut snapshot, 200, "test:meadow", &json);
+    let biome = biome_table(&snapshot)[200];
+    let creatures: Vec<_> = biome
+        .spawners
+        .creature
+        .iter()
+        .map(|spawner| (spawner.r#type, spawner.min_count, spawner.max_count))
+        .collect();
+    assert_eq!(creatures, [("llama", 2, 3), ("pig", 1, 1)]);
+    assert!(pack_spawn_costs(&snapshot, 200, "vex").is_some());
+    assert!(biome.creature_spawn_probability < 1.0);
+}
+
+const OVERWORLD_ANCHORS: VerticalAnchors = VerticalAnchors {
+    min_y: -64,
+    height: 384,
+    sea_level: 63,
+};
+
+/// One wide room around `y`, in every chunk.
+fn pit(y: &Value) -> Value {
+    json!({
+        "type": "cave", "probability": 1.0, "count": 1, "y": y, "thickness": 4.0,
+        "room_vertical_radius_multiplier": 1.0, "horizontal_radius_multiplier": 1.0,
+        "vertical_radius_multiplier": 1.0, "floor_level": -1.0
+    })
+}
+
+#[test]
+fn datapacks_replace_and_add_carvers() {
+    let settings = custom_settings(&hills(200), &stone());
+    let carved_heights = |snapshot: &DatapackWorldgenSnapshot| {
+        let generator = compile(&settings, snapshot, Dimension::OVERWORLD);
+        let [surface, carved] = build_chunk(generator, 0, 0);
+        let mut heights: Vec<i32> = surface
+            .iter()
+            .zip(&carved)
+            .enumerate()
+            .filter(|(_, (before, after))| before != after)
+            .map(|(index, _)| index as i32 / 256 - 64)
+            .collect();
+        heights.dedup();
+        heights
+    };
+
+    let mut never = pit(&json!({"absolute": 0}));
+    never["probability"] = json!(0.0);
+    let mut snapshot = DatapackWorldgenSnapshot::default();
+    for name in ["cave_extra_underground", "canyon"] {
+        snapshot
+            .carvers
+            .insert(format!("minecraft:{name}"), never.clone());
+    }
+    let pit = pit(&json!({"type": "constant", "value": {"absolute": 120}}));
+    snapshot
+        .carvers
+        .insert("minecraft:cave".to_owned(), pit.clone());
+    let heights = carved_heights(&snapshot);
+    assert!(
+        heights.contains(&120) && !heights.contains(&20),
+        "{heights:?}"
+    );
+
+    // A carver's place in the list seeds it, whether or not the ones before it can be used.
+    let with_list = |list: Value| {
+        let mut snapshot = DatapackWorldgenSnapshot::default();
+        snapshot.carvers.insert("test:pit".to_owned(), pit.clone());
+        snapshot
+            .carvers
+            .insert("test:never".to_owned(), never.clone());
+        for (name, json) in read_registry("biome") {
+            let id = Biome::from_name(super::functions::strip_minecraft(&name))
+                .unwrap()
+                .id;
+            let mut json = json;
+            json["carvers"] = list.clone();
+            add_biome(&mut snapshot, id, &name, &json);
+        }
+        let generator = compile(&settings, &snapshot, Dimension::OVERWORLD);
+        build_chunk(generator, 0, 0)
+    };
+    let second = with_list(json!(["test:never", "test:pit"]));
+    let carves = second[0] != second[1];
+    // A failed `assert_eq!` would print whole chunks.
+    let carves_as_second = |list: Value| with_list(list) == second;
+    assert!(carves);
+    assert!(carves_as_second(json!(["test:missing", "test:pit"])));
+    assert!(carves_as_second(json!(["test:never", pit.clone()])));
+    assert!(!carves_as_second(json!("test:pit")));
+}
+
+#[test]
+fn carver_heights_draw_like_in_java() {
+    use lodatium_util::random::{RandomGenerator, legacy_rand::LegacyRand};
+
+    let anchor = |y: i32| json!({"absolute": y});
+    let sample = |y: &Value| {
+        let mut snapshot = DatapackWorldgenSnapshot::default();
+        snapshot
+            .carvers
+            .insert("minecraft:nether_cave".to_owned(), pit(y));
+        let biomes = std::iter::once(u16::from(Biome::NETHER_WASTES.id)).collect();
+        let carvers = PackCarvers::new(&snapshot, &biomes, OVERWORLD_ANCHORS).unwrap();
+        let mut random = RandomGenerator::Legacy(LegacyRand::from_seed(42));
+        let start = carvers
+            .of_biome(None)
+            .next()?
+            .1
+            .start
+            .sample(&mut random, -64, 384);
+        Some((start, random.next_bounded_i32(1000)))
+    };
+    let random = || LegacyRand::from_seed(42);
+
+    // A constant draws nothing.
+    let next = random().next_bounded_i32(1000);
+    assert_eq!(sample(&anchor(7)), Some((7, next)));
+    assert_eq!(sample(&json!({"below_top": 1})), Some((318, next)));
+    assert_eq!(
+        sample(&json!({"type": "constant", "value": anchor(7)})),
+        Some((7, next))
+    );
+
+    // Java: `limit = nextInt(max - min - inner + 1); nextInt(limit + inner) + min`.
+    let mut expected = random();
+    let limit = expected.next_bounded_i32(100 - 10 - 3 + 1);
+    let y = expected.next_bounded_i32(limit + 3) + 10;
+    let biased = json!({
+        "type": "biased_to_bottom", "min_inclusive": anchor(10), "max_inclusive": anchor(100), "inner": 3
+    });
+    assert_eq!(sample(&biased), Some((y, expected.next_bounded_i32(1000))));
+
+    let mut expected = random();
+    let y = if expected.next_bounded_i32(5) < 2 {
+        -10
+    } else {
+        90
+    };
+    let weighted = json!({"type": "weighted_list", "distribution": [
+        {"weight": 2, "data": {"type": "constant", "value": anchor(-10)}},
+        {"weight": 3, "data": {"type": "constant", "value": anchor(90)}}
+    ]});
+    assert_eq!(
+        sample(&weighted),
+        Some((y, expected.next_bounded_i32(1000)))
+    );
+
+    // Refused like by the Java codecs, so the biome goes without.
+    assert_eq!(
+        sample(&json!({"type": "weighted_list", "distribution": []})),
+        None
+    );
+    assert_eq!(
+        sample(&json!({"type": "trapezoid", "min_inclusive": anchor(0)})),
+        None
+    );
 }

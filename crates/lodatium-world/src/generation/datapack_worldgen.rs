@@ -1,7 +1,6 @@
-//! Runtime datapack worldgen registry and evaluators:
+//! Runtime datapack worldgen registry (`datapack_router` compiles the terrain in it):
 //! - Custom biome metadata (`features`, `carvers`, `temperature`, `downfall`)
 //! - Custom `worldgen/noise` parameters
-//! - Custom `worldgen/density_function` compiled AST evaluator
 //! - Custom `worldgen/noise_settings` (sea level, height, blocks, noise router, surface rules)
 //! - Custom `worldgen/multi_noise_biome_source_parameter_list`
 //! - Custom `worldgen/configured_feature` & `worldgen/placed_feature` runner
@@ -12,36 +11,30 @@
 
 use std::collections::{HashMap, HashSet};
 use std::sync::atomic::{AtomicBool, Ordering};
-use std::sync::{Arc, LazyLock, Mutex, PoisonError};
+use std::sync::{Arc, LazyLock, Mutex, OnceLock, PoisonError};
 
 use arc_swap::ArcSwap;
+use lodatium_data::biome::{Biome, SpawnCosts};
 use lodatium_data::block_properties::Property;
 use lodatium_data::dimension::Dimension;
-use lodatium_data::noise_parameter::DoublePerlinNoiseParameters;
 use lodatium_data::placed_feature::PlacedFeature;
-use lodatium_data::{Block, BlockState, BlockStateId};
+use lodatium_data::{Block, BlockState};
 use lodatium_util::math::position::BlockPos;
-use lodatium_util::math::vector3::Vector3;
 use lodatium_util::noise::perlin::{Normalization, parity_amplitudes};
-use lodatium_util::random::{
-    RandomGenerator, RandomImpl, get_decorator_seed,
-    xoroshiro128::{Xoroshiro, XoroshiroSplitter},
-};
-use lodatium_util::world_seed::Seed;
+use lodatium_util::random::{RandomGenerator, RandomImpl, get_decorator_seed};
 use rustc_hash::{FxHashMap, FxHashSet};
 use serde_json::Value;
 
-use crate::biome::ActiveBiomeSupplier;
 use crate::biome::datapack::{DynamicMultiNoiseBiomeSupplier, resolve_biome_selector_ids};
 use crate::chunk_system::StagedChunkEnum;
-use crate::chunk_system::generation_cache::{Cache, SurfaceBiomeNeighborhood};
+use crate::chunk_system::generation_cache::Cache;
 use crate::generation::datapack_features;
+use crate::generation::datapack_router::{PackBiomes, biome_table, pack_spawn_costs};
 use crate::generation::feature::placed_features::PLACED_FEATURES;
 use crate::generation::feature_order::select_features;
 use crate::generation::generator::{CustomChunkGenerator, StructureQueryFailed, VanillaGenerator};
-use crate::generation::noise::perlin::DoublePerlinNoiseSampler;
 use crate::generation::positions::chunk_pos::{start_block_x, start_block_z};
-use crate::generation::proto_chunk::{GenerationCache, ProtoChunk, TerrainCache};
+use crate::generation::proto_chunk::{GenerationCache, ProtoChunk};
 use crate::generation::structure::height_sampler::NoiseHeightSampler;
 use crate::generation::structure::structures::HeightSampler;
 use crate::world::WorldPortalExt;
@@ -72,6 +65,30 @@ pub fn datapack_worldgen() -> Arc<DatapackWorldgenSnapshot> {
     DATAPACK_WORLDGEN.load_full()
 }
 
+/// The biome with raw `id` as datapacks define it.
+#[must_use]
+pub fn biome_by_id(id: u8) -> Option<&'static Biome> {
+    if has_datapack_worldgen() {
+        return Some(biome_table(&DATAPACK_WORLDGEN.load())[usize::from(id)]);
+    }
+    Biome::from_id(id)
+}
+
+/// What spawning an entity type costs in a biome, as datapacks define it.
+#[must_use]
+pub fn natural_spawn_cost(
+    biome: &'static Biome,
+    entity: &'static str,
+) -> Option<&'static SpawnCosts> {
+    if has_datapack_worldgen() {
+        let snapshot = DATAPACK_WORLDGEN.load();
+        if snapshot.biomes.contains_key(&biome.id) {
+            return pack_spawn_costs(&snapshot, biome.id, entity);
+        }
+    }
+    biome.spawn_costs.get(entity)
+}
+
 /// Parsed runtime metadata for a custom or overridden `worldgen/biome`.
 #[derive(Clone, Debug)]
 pub struct DatapackBiomeDef {
@@ -84,6 +101,7 @@ pub struct DatapackBiomeDef {
     pub frozen_temperature: bool,
     /// Generation steps (`0..=10`), each listing `placed_feature` resource IDs.
     pub features: Vec<Vec<String>>,
+    /// Ids and tags, or the JSON text of an inline carver.
     pub carvers: Vec<String>,
 }
 
@@ -122,6 +140,11 @@ pub struct DatapackNoiseSettings {
 #[derive(Clone, Debug, Default)]
 pub struct DatapackWorldgenSnapshot {
     pub biomes: HashMap<u8, DatapackBiomeDef>,
+    /// The `attributes` of each biome in `biomes`.
+    pub biome_attributes: HashMap<u8, Value>,
+    /// Compiled from the two maps above when first asked for.
+    pub pack_biomes: OnceLock<&'static PackBiomes>,
+    pub carvers: HashMap<String, Value>,
     pub multi_noise_presets: HashMap<String, Arc<DynamicMultiNoiseBiomeSupplier>>,
     pub noises: HashMap<String, DatapackNoiseParams>,
     pub density_functions: HashMap<String, Value>,
@@ -141,6 +164,7 @@ impl DatapackWorldgenSnapshot {
     #[must_use]
     pub fn is_empty(&self) -> bool {
         self.biomes.is_empty()
+            && self.carvers.is_empty()
             && self.multi_noise_presets.is_empty()
             && self.noises.is_empty()
             && self.density_functions.is_empty()
@@ -293,6 +317,11 @@ pub fn parse_block_state_json(val: &Value) -> Option<&'static BlockState> {
     Some(block.default_state)
 }
 
+fn carver_id(id: &str) -> String {
+    id.strip_prefix('#')
+        .map_or_else(|| normalize_id(id), |tag| format!("#{}", normalize_id(tag)))
+}
+
 /// Parses a `worldgen/biome/*.json` entry into [`DatapackBiomeDef`].
 #[must_use]
 pub fn parse_biome_json(raw_id: u8, registry_id: String, val: &Value) -> DatapackBiomeDef {
@@ -332,12 +361,10 @@ pub fn parse_biome_json(raw_id: u8, registry_id: String, val: &Value) -> Datapac
         match c_val {
             Value::Array(arr) => {
                 for entry in arr {
-                    if let Some(s) = entry.as_str() {
-                        carvers.push(normalize_id(s));
-                    }
+                    carvers.push(entry.as_str().map_or_else(|| entry.to_string(), carver_id));
                 }
             }
-            Value::String(s) => carvers.push(normalize_id(s)),
+            Value::String(s) => carvers.push(carver_id(s)),
             Value::Object(obj) => {
                 for arr_val in obj.values() {
                     if let Some(arr) = arr_val.as_array() {
@@ -430,10 +457,9 @@ fn parse_noise_stack_json(val: &Value) -> Option<DatapackNoiseParams> {
 }
 
 /// Parses a `worldgen/noise_settings/*.json` (or inline noise settings JSON) into
-/// [`DatapackNoiseSettings`].
-#[must_use]
-pub fn parse_noise_settings_json(id: String, val: &Value) -> Option<DatapackNoiseSettings> {
-    let obj = val.as_object()?;
+/// [`DatapackNoiseSettings`], or explains why it cannot be used.
+pub fn parse_noise_settings_json(id: String, val: &Value) -> Result<DatapackNoiseSettings, String> {
+    let obj = val.as_object().ok_or("not an object")?;
     // Both fields changed in 26.4. Settings that mix the two schemas are read as old ones, which
     // may leave channels out.
     let old_schema = !obj.contains_key("material_rule")
@@ -446,11 +472,15 @@ pub fn parse_noise_settings_json(id: String, val: &Value) -> Option<DatapackNois
     let extent = |name: &str, default: i32| {
         noise_obj
             .and_then(|n| n.get(name))
-            .and_then(Value::as_f64)
-            .map_or(default, |value| value as i32)
+            .map_or(Ok(default), |value| {
+                value
+                    .as_f64()
+                    .map(|number| number as i32)
+                    .ok_or_else(|| format!("`{name}` is not a number: {value}"))
+            })
     };
-    let min_y = extent("min_y", -64);
-    let height = extent("height", 384);
+    let min_y = extent("min_y", -64)?;
+    let height = extent("height", 384)?;
     let size_horizontal = noise_obj
         .and_then(|n| n.get("size_horizontal"))
         .and_then(Value::as_i64)
@@ -498,7 +528,7 @@ pub fn parse_noise_settings_json(id: String, val: &Value) -> Option<DatapackNois
         .or_else(|| obj.get("surface_rule"))
         .cloned();
 
-    Some(DatapackNoiseSettings {
+    Ok(DatapackNoiseSettings {
         id,
         sea_level,
         min_y,
@@ -517,1336 +547,6 @@ pub fn parse_noise_settings_json(id: String, val: &Value) -> Option<DatapackNois
         spawn_target: obj.get("spawn_target").cloned(),
         old_schema,
     })
-}
-
-// ============================================================================
-// Compiled Datapack Density Function Evaluator
-// ============================================================================
-
-#[derive(Clone)]
-pub struct SplinePoint {
-    pub location: f64,
-    pub value: Box<CompiledDensityFn>,
-    pub derivative: f64,
-}
-
-#[derive(Clone, Copy, Debug, PartialEq, Eq)]
-pub enum GradientAxis {
-    X,
-    Y,
-    Z,
-}
-
-#[derive(Clone, Copy, Debug, PartialEq, Eq)]
-pub enum GradientTiling {
-    ClampToEdge,
-    Repeat,
-    MirroredRepeat,
-}
-
-#[derive(Clone, Copy, Debug, PartialEq, Eq)]
-pub enum PointDistanceMetric {
-    Euclidean,
-    EuclideanSquared,
-    Manhattan,
-    Chebyshev,
-}
-
-/// Compiled runtime AST for vanilla / datapack `worldgen/density_function` expressions
-/// (supporting both 1.21 and JE 26.4 schemas).
-#[derive(Clone)]
-pub enum CompiledDensityFn {
-    Constant(f64),
-    Ref(Arc<Self>),
-    YClampedGradient {
-        from_y: f64,
-        to_y: f64,
-        from_value: f64,
-        to_value: f64,
-    },
-    AxisGradient {
-        axis: GradientAxis,
-        from_coord: i32,
-        to_coord: i32,
-        from_value: f64,
-        to_value: f64,
-        tiling: GradientTiling,
-    },
-    Add(Box<Self>, Box<Self>),
-    Sub(Box<Self>, Box<Self>),
-    Mul(Box<Self>, Box<Self>),
-    Div(Box<Self>, Box<Self>),
-    Min(Box<Self>, Box<Self>),
-    Max(Box<Self>, Box<Self>),
-    Lerp {
-        alpha: Box<Self>,
-        first: Box<Self>,
-        second: Box<Self>,
-    },
-    Abs(Box<Self>),
-    Square(Box<Self>),
-    Cube(Box<Self>),
-    HalfNegative(Box<Self>),
-    QuarterNegative(Box<Self>),
-    Squeeze(Box<Self>),
-    Invert(Box<Self>),
-    Clamp {
-        input: Box<Self>,
-        min: f64,
-        max: f64,
-    },
-    RangeChoice {
-        input: Box<Self>,
-        min_inclusive: f64,
-        max_exclusive: f64,
-        when_in_range: Box<Self>,
-        when_out_of_range: Box<Self>,
-    },
-    IntervalSelect {
-        input: Box<Self>,
-        thresholds: Vec<f64>,
-        functions: Vec<Self>,
-    },
-    Slice {
-        axis: GradientAxis,
-        coordinate: i32,
-        input: Box<Self>,
-    },
-    DistanceToPoint {
-        metric: PointDistanceMetric,
-        point: [i32; 3],
-    },
-    Noise {
-        sampler: Arc<DoublePerlinNoiseSampler>,
-        xz_scale: f64,
-        y_scale: f64,
-    },
-    ShiftedNoise {
-        sampler: Arc<DoublePerlinNoiseSampler>,
-        xz_scale: f64,
-        y_scale: f64,
-        shift_x: Box<Self>,
-        shift_y: Box<Self>,
-        shift_z: Box<Self>,
-    },
-    ShiftA(Arc<DoublePerlinNoiseSampler>),
-    ShiftB(Arc<DoublePerlinNoiseSampler>),
-    Shift(Arc<DoublePerlinNoiseSampler>),
-    WeirdScaledSampler {
-        input: Box<Self>,
-        sampler: Arc<DoublePerlinNoiseSampler>,
-        type2: bool,
-    },
-    Spline {
-        coordinate: Box<Self>,
-        points: Vec<SplinePoint>,
-    },
-}
-
-/// Compiled 6-channel climate density router from an overridden or custom `noise_settings.noise_router`.
-#[derive(Clone)]
-pub struct CompiledClimateRouter {
-    pub temperature: CompiledDensityFn,
-    pub vegetation: CompiledDensityFn,
-    pub continents: CompiledDensityFn,
-    pub erosion: CompiledDensityFn,
-    pub depth: CompiledDensityFn,
-    pub ridges: CompiledDensityFn,
-}
-
-impl CompiledClimateRouter {
-    /// Compiles the 6 climate channels (`temperature`, `vegetation`, `continents`, `erosion`,
-    /// `depth`, `ridges`) from a `noise_settings.noise_router` JSON object.
-    #[must_use]
-    pub fn compile(
-        noise_router: &Value,
-        snapshot: &DatapackWorldgenSnapshot,
-        seed: u64,
-        legacy: bool,
-    ) -> Option<Self> {
-        let obj = noise_router.as_object()?;
-        let has_any = [
-            "temperature",
-            "vegetation",
-            "continents",
-            "erosion",
-            "depth",
-            "ridges",
-        ]
-        .iter()
-        .any(|k| obj.contains_key(*k));
-        if !has_any {
-            return None;
-        }
-        let random_deriver = Xoroshiro::from_seed(seed).next_splitter();
-        let mut visiting = HashSet::new();
-        let mut noise_cache: HashMap<String, Arc<DoublePerlinNoiseSampler>> = HashMap::new();
-        let mut compiled_cache: HashMap<String, Arc<CompiledDensityFn>> = HashMap::new();
-        let mut compile_channel = |key: &str| {
-            obj.get(key).map_or(CompiledDensityFn::Constant(0.0), |v| {
-                CompiledDensityFn::compile_inner(
-                    v,
-                    snapshot,
-                    &random_deriver,
-                    legacy,
-                    &mut visiting,
-                    &mut noise_cache,
-                    &mut compiled_cache,
-                    0,
-                )
-            })
-        };
-        Some(Self {
-            temperature: compile_channel("temperature"),
-            vegetation: compile_channel("vegetation"),
-            continents: compile_channel("continents"),
-            erosion: compile_channel("erosion"),
-            depth: compile_channel("depth"),
-            ridges: compile_channel("ridges"),
-        })
-    }
-
-    /// Samples all 6 climate channels at biome coordinates `(biome_x, biome_y, biome_z)` and
-    /// returns the quantized 7D target point `[temp, hum, cont, ero, depth, weird, 0]`.
-    #[inline]
-    #[must_use]
-    pub fn sample_quantized(&self, biome_x: i32, biome_y: i32, biome_z: i32) -> [i64; 7] {
-        use crate::biome::multi_noise::to_long;
-        let bx = biome_x << 2;
-        let by = biome_y << 2;
-        let bz = biome_z << 2;
-        [
-            to_long(self.temperature.sample(bx, by, bz) as f32),
-            to_long(self.vegetation.sample(bx, by, bz) as f32),
-            to_long(self.continents.sample(bx, by, bz) as f32),
-            to_long(self.erosion.sample(bx, by, bz) as f32),
-            to_long(self.depth.sample(bx, by, bz) as f32),
-            to_long(self.ridges.sample(bx, by, bz) as f32),
-            0,
-        ]
-    }
-
-    /// Pre-evaluates any Y-independent climate channels for column `(biome_x, biome_z)` so
-    /// sampling a full vertical column of biome coordinates avoids redundant 2D noise work.
-    #[must_use]
-    pub fn column_sampler(&self, biome_x: i32, biome_z: i32) -> ColumnClimateSampler<'_> {
-        use crate::biome::multi_noise::to_long;
-        let bx = biome_x << 2;
-        let bz = biome_z << 2;
-        let sample_2d = |fn_ref: &CompiledDensityFn| {
-            (!fn_ref.depends_on_y()).then(|| to_long(fn_ref.sample(bx, 0, bz) as f32))
-        };
-        ColumnClimateSampler {
-            router: self,
-            bx,
-            bz,
-            temperature_2d: sample_2d(&self.temperature),
-            vegetation_2d: sample_2d(&self.vegetation),
-            continents_2d: sample_2d(&self.continents),
-            erosion_2d: sample_2d(&self.erosion),
-            depth_2d: sample_2d(&self.depth),
-            ridges_2d: sample_2d(&self.ridges),
-        }
-    }
-}
-
-/// Column-cached climate sampler returned by [`CompiledClimateRouter::column_sampler`].
-pub struct ColumnClimateSampler<'a> {
-    router: &'a CompiledClimateRouter,
-    bx: i32,
-    bz: i32,
-    temperature_2d: Option<i64>,
-    vegetation_2d: Option<i64>,
-    continents_2d: Option<i64>,
-    erosion_2d: Option<i64>,
-    depth_2d: Option<i64>,
-    ridges_2d: Option<i64>,
-}
-
-impl ColumnClimateSampler<'_> {
-    #[inline]
-    #[must_use]
-    pub fn sample_y(&self, biome_y: i32) -> [i64; 7] {
-        use crate::biome::multi_noise::to_long;
-        let by = biome_y << 2;
-        [
-            self.temperature_2d.unwrap_or_else(|| {
-                to_long(self.router.temperature.sample(self.bx, by, self.bz) as f32)
-            }),
-            self.vegetation_2d.unwrap_or_else(|| {
-                to_long(self.router.vegetation.sample(self.bx, by, self.bz) as f32)
-            }),
-            self.continents_2d.unwrap_or_else(|| {
-                to_long(self.router.continents.sample(self.bx, by, self.bz) as f32)
-            }),
-            self.erosion_2d.unwrap_or_else(|| {
-                to_long(self.router.erosion.sample(self.bx, by, self.bz) as f32)
-            }),
-            self.depth_2d
-                .unwrap_or_else(|| to_long(self.router.depth.sample(self.bx, by, self.bz) as f32)),
-            self.ridges_2d
-                .unwrap_or_else(|| to_long(self.router.ridges.sample(self.bx, by, self.bz) as f32)),
-            0,
-        ]
-    }
-}
-
-impl CompiledDensityFn {
-    /// Compiles a density function JSON expression (resolving named references against
-    /// `snapshot.density_functions` and noise parameters against `snapshot.noises` + vanilla).
-    #[must_use]
-    pub fn compile(
-        val: &Value,
-        snapshot: &DatapackWorldgenSnapshot,
-        random_deriver: &XoroshiroSplitter,
-        legacy: bool,
-    ) -> Self {
-        let mut visiting = HashSet::new();
-        let mut noise_cache: HashMap<String, Arc<DoublePerlinNoiseSampler>> = HashMap::new();
-        let mut compiled_cache: HashMap<String, Arc<Self>> = HashMap::new();
-        Self::compile_inner(
-            val,
-            snapshot,
-            random_deriver,
-            legacy,
-            &mut visiting,
-            &mut noise_cache,
-            &mut compiled_cache,
-            0,
-        )
-    }
-
-    fn resolve_noise(
-        noise_id: &str,
-        snapshot: &DatapackWorldgenSnapshot,
-        random_deriver: &XoroshiroSplitter,
-        legacy: bool,
-        cache: &mut HashMap<String, Arc<DoublePerlinNoiseSampler>>,
-    ) -> Arc<DoublePerlinNoiseSampler> {
-        let norm = normalize_id(noise_id);
-        if let Some(existing) = cache.get(&norm) {
-            return Arc::clone(existing);
-        }
-        let mut rng = random_deriver.split_string(&norm);
-        let sampler = if let Some(custom) = snapshot.get_noise_params(&norm) {
-            DoublePerlinNoiseSampler::new(&mut rng, custom.first_octave, &custom.amplitudes, legacy)
-        } else if let Some(vanilla) =
-            DoublePerlinNoiseParameters::id_to_parameters(&norm).or_else(|| {
-                let stripped = norm.strip_prefix("minecraft:").unwrap_or(&norm);
-                DoublePerlinNoiseParameters::id_to_parameters(stripped)
-            })
-        {
-            DoublePerlinNoiseSampler::from_params(&mut rng, vanilla, legacy)
-        } else {
-            DoublePerlinNoiseSampler::new(&mut rng, -5, &[1.0], legacy)
-        };
-        let arc = Arc::new(sampler);
-        cache.insert(norm, Arc::clone(&arc));
-        arc
-    }
-
-    fn parse_axis(val: Option<&Value>) -> GradientAxis {
-        match val.and_then(Value::as_str) {
-            Some("x" | "X") => GradientAxis::X,
-            Some("z" | "Z") => GradientAxis::Z,
-            _ => GradientAxis::Y,
-        }
-    }
-
-    #[allow(clippy::too_many_lines, clippy::too_many_arguments)]
-    fn compile_inner(
-        val: &Value,
-        snapshot: &DatapackWorldgenSnapshot,
-        random_deriver: &XoroshiroSplitter,
-        legacy: bool,
-        visiting: &mut HashSet<String>,
-        noise_cache: &mut HashMap<String, Arc<DoublePerlinNoiseSampler>>,
-        compiled_cache: &mut HashMap<String, Arc<Self>>,
-        depth: usize,
-    ) -> Self {
-        if depth > 64 {
-            return Self::Constant(0.0);
-        }
-        if let Some(num) = val.as_f64() {
-            return Self::Constant(num);
-        }
-        if let Some(ref_id) = val.as_str() {
-            let norm = normalize_id(ref_id);
-            if let Some(cached) = compiled_cache.get(&norm) {
-                return Self::Ref(Arc::clone(cached));
-            }
-            if visiting.insert(norm.clone()) {
-                let compiled =
-                    snapshot
-                        .get_density_function(&norm)
-                        .map_or(Self::Constant(0.0), |target| {
-                            Self::compile_inner(
-                                target,
-                                snapshot,
-                                random_deriver,
-                                legacy,
-                                visiting,
-                                noise_cache,
-                                compiled_cache,
-                                depth + 1,
-                            )
-                        });
-                visiting.remove(&norm);
-                let arc = Arc::new(compiled);
-                compiled_cache.insert(norm, Arc::clone(&arc));
-                return Self::Ref(arc);
-            }
-            return Self::Constant(0.0);
-        }
-
-        let Some(obj) = val.as_object() else {
-            return Self::Constant(0.0);
-        };
-        let kind = obj
-            .get("type")
-            .and_then(Value::as_str)
-            .map_or("", |s| s.strip_prefix("minecraft:").unwrap_or(s));
-
-        let compile_any =
-            |keys: &[&str],
-             visiting: &mut HashSet<String>,
-             noise_cache: &mut HashMap<String, Arc<DoublePerlinNoiseSampler>>,
-             compiled_cache: &mut HashMap<String, Arc<Self>>| {
-                keys.iter()
-                    .find_map(|k| obj.get(*k))
-                    .map_or(Self::Constant(0.0), |v| {
-                        Self::compile_inner(
-                            v,
-                            snapshot,
-                            random_deriver,
-                            legacy,
-                            visiting,
-                            noise_cache,
-                            compiled_cache,
-                            depth + 1,
-                        )
-                    })
-            };
-
-        match kind {
-            "constant" => Self::Constant(
-                obj.get("argument")
-                    .or_else(|| obj.get("value"))
-                    .and_then(Value::as_f64)
-                    .unwrap_or(0.0),
-            ),
-            "y_clamped_gradient" => Self::YClampedGradient {
-                from_y: obj.get("from_y").and_then(Value::as_f64).unwrap_or(-64.0),
-                to_y: obj.get("to_y").and_then(Value::as_f64).unwrap_or(320.0),
-                from_value: obj.get("from_value").and_then(Value::as_f64).unwrap_or(1.0),
-                to_value: obj.get("to_value").and_then(Value::as_f64).unwrap_or(-1.0),
-            },
-            "gradient" => Self::AxisGradient {
-                axis: Self::parse_axis(obj.get("axis")),
-                from_coord: obj
-                    .get("from_coordinate")
-                    .and_then(Value::as_i64)
-                    .unwrap_or(-64) as i32,
-                to_coord: obj
-                    .get("to_coordinate")
-                    .and_then(Value::as_i64)
-                    .unwrap_or(320) as i32,
-                from_value: obj.get("from_value").and_then(Value::as_f64).unwrap_or(0.0),
-                to_value: obj.get("to_value").and_then(Value::as_f64).unwrap_or(1.0),
-                tiling: match obj.get("tiling").and_then(Value::as_str) {
-                    Some("repeat") => GradientTiling::Repeat,
-                    Some("mirrored_repeat") => GradientTiling::MirroredRepeat,
-                    _ => GradientTiling::ClampToEdge,
-                },
-            },
-            "add" => {
-                let a = compile_any(
-                    &["left", "argument1"],
-                    visiting,
-                    noise_cache,
-                    compiled_cache,
-                );
-                let b = compile_any(
-                    &["right", "argument2"],
-                    visiting,
-                    noise_cache,
-                    compiled_cache,
-                );
-                match (a, b) {
-                    (Self::Constant(x), Self::Constant(y)) => Self::Constant(x + y),
-                    (Self::Constant(0.0), other) | (other, Self::Constant(0.0)) => other,
-                    (a, b) => Self::Add(Box::new(a), Box::new(b)),
-                }
-            }
-            "sub" => {
-                let a = compile_any(
-                    &["left", "argument1"],
-                    visiting,
-                    noise_cache,
-                    compiled_cache,
-                );
-                let b = compile_any(
-                    &["right", "argument2"],
-                    visiting,
-                    noise_cache,
-                    compiled_cache,
-                );
-                match (a, b) {
-                    (Self::Constant(x), Self::Constant(y)) => Self::Constant(x - y),
-                    (other, Self::Constant(0.0)) => other,
-                    (a, b) => Self::Sub(Box::new(a), Box::new(b)),
-                }
-            }
-            "mul" => {
-                let a = compile_any(
-                    &["left", "argument1"],
-                    visiting,
-                    noise_cache,
-                    compiled_cache,
-                );
-                let b = compile_any(
-                    &["right", "argument2"],
-                    visiting,
-                    noise_cache,
-                    compiled_cache,
-                );
-                match (a, b) {
-                    (Self::Constant(x), Self::Constant(y)) => Self::Constant(x * y),
-                    (Self::Constant(0.0), _) | (_, Self::Constant(0.0)) => Self::Constant(0.0),
-                    (Self::Constant(x), other) if (x - 1.0).abs() < 1e-12 => other,
-                    (other, Self::Constant(y)) if (y - 1.0).abs() < 1e-12 => other,
-                    (a, b) => Self::Mul(Box::new(a), Box::new(b)),
-                }
-            }
-            "div" => {
-                let a = compile_any(
-                    &["left", "argument1"],
-                    visiting,
-                    noise_cache,
-                    compiled_cache,
-                );
-                let b = compile_any(
-                    &["right", "argument2"],
-                    visiting,
-                    noise_cache,
-                    compiled_cache,
-                );
-                match (a, b) {
-                    (Self::Constant(x), Self::Constant(y)) => {
-                        Self::Constant(if y.abs() < 1e-12 { 0.0 } else { x / y })
-                    }
-                    (a, b) => Self::Div(Box::new(a), Box::new(b)),
-                }
-            }
-            "min" => {
-                let a = compile_any(
-                    &["left", "argument1"],
-                    visiting,
-                    noise_cache,
-                    compiled_cache,
-                );
-                let b = compile_any(
-                    &["right", "argument2"],
-                    visiting,
-                    noise_cache,
-                    compiled_cache,
-                );
-                Self::Min(Box::new(a), Box::new(b))
-            }
-            "max" => {
-                let a = compile_any(
-                    &["left", "argument1"],
-                    visiting,
-                    noise_cache,
-                    compiled_cache,
-                );
-                let b = compile_any(
-                    &["right", "argument2"],
-                    visiting,
-                    noise_cache,
-                    compiled_cache,
-                );
-                Self::Max(Box::new(a), Box::new(b))
-            }
-            "lerp" => {
-                let alpha = compile_any(&["alpha"], visiting, noise_cache, compiled_cache);
-                let first = compile_any(&["first"], visiting, noise_cache, compiled_cache);
-                let second = compile_any(&["second"], visiting, noise_cache, compiled_cache);
-                match alpha {
-                    Self::Constant(0.0) => first,
-                    Self::Constant(a) if (a - 1.0).abs() < 1e-12 => second,
-                    alpha => Self::Lerp {
-                        alpha: Box::new(alpha),
-                        first: Box::new(first),
-                        second: Box::new(second),
-                    },
-                }
-            }
-            "abs" => Self::Abs(Box::new(compile_any(
-                &["input", "argument"],
-                visiting,
-                noise_cache,
-                compiled_cache,
-            ))),
-            "square" => Self::Square(Box::new(compile_any(
-                &["input", "argument"],
-                visiting,
-                noise_cache,
-                compiled_cache,
-            ))),
-            "cube" => Self::Cube(Box::new(compile_any(
-                &["input", "argument"],
-                visiting,
-                noise_cache,
-                compiled_cache,
-            ))),
-            "half_negative" => Self::HalfNegative(Box::new(compile_any(
-                &["input", "argument"],
-                visiting,
-                noise_cache,
-                compiled_cache,
-            ))),
-            "quarter_negative" => Self::QuarterNegative(Box::new(compile_any(
-                &["input", "argument"],
-                visiting,
-                noise_cache,
-                compiled_cache,
-            ))),
-            "squeeze" => Self::Squeeze(Box::new(compile_any(
-                &["input", "argument"],
-                visiting,
-                noise_cache,
-                compiled_cache,
-            ))),
-            "invert" | "reciprocal" => Self::Invert(Box::new(compile_any(
-                &["input", "argument"],
-                visiting,
-                noise_cache,
-                compiled_cache,
-            ))),
-            "clamp" => Self::Clamp {
-                input: Box::new(compile_any(
-                    &["input", "argument"],
-                    visiting,
-                    noise_cache,
-                    compiled_cache,
-                )),
-                min: obj.get("min").and_then(Value::as_f64).unwrap_or(-1.0),
-                max: obj.get("max").and_then(Value::as_f64).unwrap_or(1.0),
-            },
-            "range_choice" => {
-                let input = compile_any(&["input"], visiting, noise_cache, compiled_cache);
-                let when_in_range =
-                    compile_any(&["when_in_range"], visiting, noise_cache, compiled_cache);
-                let when_out_of_range = compile_any(
-                    &["when_out_of_range"],
-                    visiting,
-                    noise_cache,
-                    compiled_cache,
-                );
-                Self::RangeChoice {
-                    input: Box::new(input),
-                    min_inclusive: obj
-                        .get("min_inclusive")
-                        .and_then(Value::as_f64)
-                        .unwrap_or(0.0),
-                    max_exclusive: obj
-                        .get("max_exclusive")
-                        .and_then(Value::as_f64)
-                        .unwrap_or(1.0),
-                    when_in_range: Box::new(when_in_range),
-                    when_out_of_range: Box::new(when_out_of_range),
-                }
-            }
-            "interval_select" => {
-                let input = compile_any(&["input"], visiting, noise_cache, compiled_cache);
-                let thresholds = obj
-                    .get("thresholds")
-                    .and_then(Value::as_array)
-                    .map(|arr| arr.iter().filter_map(Value::as_f64).collect())
-                    .unwrap_or_default();
-                let functions = obj
-                    .get("functions")
-                    .and_then(Value::as_array)
-                    .map(|arr| {
-                        arr.iter()
-                            .map(|f| {
-                                Self::compile_inner(
-                                    f,
-                                    snapshot,
-                                    random_deriver,
-                                    legacy,
-                                    visiting,
-                                    noise_cache,
-                                    compiled_cache,
-                                    depth + 1,
-                                )
-                            })
-                            .collect()
-                    })
-                    .unwrap_or_default();
-                Self::IntervalSelect {
-                    input: Box::new(input),
-                    thresholds,
-                    functions,
-                }
-            }
-            "slice" => Self::Slice {
-                axis: Self::parse_axis(obj.get("axis")),
-                coordinate: obj.get("coordinate").and_then(Value::as_i64).unwrap_or(0) as i32,
-                input: Box::new(compile_any(
-                    &["input", "argument"],
-                    visiting,
-                    noise_cache,
-                    compiled_cache,
-                )),
-            },
-            "distance_to_point" => {
-                let metric = match obj.get("metric").and_then(Value::as_str) {
-                    Some("euclidean_squared") => PointDistanceMetric::EuclideanSquared,
-                    Some("manhattan") => PointDistanceMetric::Manhattan,
-                    Some("chebyshev") => PointDistanceMetric::Chebyshev,
-                    _ => PointDistanceMetric::Euclidean,
-                };
-                let point = obj
-                    .get("point")
-                    .and_then(Value::as_array)
-                    .filter(|arr| arr.len() >= 3)
-                    .map_or([0, 0, 0], |arr| {
-                        [
-                            arr[0].as_i64().unwrap_or(0) as i32,
-                            arr[1].as_i64().unwrap_or(0) as i32,
-                            arr[2].as_i64().unwrap_or(0) as i32,
-                        ]
-                    });
-                Self::DistanceToPoint { metric, point }
-            }
-            "noise" => {
-                let noise_id = obj
-                    .get("noise")
-                    .and_then(Value::as_str)
-                    .unwrap_or("minecraft:surface");
-                let sampler =
-                    Self::resolve_noise(noise_id, snapshot, random_deriver, legacy, noise_cache);
-                let xz_scale = obj.get("xz_scale").and_then(Value::as_f64).unwrap_or(1.0);
-                let y_scale = obj.get("y_scale").and_then(Value::as_f64).unwrap_or(1.0);
-                if obj.contains_key("shift_x")
-                    || obj.contains_key("shift_y")
-                    || obj.contains_key("shift_z")
-                {
-                    let shift_x = compile_any(&["shift_x"], visiting, noise_cache, compiled_cache);
-                    let shift_y = compile_any(&["shift_y"], visiting, noise_cache, compiled_cache);
-                    let shift_z = compile_any(&["shift_z"], visiting, noise_cache, compiled_cache);
-                    Self::ShiftedNoise {
-                        sampler,
-                        xz_scale,
-                        y_scale,
-                        shift_x: Box::new(shift_x),
-                        shift_y: Box::new(shift_y),
-                        shift_z: Box::new(shift_z),
-                    }
-                } else {
-                    Self::Noise {
-                        sampler,
-                        xz_scale,
-                        y_scale,
-                    }
-                }
-            }
-            "shifted_noise" => {
-                let noise_id = obj
-                    .get("noise")
-                    .and_then(Value::as_str)
-                    .unwrap_or("minecraft:surface");
-                let sampler =
-                    Self::resolve_noise(noise_id, snapshot, random_deriver, legacy, noise_cache);
-                let shift_x = compile_any(&["shift_x"], visiting, noise_cache, compiled_cache);
-                let shift_y = compile_any(&["shift_y"], visiting, noise_cache, compiled_cache);
-                let shift_z = compile_any(&["shift_z"], visiting, noise_cache, compiled_cache);
-                Self::ShiftedNoise {
-                    sampler,
-                    xz_scale: obj.get("xz_scale").and_then(Value::as_f64).unwrap_or(1.0),
-                    y_scale: obj.get("y_scale").and_then(Value::as_f64).unwrap_or(1.0),
-                    shift_x: Box::new(shift_x),
-                    shift_y: Box::new(shift_y),
-                    shift_z: Box::new(shift_z),
-                }
-            }
-            "shift_a" => {
-                let noise_id = obj
-                    .get("noise")
-                    .or_else(|| obj.get("argument"))
-                    .and_then(Value::as_str)
-                    .unwrap_or("minecraft:offset");
-                Self::ShiftA(Self::resolve_noise(
-                    noise_id,
-                    snapshot,
-                    random_deriver,
-                    legacy,
-                    noise_cache,
-                ))
-            }
-            "shift_b" => {
-                let noise_id = obj
-                    .get("noise")
-                    .or_else(|| obj.get("argument"))
-                    .and_then(Value::as_str)
-                    .unwrap_or("minecraft:offset");
-                Self::ShiftB(Self::resolve_noise(
-                    noise_id,
-                    snapshot,
-                    random_deriver,
-                    legacy,
-                    noise_cache,
-                ))
-            }
-            "shift" => {
-                let noise_id = obj
-                    .get("noise")
-                    .or_else(|| obj.get("argument"))
-                    .and_then(Value::as_str)
-                    .unwrap_or("minecraft:offset");
-                Self::Shift(Self::resolve_noise(
-                    noise_id,
-                    snapshot,
-                    random_deriver,
-                    legacy,
-                    noise_cache,
-                ))
-            }
-            "weird_scaled_sampler" => {
-                let noise_id = obj
-                    .get("noise")
-                    .and_then(Value::as_str)
-                    .unwrap_or("minecraft:spaghetti_2d");
-                let sampler =
-                    Self::resolve_noise(noise_id, snapshot, random_deriver, legacy, noise_cache);
-                let type2 = obj
-                    .get("rarity_value_mapper")
-                    .and_then(Value::as_str)
-                    .is_some_and(|s| s == "type_2");
-                let input = compile_any(&["input"], visiting, noise_cache, compiled_cache);
-                Self::WeirdScaledSampler {
-                    input: Box::new(input),
-                    sampler,
-                    type2,
-                }
-            }
-            "spline" => obj.get("spline").map_or(Self::Constant(0.0), |spline_obj| {
-                Self::compile_spline(
-                    spline_obj,
-                    snapshot,
-                    random_deriver,
-                    legacy,
-                    visiting,
-                    noise_cache,
-                    compiled_cache,
-                    depth + 1,
-                )
-            }),
-            "old_blended_noise" => {
-                let sampler = Self::resolve_noise(
-                    "minecraft:surface",
-                    snapshot,
-                    random_deriver,
-                    legacy,
-                    noise_cache,
-                );
-                let xz_scale = obj.get("xz_scale").and_then(Value::as_f64).unwrap_or(0.25)
-                    / obj
-                        .get("xz_factor")
-                        .and_then(Value::as_f64)
-                        .unwrap_or(80.0)
-                        .max(0.001);
-                let y_scale = obj.get("y_scale").and_then(Value::as_f64).unwrap_or(0.125)
-                    / obj
-                        .get("y_factor")
-                        .and_then(Value::as_f64)
-                        .unwrap_or(160.0)
-                        .max(0.001);
-                Self::Noise {
-                    sampler,
-                    xz_scale,
-                    y_scale,
-                }
-            }
-            "cache" | "upscale" | "cache_2d" | "cache_once" | "flat_cache" | "interpolated"
-            | "blend_density" | "cache_all_in_cell" | "beardifier" => compile_any(
-                &["input", "argument"],
-                visiting,
-                noise_cache,
-                compiled_cache,
-            ),
-            "blend_alpha" => Self::Constant(1.0),
-            _ => Self::Constant(0.0),
-        }
-    }
-
-    #[allow(clippy::too_many_arguments)]
-    fn compile_spline(
-        val: &Value,
-        snapshot: &DatapackWorldgenSnapshot,
-        random_deriver: &XoroshiroSplitter,
-        legacy: bool,
-        visiting: &mut HashSet<String>,
-        noise_cache: &mut HashMap<String, Arc<DoublePerlinNoiseSampler>>,
-        compiled_cache: &mut HashMap<String, Arc<Self>>,
-        depth: usize,
-    ) -> Self {
-        if let Some(num) = val.as_f64() {
-            return Self::Constant(num);
-        }
-        let Some(obj) = val.as_object() else {
-            return Self::Constant(0.0);
-        };
-        let coordinate = obj.get("coordinate").map_or(Self::Constant(0.0), |c| {
-            Self::compile_inner(
-                c,
-                snapshot,
-                random_deriver,
-                legacy,
-                visiting,
-                noise_cache,
-                compiled_cache,
-                depth + 1,
-            )
-        });
-        let mut points = Vec::new();
-        if let Some(arr) = obj.get("points").and_then(Value::as_array) {
-            for pt in arr {
-                let Some(location) = pt.get("location").and_then(Value::as_f64) else {
-                    continue;
-                };
-                let value = pt.get("value").map_or(Self::Constant(0.0), |v| {
-                    Self::compile_spline(
-                        v,
-                        snapshot,
-                        random_deriver,
-                        legacy,
-                        visiting,
-                        noise_cache,
-                        compiled_cache,
-                        depth + 1,
-                    )
-                });
-                let derivative = pt.get("derivative").and_then(Value::as_f64).unwrap_or(0.0);
-                points.push(SplinePoint {
-                    location,
-                    value: Box::new(value),
-                    derivative,
-                });
-            }
-        }
-        if points.is_empty() {
-            return Self::Constant(0.0);
-        }
-        Self::Spline {
-            coordinate: Box::new(coordinate),
-            points,
-        }
-    }
-
-    /// Returns `true` if evaluating this density function can depend on the `y` coordinate.
-    #[must_use]
-    pub fn depends_on_y(&self) -> bool {
-        match self {
-            Self::Constant(_) | Self::ShiftA(_) | Self::ShiftB(_) => false,
-            Self::Ref(inner) => inner.depends_on_y(),
-            Self::YClampedGradient { .. } | Self::Shift(_) | Self::DistanceToPoint { .. } => true,
-            Self::AxisGradient { axis, .. } => matches!(axis, GradientAxis::Y),
-            Self::Slice { axis, input, .. } => {
-                !matches!(axis, GradientAxis::Y) && input.depends_on_y()
-            }
-            Self::Noise { y_scale, .. } => *y_scale != 0.0,
-            Self::ShiftedNoise {
-                y_scale,
-                shift_x,
-                shift_y,
-                shift_z,
-                ..
-            } => {
-                *y_scale != 0.0
-                    || shift_x.depends_on_y()
-                    || shift_y.depends_on_y()
-                    || shift_z.depends_on_y()
-            }
-            Self::Add(a, b)
-            | Self::Sub(a, b)
-            | Self::Mul(a, b)
-            | Self::Div(a, b)
-            | Self::Min(a, b)
-            | Self::Max(a, b) => a.depends_on_y() || b.depends_on_y(),
-            Self::Lerp {
-                alpha,
-                first,
-                second,
-            } => alpha.depends_on_y() || first.depends_on_y() || second.depends_on_y(),
-            Self::Abs(a)
-            | Self::Square(a)
-            | Self::Cube(a)
-            | Self::HalfNegative(a)
-            | Self::QuarterNegative(a)
-            | Self::Squeeze(a)
-            | Self::Invert(a)
-            | Self::Clamp { input: a, .. }
-            | Self::WeirdScaledSampler { input: a, .. } => a.depends_on_y(),
-            Self::RangeChoice {
-                input,
-                when_in_range,
-                when_out_of_range,
-                ..
-            } => {
-                input.depends_on_y()
-                    || when_in_range.depends_on_y()
-                    || when_out_of_range.depends_on_y()
-            }
-            Self::IntervalSelect {
-                input, functions, ..
-            } => input.depends_on_y() || functions.iter().any(Self::depends_on_y),
-            Self::Spline { coordinate, points } => {
-                coordinate.depends_on_y() || points.iter().any(|p| p.value.depends_on_y())
-            }
-        }
-    }
-
-    #[must_use]
-    #[allow(clippy::too_many_lines)]
-    pub fn sample(&self, x: i32, y: i32, z: i32) -> f64 {
-        match self {
-            Self::Constant(v) => *v,
-            Self::Ref(inner) => inner.sample(x, y, z),
-            Self::YClampedGradient {
-                from_y,
-                to_y,
-                from_value,
-                to_value,
-            } => {
-                let yf = f64::from(y);
-                if yf <= *from_y {
-                    *from_value
-                } else if yf >= *to_y {
-                    *to_value
-                } else {
-                    let t = (yf - *from_y) / (*to_y - *from_y);
-                    from_value + t * (to_value - from_value)
-                }
-            }
-            Self::AxisGradient {
-                axis,
-                from_coord,
-                to_coord,
-                from_value,
-                to_value,
-                tiling,
-            } => {
-                let coord = match axis {
-                    GradientAxis::X => x,
-                    GradientAxis::Y => y,
-                    GradientAxis::Z => z,
-                };
-                let range = to_coord - from_coord;
-                if range == 0 {
-                    return *from_value;
-                }
-                let factor = (to_value - from_value) / f64::from(range);
-                match tiling {
-                    GradientTiling::ClampToEdge => {
-                        let min_c = (*from_coord).min(*to_coord);
-                        let max_c = (*from_coord).max(*to_coord);
-                        let rel = coord.clamp(min_c, max_c) - from_coord;
-                        from_value + f64::from(rel) * factor
-                    }
-                    GradientTiling::Repeat => {
-                        let rel = (coord - from_coord).rem_euclid(range);
-                        from_value + f64::from(rel) * factor
-                    }
-                    GradientTiling::MirroredRepeat => {
-                        let rel = coord - from_coord;
-                        let tile_index = rel.div_euclid(range);
-                        let local = rel - tile_index * range;
-                        if (tile_index & 1) == 0 {
-                            from_value + f64::from(local) * factor
-                        } else {
-                            from_value + f64::from(range - local) * factor
-                        }
-                    }
-                }
-            }
-            Self::Add(a, b) => a.sample(x, y, z) + b.sample(x, y, z),
-            Self::Sub(a, b) => a.sample(x, y, z) - b.sample(x, y, z),
-            Self::Mul(a, b) => {
-                let lhs = a.sample(x, y, z);
-                if lhs == 0.0 {
-                    0.0
-                } else {
-                    lhs * b.sample(x, y, z)
-                }
-            }
-            Self::Div(a, b) => {
-                let rhs = b.sample(x, y, z);
-                if rhs.abs() < 1e-12 {
-                    0.0
-                } else {
-                    a.sample(x, y, z) / rhs
-                }
-            }
-            Self::Min(a, b) => a.sample(x, y, z).min(b.sample(x, y, z)),
-            Self::Max(a, b) => a.sample(x, y, z).max(b.sample(x, y, z)),
-            Self::Lerp {
-                alpha,
-                first,
-                second,
-            } => {
-                let a = alpha.sample(x, y, z);
-                if a == 0.0 {
-                    first.sample(x, y, z)
-                } else if (a - 1.0).abs() < 1e-12 {
-                    second.sample(x, y, z)
-                } else {
-                    let f = first.sample(x, y, z);
-                    let s = second.sample(x, y, z);
-                    f + a * (s - f)
-                }
-            }
-            Self::Abs(a) => a.sample(x, y, z).abs(),
-            Self::Square(a) => {
-                let v = a.sample(x, y, z);
-                v * v
-            }
-            Self::Cube(a) => {
-                let v = a.sample(x, y, z);
-                v * v * v
-            }
-            Self::HalfNegative(a) => {
-                let v = a.sample(x, y, z);
-                if v > 0.0 { v } else { v * 0.5 }
-            }
-            Self::QuarterNegative(a) => {
-                let v = a.sample(x, y, z);
-                if v > 0.0 { v } else { v * 0.25 }
-            }
-            Self::Squeeze(a) => {
-                let v = a.sample(x, y, z).clamp(-1.0, 1.0);
-                v / 2.0 - v * v * v / 24.0
-            }
-            Self::Invert(a) => {
-                let v = a.sample(x, y, z);
-                if v.abs() < 1e-6 { 0.0 } else { 1.0 / v }
-            }
-            Self::Clamp { input, min, max } => input.sample(x, y, z).clamp(*min, *max),
-            Self::RangeChoice {
-                input,
-                min_inclusive,
-                max_exclusive,
-                when_in_range,
-                when_out_of_range,
-            } => {
-                let v = input.sample(x, y, z);
-                if v >= *min_inclusive && v < *max_exclusive {
-                    when_in_range.sample(x, y, z)
-                } else {
-                    when_out_of_range.sample(x, y, z)
-                }
-            }
-            Self::IntervalSelect {
-                input,
-                thresholds,
-                functions,
-            } => {
-                if functions.is_empty() {
-                    return 0.0;
-                }
-                let v = input.sample(x, y, z);
-                let idx = thresholds
-                    .iter()
-                    .position(|&t| v < t)
-                    .unwrap_or(thresholds.len())
-                    .min(functions.len() - 1);
-                functions[idx].sample(x, y, z)
-            }
-            Self::Slice {
-                axis,
-                coordinate,
-                input,
-            } => match axis {
-                GradientAxis::X => input.sample(*coordinate, y, z),
-                GradientAxis::Y => input.sample(x, *coordinate, z),
-                GradientAxis::Z => input.sample(x, y, *coordinate),
-            },
-            Self::DistanceToPoint { metric, point } => {
-                let dx = f64::from(x - point[0]);
-                let dy = f64::from(y - point[1]);
-                let dz = f64::from(z - point[2]);
-                match metric {
-                    PointDistanceMetric::Euclidean => (dx * dx + dy * dy + dz * dz).sqrt(),
-                    PointDistanceMetric::EuclideanSquared => dx * dx + dy * dy + dz * dz,
-                    PointDistanceMetric::Manhattan => dx.abs() + dy.abs() + dz.abs(),
-                    PointDistanceMetric::Chebyshev => dx.abs().max(dy.abs()).max(dz.abs()),
-                }
-            }
-            Self::Noise {
-                sampler,
-                xz_scale,
-                y_scale,
-            } => f64::from(sampler.sample(
-                f64::from(x) * *xz_scale,
-                f64::from(y) * *y_scale,
-                f64::from(z) * *xz_scale,
-            )),
-            Self::ShiftedNoise {
-                sampler,
-                xz_scale,
-                y_scale,
-                shift_x,
-                shift_y,
-                shift_z,
-            } => {
-                let sx = f64::from(x) * *xz_scale + shift_x.sample(x, y, z);
-                let sy = f64::from(y) * *y_scale + shift_y.sample(x, y, z);
-                let sz = f64::from(z) * *xz_scale + shift_z.sample(x, y, z);
-                f64::from(sampler.sample(sx, sy, sz))
-            }
-            Self::ShiftA(sampler) => {
-                f64::from(sampler.sample(f64::from(x) * 0.25, 0.0, f64::from(z) * 0.25)) * 4.0
-            }
-            Self::ShiftB(sampler) => {
-                f64::from(sampler.sample(f64::from(z) * 0.25, f64::from(x) * 0.25, 0.0)) * 4.0
-            }
-            Self::Shift(sampler) => {
-                f64::from(sampler.sample(
-                    f64::from(x) * 0.25,
-                    f64::from(y) * 0.25,
-                    f64::from(z) * 0.25,
-                )) * 4.0
-            }
-            Self::WeirdScaledSampler {
-                input,
-                sampler,
-                type2,
-            } => {
-                let v = input.sample(x, y, z);
-                let rarity = if *type2 {
-                    if v < -0.75 {
-                        0.5
-                    } else if v < -0.5 {
-                        0.75
-                    } else if v < 0.5 {
-                        1.0
-                    } else if v < 0.75 {
-                        2.0
-                    } else {
-                        3.0
-                    }
-                } else if v < -0.5 {
-                    0.75
-                } else if v < 0.0 {
-                    1.0
-                } else if v < 0.5 {
-                    1.5
-                } else {
-                    2.0
-                };
-                rarity
-                    * f64::from(sampler.sample(
-                        f64::from(x) / rarity,
-                        f64::from(y) / rarity,
-                        f64::from(z) / rarity,
-                    ))
-                    .abs()
-            }
-            Self::Spline { coordinate, points } => {
-                let c = coordinate.sample(x, y, z);
-                if points.len() == 1 || c <= points[0].location {
-                    let p0 = &points[0];
-                    let y0 = p0.value.sample(x, y, z);
-                    return if p0.derivative == 0.0 {
-                        y0
-                    } else {
-                        p0.derivative * (c - p0.location) + y0
-                    };
-                }
-                let last = &points[points.len() - 1];
-                if c >= last.location {
-                    let yl = last.value.sample(x, y, z);
-                    return if last.derivative == 0.0 {
-                        yl
-                    } else {
-                        last.derivative * (c - last.location) + yl
-                    };
-                }
-                let idx = points
-                    .partition_point(|pt| pt.location < c)
-                    .saturating_sub(1);
-                let p0 = &points[idx];
-                let p1 = &points[idx + 1];
-                let dx = p1.location - p0.location;
-                if dx.abs() < 1e-9 {
-                    return p0.value.sample(x, y, z);
-                }
-                let t = (c - p0.location) / dx;
-                let y0 = p0.value.sample(x, y, z);
-                let y1 = p1.value.sample(x, y, z);
-                let h00 = (2.0 * t - 3.0) * t * t + 1.0;
-                let h10 = ((t - 2.0) * t + 1.0) * t;
-                let h01 = (-2.0 * t + 3.0) * t * t;
-                let h11 = (t - 1.0) * t * t;
-                h00 * y0 + h10 * dx * p0.derivative + h01 * y1 + h11 * dx * p1.derivative
-            }
-        }
-    }
-}
-
-// ============================================================================
-// Compiled Datapack Surface Rule Evaluator
-// ============================================================================
-
-/// Compiled AST for datapack `surface_rule` (`MaterialRule`) JSON.
-#[derive(Clone)]
-pub enum CompiledSurfaceRule {
-    Sequence(Vec<Self>),
-    Block(&'static BlockState),
-    Condition {
-        if_true: CompiledSurfaceCondition,
-        then_run: Box<Self>,
-    },
-    Bandlands,
-}
-
-#[derive(Clone)]
-pub enum CompiledSurfaceCondition {
-    Biome(FxHashSet<u8>),
-    AbovePreliminarySurface,
-    YAbove {
-        anchor: VerticalAnchor,
-        surface_depth_multiplier: i32,
-        add_stone_depth: bool,
-    },
-    StoneDepth {
-        offset: i32,
-        add_surface_depth: bool,
-        secondary_depth_range: i32,
-        is_floor: bool,
-    },
-    Water {
-        offset: i32,
-        surface_depth_multiplier: i32,
-        add_stone_depth: bool,
-    },
-    NoiseThreshold {
-        sampler: Arc<DoublePerlinNoiseSampler>,
-        min_threshold: f64,
-        max_threshold: f64,
-    },
-    VerticalGradient {
-        random_name: String,
-        true_at_and_below: VerticalAnchor,
-        false_at_and_above: VerticalAnchor,
-    },
-    Steep,
-    Hole,
-    Temperature,
-    Not(Box<Self>),
-    AlwaysFalse,
 }
 
 #[derive(Clone, Copy, Debug)]
@@ -1886,752 +586,39 @@ impl VerticalAnchor {
     }
 }
 
-pub struct SurfaceEvalCtx<'a> {
-    pub x: i32,
-    pub y: i32,
-    pub z: i32,
-    pub min_y: i32,
-    pub height: i32,
-    pub biome_id: u8,
-    pub stone_depth_above: i32,
-    pub stone_depth_below: i32,
-    pub surface_depth: i32,
-    pub secondary_depth: f32,
-    pub fluid_height: i32,
-    pub preliminary_surface_y: i32,
-    pub is_steep: bool,
-    pub snapshot: &'a DatapackWorldgenSnapshot,
-    pub random_deriver: &'a XoroshiroSplitter,
-}
-
-impl CompiledSurfaceRule {
-    #[must_use]
-    pub fn compile(
-        val: &Value,
-        snapshot: &DatapackWorldgenSnapshot,
-        random_deriver: &XoroshiroSplitter,
-        legacy: bool,
-    ) -> Option<Self> {
-        let mut noise_cache = HashMap::new();
-        Self::compile_inner(val, snapshot, random_deriver, legacy, &mut noise_cache, 0)
-    }
-
-    fn compile_inner(
-        val: &Value,
-        snapshot: &DatapackWorldgenSnapshot,
-        random_deriver: &XoroshiroSplitter,
-        legacy: bool,
-        noise_cache: &mut HashMap<String, Arc<DoublePerlinNoiseSampler>>,
-        depth: usize,
-    ) -> Option<Self> {
-        if depth > 64 {
-            return None;
-        }
-        // JE 26.4 `worldgen/material_rule` string reference (e.g. `"terralith:preliminary_surface"`).
-        if let Some(ref_id) = val.as_str() {
-            let referenced = snapshot.get_material_rule(ref_id)?;
-            return Self::compile_inner(
-                referenced,
-                snapshot,
-                random_deriver,
-                legacy,
-                noise_cache,
-                depth + 1,
-            );
-        }
-        let obj = val.as_object()?;
-        let kind = obj
-            .get("type")
-            .and_then(Value::as_str)?
-            .strip_prefix("minecraft:")
-            .unwrap_or_else(|| obj.get("type").and_then(Value::as_str).unwrap_or(""));
-        match kind {
-            "reference" => {
-                let ref_id = obj
-                    .get("rule")
-                    .or_else(|| obj.get("material_rule"))
-                    .and_then(Value::as_str)?;
-                let referenced = snapshot.get_material_rule(ref_id)?;
-                Self::compile_inner(
-                    referenced,
-                    snapshot,
-                    random_deriver,
-                    legacy,
-                    noise_cache,
-                    depth + 1,
-                )
-            }
-            "sequence" => {
-                let rules: Vec<Self> = obj
-                    .get("sequence")?
-                    .as_array()?
-                    .iter()
-                    .filter_map(|r| {
-                        Self::compile_inner(
-                            r,
-                            snapshot,
-                            random_deriver,
-                            legacy,
-                            noise_cache,
-                            depth + 1,
-                        )
-                    })
-                    .collect();
-                Some(Self::Sequence(rules))
-            }
-            "block" => {
-                let state = parse_block_state_json(obj.get("result_state")?)?;
-                Some(Self::Block(state))
-            }
-            "condition" => {
-                let if_true = compile_surface_condition(
-                    obj.get("if_true")?,
-                    snapshot,
-                    random_deriver,
-                    legacy,
-                    noise_cache,
-                    depth + 1,
-                );
-                let then_run = Self::compile_inner(
-                    obj.get("then_run")?,
-                    snapshot,
-                    random_deriver,
-                    legacy,
-                    noise_cache,
-                    depth + 1,
-                )?;
-                Some(Self::Condition {
-                    if_true,
-                    then_run: Box::new(then_run),
-                })
-            }
-            "bandlands" => Some(Self::Bandlands),
-            _ => None,
-        }
-    }
-
-    #[must_use]
-    pub fn try_apply(&self, ctx: &SurfaceEvalCtx<'_>) -> Option<&'static BlockState> {
-        match self {
-            Self::Sequence(rules) => {
-                for rule in rules {
-                    if let Some(state) = rule.try_apply(ctx) {
-                        return Some(state);
-                    }
-                }
-                None
-            }
-            Self::Block(state) => Some(*state),
-            Self::Condition { if_true, then_run } => {
-                if if_true.test(ctx) {
-                    then_run.try_apply(ctx)
-                } else {
-                    None
-                }
-            }
-            Self::Bandlands => {
-                // Simplified vanilla terracotta stratification band.
-                const BANDS: [&Block; 8] = [
-                    &Block::TERRACOTTA,
-                    &Block::ORANGE_TERRACOTTA,
-                    &Block::YELLOW_TERRACOTTA,
-                    &Block::TERRACOTTA,
-                    &Block::WHITE_TERRACOTTA,
-                    &Block::LIGHT_GRAY_TERRACOTTA,
-                    &Block::RED_TERRACOTTA,
-                    &Block::BROWN_TERRACOTTA,
-                ];
-                let idx =
-                    (ctx.y + (ctx.x >> 4) + (ctx.z >> 4)).rem_euclid(BANDS.len() as i32) as usize;
-                Some(BANDS[idx].default_state)
-            }
-        }
-    }
-}
-
-#[allow(clippy::too_many_lines)]
-fn compile_surface_condition(
-    val: &Value,
-    snapshot: &DatapackWorldgenSnapshot,
-    random_deriver: &XoroshiroSplitter,
-    legacy: bool,
-    noise_cache: &mut HashMap<String, Arc<DoublePerlinNoiseSampler>>,
-    depth: usize,
-) -> CompiledSurfaceCondition {
-    if depth > 64 {
-        return CompiledSurfaceCondition::AlwaysFalse;
-    }
-    // JE 26.4 material condition shorthands (e.g. `"minecraft:on_floor"`).
-    if let Some(shorthand) = val.as_str() {
-        let clean = shorthand.strip_prefix("minecraft:").unwrap_or(shorthand);
-        return match clean {
-            "on_floor" => CompiledSurfaceCondition::StoneDepth {
-                offset: 0,
-                add_surface_depth: false,
-                secondary_depth_range: 0,
-                is_floor: true,
-            },
-            "under_floor" => CompiledSurfaceCondition::StoneDepth {
-                offset: 0,
-                add_surface_depth: true,
-                secondary_depth_range: 0,
-                is_floor: true,
-            },
-            "deep_under_floor" => CompiledSurfaceCondition::StoneDepth {
-                offset: 0,
-                add_surface_depth: true,
-                secondary_depth_range: 6,
-                is_floor: true,
-            },
-            "very_deep_under_floor" => CompiledSurfaceCondition::StoneDepth {
-                offset: 0,
-                add_surface_depth: true,
-                secondary_depth_range: 30,
-                is_floor: true,
-            },
-            "on_ceiling" => CompiledSurfaceCondition::StoneDepth {
-                offset: 0,
-                add_surface_depth: false,
-                secondary_depth_range: 0,
-                is_floor: false,
-            },
-            "under_ceiling" => CompiledSurfaceCondition::StoneDepth {
-                offset: 0,
-                add_surface_depth: true,
-                secondary_depth_range: 0,
-                is_floor: false,
-            },
-            "above_preliminary_surface" => CompiledSurfaceCondition::AbovePreliminarySurface,
-            "steep" => CompiledSurfaceCondition::Steep,
-            "hole" => CompiledSurfaceCondition::Hole,
-            "temperature" => CompiledSurfaceCondition::Temperature,
-            _ => CompiledSurfaceCondition::AlwaysFalse,
-        };
-    }
-    let Some(obj) = val.as_object() else {
-        return CompiledSurfaceCondition::AlwaysFalse;
-    };
-    let kind = obj
-        .get("type")
-        .and_then(Value::as_str)
-        .map_or("", |s| s.strip_prefix("minecraft:").unwrap_or(s));
-    match kind {
-        "biome" => {
-            let mut ids = FxHashSet::default();
-            if let Some(biomes) = obj.get("biome_is") {
-                for id in resolve_biome_selector_ids(biomes) {
-                    ids.insert(id);
-                }
-            }
-            CompiledSurfaceCondition::Biome(ids)
-        }
-        "above_preliminary_surface" => CompiledSurfaceCondition::AbovePreliminarySurface,
-        "y_above" => CompiledSurfaceCondition::YAbove {
-            anchor: obj
-                .get("anchor")
-                .map_or(VerticalAnchor::Absolute(0), VerticalAnchor::parse),
-            surface_depth_multiplier: obj
-                .get("surface_depth_multiplier")
-                .and_then(Value::as_i64)
-                .unwrap_or(0) as i32,
-            add_stone_depth: obj
-                .get("add_stone_depth")
-                .and_then(Value::as_bool)
-                .unwrap_or(false),
-        },
-        "stone_depth" => CompiledSurfaceCondition::StoneDepth {
-            offset: obj.get("offset").and_then(Value::as_i64).unwrap_or(0) as i32,
-            add_surface_depth: obj
-                .get("add_surface_depth")
-                .and_then(Value::as_bool)
-                .unwrap_or(false),
-            secondary_depth_range: obj
-                .get("secondary_depth_range")
-                .and_then(Value::as_i64)
-                .unwrap_or(0) as i32,
-            is_floor: obj
-                .get("surface_type")
-                .and_then(Value::as_str)
-                .is_none_or(|s| s != "ceiling"),
-        },
-        "water" => CompiledSurfaceCondition::Water {
-            offset: obj.get("offset").and_then(Value::as_i64).unwrap_or(0) as i32,
-            surface_depth_multiplier: obj
-                .get("surface_depth_multiplier")
-                .and_then(Value::as_i64)
-                .unwrap_or(0) as i32,
-            add_stone_depth: obj
-                .get("add_stone_depth")
-                .and_then(Value::as_bool)
-                .unwrap_or(false),
-        },
-        "noise_threshold" => {
-            let noise_id = obj
-                .get("noise")
-                .and_then(Value::as_str)
-                .unwrap_or("minecraft:surface");
-            let sampler = CompiledDensityFn::resolve_noise(
-                noise_id,
-                snapshot,
-                random_deriver,
-                legacy,
-                noise_cache,
-            );
-            CompiledSurfaceCondition::NoiseThreshold {
-                sampler,
-                min_threshold: obj
-                    .get("min_threshold")
-                    .and_then(Value::as_f64)
-                    .unwrap_or(0.0),
-                max_threshold: obj
-                    .get("max_threshold")
-                    .and_then(Value::as_f64)
-                    .unwrap_or(1.0),
-            }
-        }
-        "vertical_gradient" => CompiledSurfaceCondition::VerticalGradient {
-            random_name: obj
-                .get("random_name")
-                .and_then(Value::as_str)
-                .unwrap_or("minecraft:bedrock_floor")
-                .to_owned(),
-            true_at_and_below: obj
-                .get("true_at_and_below")
-                .map_or(VerticalAnchor::AboveBottom(0), VerticalAnchor::parse),
-            false_at_and_above: obj
-                .get("false_at_and_above")
-                .map_or(VerticalAnchor::AboveBottom(5), VerticalAnchor::parse),
-        },
-        "steep" => CompiledSurfaceCondition::Steep,
-        "hole" => CompiledSurfaceCondition::Hole,
-        "temperature" => CompiledSurfaceCondition::Temperature,
-        "not" => {
-            let inner = obj
-                .get("invert")
-                .map_or(CompiledSurfaceCondition::AlwaysFalse, |inv| {
-                    compile_surface_condition(
-                        inv,
-                        snapshot,
-                        random_deriver,
-                        legacy,
-                        noise_cache,
-                        depth + 1,
-                    )
-                });
-            CompiledSurfaceCondition::Not(Box::new(inner))
-        }
-        _ => CompiledSurfaceCondition::AlwaysFalse,
-    }
-}
-
-impl CompiledSurfaceCondition {
-    #[must_use]
-    pub fn test(&self, ctx: &SurfaceEvalCtx<'_>) -> bool {
-        match self {
-            Self::Biome(ids) => ids.contains(&ctx.biome_id),
-            Self::AbovePreliminarySurface => ctx.y >= ctx.preliminary_surface_y,
-            Self::YAbove {
-                anchor,
-                surface_depth_multiplier,
-                add_stone_depth,
-            } => {
-                let threshold = anchor.resolve(ctx.min_y, ctx.height);
-                let stone_off = if *add_stone_depth {
-                    ctx.stone_depth_above
-                } else {
-                    0
-                };
-                ctx.y + stone_off >= threshold + ctx.surface_depth * *surface_depth_multiplier
-            }
-            Self::StoneDepth {
-                offset,
-                add_surface_depth,
-                secondary_depth_range,
-                is_floor,
-            } => {
-                let depth = if *is_floor {
-                    ctx.stone_depth_above
-                } else {
-                    ctx.stone_depth_below
-                };
-                let mut threshold = 1 + *offset;
-                if *add_surface_depth {
-                    threshold += ctx.surface_depth;
-                }
-                if *secondary_depth_range != 0 {
-                    let frac = f64::midpoint(f64::from(ctx.secondary_depth), 1.0).clamp(0.0, 1.0);
-                    threshold += (frac * f64::from(*secondary_depth_range)) as i32;
-                }
-                depth <= threshold
-            }
-            Self::Water {
-                offset,
-                surface_depth_multiplier,
-                add_stone_depth,
-            } => {
-                if ctx.fluid_height == i32::MIN {
-                    return true;
-                }
-                let stone_off = if *add_stone_depth {
-                    ctx.stone_depth_above
-                } else {
-                    0
-                };
-                ctx.y + stone_off
-                    >= ctx.fluid_height + *offset + ctx.surface_depth * *surface_depth_multiplier
-            }
-            Self::NoiseThreshold {
-                sampler,
-                min_threshold,
-                max_threshold,
-            } => {
-                let n = f64::from(sampler.sample(f64::from(ctx.x), 0.0, f64::from(ctx.z)));
-                n >= *min_threshold && n <= *max_threshold
-            }
-            Self::VerticalGradient {
-                random_name,
-                true_at_and_below,
-                false_at_and_above,
-            } => {
-                let lo = true_at_and_below.resolve(ctx.min_y, ctx.height);
-                let hi = false_at_and_above.resolve(ctx.min_y, ctx.height);
-                if ctx.y <= lo {
-                    true
-                } else if ctx.y >= hi {
-                    false
-                } else {
-                    let t = f64::from(hi - ctx.y) / f64::from(hi - lo);
-                    let mut rng = ctx
-                        .random_deriver
-                        .split_string(random_name)
-                        .next_splitter()
-                        .split_pos(ctx.x, ctx.y, ctx.z);
-                    f64::from(rng.next_f32()) < t
-                }
-            }
-            Self::Steep => ctx.is_steep,
-            Self::Hole => ctx.surface_depth <= 0,
-            Self::Temperature => {
-                let temp = ctx
-                    .snapshot
-                    .biomes
-                    .get(&ctx.biome_id)
-                    .map(|b| b.temperature)
-                    .or_else(|| {
-                        lodatium_data::chunk::Biome::from_id(ctx.biome_id)
-                            .map(|b| b.weather.base_temperature())
-                    })
-                    .unwrap_or(0.5);
-                temp < 0.15
-            }
-            Self::Not(inner) => !inner.test(ctx),
-            Self::AlwaysFalse => false,
-        }
-    }
-}
-
 // ============================================================================
 // Datapack Chunk Generator (for custom noise_settings / custom dimensions)
 // ============================================================================
 
 const MAX_CACHED_SURFACES: usize = 1 << 16;
 
-/// Full datapack chunk generator supporting custom `noise_settings`, custom `density_function`
-/// routers, custom `surface_rule`s, and custom `ActiveBiomeSupplier`s.
+/// Wires datapack noise settings into the generation phases, which all run on the vanilla engine
+/// the settings were compiled for.
 pub struct DatapackNoiseGenerator {
-    pub dimension: Dimension,
-    pub seed: u64,
     pub settings: DatapackNoiseSettings,
-    pub biome_supplier: ActiveBiomeSupplier,
-    pub biome_mixer_seed: i64,
-    pub random_deriver: XoroshiroSplitter,
-    pub surface_noise: DoublePerlinNoiseSampler,
-    pub secondary_noise: DoublePerlinNoiseSampler,
-    pub final_density: Option<CompiledDensityFn>,
-    pub surface_rule: Option<CompiledSurfaceRule>,
-    pub snapshot: Arc<DatapackWorldgenSnapshot>,
-    /// The settings compiled for the vanilla engine, which every phase then runs on.
-    pub terrain: Option<Arc<VanillaGenerator>>,
+    pub terrain: Arc<VanillaGenerator>,
     surfaces: Mutex<FxHashMap<(i32, i32), i32>>,
 }
 
 impl DatapackNoiseGenerator {
-    #[must_use]
-    pub fn new(
-        seed: Seed,
-        dimension: Dimension,
-        settings: DatapackNoiseSettings,
-        biome_supplier: ActiveBiomeSupplier,
-        snapshot: Arc<DatapackWorldgenSnapshot>,
-    ) -> Self {
-        let random_deriver = Xoroshiro::from_seed(seed.0).next_splitter();
-        let legacy = settings.legacy_random_source;
-        let surface_noise = {
-            let mut rng = random_deriver.split_string("minecraft:surface");
-            DoublePerlinNoiseSampler::from_params(
-                &mut rng,
-                &DoublePerlinNoiseParameters::SURFACE,
-                legacy,
-            )
-        };
-        let secondary_noise = {
-            let mut rng = random_deriver.split_string("minecraft:surface_secondary");
-            DoublePerlinNoiseSampler::from_params(
-                &mut rng,
-                &DoublePerlinNoiseParameters::SURFACE_SECONDARY,
-                legacy,
-            )
-        };
-        let final_density = settings
-            .noise_router
-            .as_ref()
-            .and_then(|r| r.get("final_density"))
-            .map(|fd| CompiledDensityFn::compile(fd, &snapshot, &random_deriver, legacy));
-        let surface_rule = settings
-            .surface_rule
-            .as_ref()
-            .and_then(|sr| CompiledSurfaceRule::compile(sr, &snapshot, &random_deriver, legacy));
-
-        Self {
-            dimension,
-            seed: seed.0,
-            settings,
-            biome_supplier,
-            biome_mixer_seed: crate::biome::hash_seed(seed.0),
-            random_deriver,
-            surface_noise,
-            secondary_noise,
-            final_density,
-            surface_rule,
-            snapshot,
-            terrain: None,
-            surfaces: Mutex::default(),
-        }
-    }
-
     /// Wraps the generator `settings` were compiled into.
     #[must_use]
-    pub fn from_terrain(
-        settings: DatapackNoiseSettings,
-        terrain: Arc<VanillaGenerator>,
-        snapshot: Arc<DatapackWorldgenSnapshot>,
-    ) -> Self {
-        let seed = terrain.random_config.seed;
-        let random_deriver = Xoroshiro::from_seed(seed).next_splitter();
-        let cache = TerrainCache::from_random(&terrain.random_config);
+    pub fn from_terrain(settings: DatapackNoiseSettings, terrain: Arc<VanillaGenerator>) -> Self {
         Self {
-            dimension: terrain.dimension.clone(),
-            seed,
             settings,
-            biome_supplier: terrain.biome_supplier.clone(),
-            biome_mixer_seed: terrain.biome_mixer_seed,
-            random_deriver,
-            surface_noise: cache.surface_noise,
-            secondary_noise: cache.secondary_noise,
-            final_density: None,
-            surface_rule: None,
-            snapshot,
-            terrain: Some(terrain),
+            terrain,
             surfaces: Mutex::default(),
-        }
-    }
-
-    /// Generates chunk blocks from the compiled datapack `final_density` using vanilla's
-    /// 3D cell trilinear interpolation (`cell_w = size_horizontal * 4`, `cell_h = size_vertical * 4`).
-    fn generate_custom_noise(&self, chunk: &mut ProtoChunk) {
-        let Some(ref density_fn) = self.final_density else {
-            return;
-        };
-        let min_y = self.settings.min_y.max(i32::from(chunk.bottom_y()));
-        let max_y = (self.settings.min_y + self.settings.height)
-            .min(i32::from(chunk.bottom_y()) + i32::from(chunk.height()));
-        let height = (max_y - min_y).max(0);
-        if height == 0 {
-            return;
-        }
-
-        let cell_w = (self.settings.size_horizontal * 4).max(4);
-        let cell_h = (self.settings.size_vertical * 4).max(4);
-        let cells_x = (16 / cell_w).max(1) as usize;
-        let cells_z = (16 / cell_w).max(1) as usize;
-        let cells_y = (height / cell_h).max(1) as usize;
-
-        let start_x = start_block_x(chunk.x);
-        let start_z = start_block_z(chunk.z);
-
-        // Sample cell corners once: (cells_x + 1) * (cells_z + 1) * (cells_y + 1).
-        let stride_y = cells_y + 1;
-        let stride_z = (cells_z + 1) * stride_y;
-        let mut grid = vec![0.0f64; (cells_x + 1) * stride_z];
-        for cx in 0..=cells_x {
-            let bx = start_x + (cx as i32) * cell_w;
-            for cz in 0..=cells_z {
-                let bz = start_z + (cz as i32) * cell_w;
-                let base = cx * stride_z + cz * stride_y;
-                for cy in 0..=cells_y {
-                    let by = min_y + (cy as i32) * cell_h;
-                    grid[base + cy] = density_fn.sample(bx, by, bz);
-                }
-            }
-        }
-
-        let default_block = self.settings.default_block;
-        let default_fluid = self.settings.default_fluid;
-        let sea_level = self.settings.sea_level;
-        let inv_w = 1.0 / f64::from(cell_w);
-        let inv_h = 1.0 / f64::from(cell_h);
-
-        for cx in 0..cells_x {
-            for cz in 0..cells_z {
-                let i00 = cx * stride_z + cz * stride_y;
-                let i10 = (cx + 1) * stride_z + cz * stride_y;
-                let i01 = cx * stride_z + (cz + 1) * stride_y;
-                let i11 = (cx + 1) * stride_z + (cz + 1) * stride_y;
-                for cy in 0..cells_y {
-                    let d000 = grid[i00 + cy];
-                    let d001 = grid[i00 + cy + 1];
-                    let d100 = grid[i10 + cy];
-                    let d101 = grid[i10 + cy + 1];
-                    let d010 = grid[i01 + cy];
-                    let d011 = grid[i01 + cy + 1];
-                    let d110 = grid[i11 + cy];
-                    let d111 = grid[i11 + cy + 1];
-
-                    for ly in 0..cell_h {
-                        let by = min_y + (cy as i32) * cell_h + ly;
-                        if by >= max_y {
-                            break;
-                        }
-                        let ty = f64::from(ly) * inv_h;
-                        let d00 = d000 + ty * (d001 - d000);
-                        let d10 = d100 + ty * (d101 - d100);
-                        let d01 = d010 + ty * (d011 - d010);
-                        let d11 = d110 + ty * (d111 - d110);
-
-                        for lx in 0..cell_w {
-                            let local_x = (cx as i32) * cell_w + lx;
-                            let tx = f64::from(lx) * inv_w;
-                            let d0 = d00 + tx * (d10 - d00);
-                            let d1 = d01 + tx * (d11 - d01);
-
-                            for lz in 0..cell_w {
-                                let local_z = (cz as i32) * cell_w + lz;
-                                let tz = f64::from(lz) * inv_w;
-                                let density = d0 + tz * (d1 - d0);
-                                if density > 0.0 {
-                                    chunk.set_block_state(local_x, by, local_z, default_block);
-                                } else if by < sea_level {
-                                    chunk.set_block_state(local_x, by, local_z, default_fluid);
-                                }
-                            }
-                        }
-                    }
-                }
-            }
-        }
-    }
-
-    /// Applies the compiled datapack `surface_rule` across every column of `chunk`.
-    pub(crate) fn apply_custom_surface(
-        &self,
-        chunk: &mut ProtoChunk,
-        surface_biomes: Option<&SurfaceBiomeNeighborhood>,
-    ) {
-        let Some(ref rule) = self.surface_rule else {
-            return;
-        };
-        let min_y = i32::from(chunk.bottom_y());
-        let height = i32::from(chunk.height());
-        let start_x = start_block_x(chunk.x);
-        let start_z = start_block_z(chunk.z);
-
-        for local_x in 0..16 {
-            for local_z in 0..16 {
-                let wx = start_x + local_x;
-                let wz = start_z + local_z;
-                let top_y = chunk.top_block_height_exclusive(local_x, local_z);
-                if top_y <= min_y {
-                    continue;
-                }
-                let surface_depth =
-                    (f64::from(self.surface_noise.sample(f64::from(wx), 0.0, f64::from(wz))) * 2.75
-                        + 3.0) as i32;
-                let secondary_depth =
-                    self.secondary_noise
-                        .sample(f64::from(wx), 0.0, f64::from(wz));
-
-                // Simple steepness check from neighboring columns inside chunk.
-                let h_n = chunk.top_block_height_exclusive(local_x, (local_z - 1).max(0));
-                let h_s = chunk.top_block_height_exclusive(local_x, (local_z + 1).min(15));
-                let h_w = chunk.top_block_height_exclusive((local_x - 1).max(0), local_z);
-                let h_e = chunk.top_block_height_exclusive((local_x + 1).min(15), local_z);
-                let is_steep = (h_s - h_n).abs() >= 4 || (h_e - h_w).abs() >= 4;
-
-                let preliminary_surface_y = top_y.saturating_sub(8);
-                let mut stone_depth_above = 0;
-                let mut fluid_height = i32::MIN;
-
-                for y in (min_y..=top_y).rev() {
-                    let state_id = chunk.get_block_state(&Vector3::new(local_x, y, local_z));
-                    if state_id == BlockStateId::AIR {
-                        stone_depth_above = 0;
-                        fluid_height = i32::MIN;
-                        continue;
-                    }
-                    let state = state_id.to_state();
-                    if state.is_air() {
-                        stone_depth_above = 0;
-                        fluid_height = i32::MIN;
-                        continue;
-                    }
-                    if state.is_liquid() {
-                        if fluid_height == i32::MIN {
-                            fluid_height = y + 1;
-                        }
-                        continue;
-                    }
-                    stone_depth_above += 1;
-                    let stone_depth_below = (y - min_y + 1).max(1);
-                    let biome_id = surface_biomes
-                        .and_then(|sb| {
-                            chunk.get_terrain_gen_biome_id_from_neighborhood(sb, wx, y, wz)
-                        })
-                        .unwrap_or_else(|| {
-                            chunk.get_biome_id(local_x >> 2, (y - min_y) >> 2, local_z >> 2)
-                        });
-                    let ctx = SurfaceEvalCtx {
-                        x: wx,
-                        y,
-                        z: wz,
-                        min_y,
-                        height,
-                        biome_id,
-                        stone_depth_above,
-                        stone_depth_below,
-                        surface_depth,
-                        secondary_depth,
-                        fluid_height,
-                        preliminary_surface_y,
-                        is_steep,
-                        snapshot: &self.snapshot,
-                        random_deriver: &self.random_deriver,
-                    };
-                    if let Some(new_state) = rule.try_apply(&ctx) {
-                        chunk.set_block_state(local_x, y, local_z, new_state);
-                    }
-                }
-            }
         }
     }
 }
 
 impl CustomChunkGenerator for DatapackNoiseGenerator {
     fn dimension(&self) -> &Dimension {
-        &self.dimension
+        &self.terrain.dimension
     }
 
     fn seed(&self) -> u64 {
-        self.seed
+        self.terrain.random_config.seed
     }
 
     fn default_block(&self) -> &'static BlockState {
@@ -2639,7 +626,7 @@ impl CustomChunkGenerator for DatapackNoiseGenerator {
     }
 
     fn biome_mixer_seed(&self) -> i64 {
-        self.biome_mixer_seed
+        self.terrain.biome_mixer_seed
     }
 
     fn step_to_biomes_with_vanilla(
@@ -2650,34 +637,8 @@ impl CustomChunkGenerator for DatapackNoiseGenerator {
     ) {
         if let Some(run) = run_vanilla {
             run(chunk);
-        } else if let Some(v) = vanilla.or(self.terrain.as_deref()) {
-            chunk.step_to_biomes(v);
         } else {
-            let biome_id = match &self.biome_supplier {
-                ActiveBiomeSupplier::DynamicFixed(id) => *id,
-                ActiveBiomeSupplier::Fixed(f) => f.biome.id,
-                ActiveBiomeSupplier::DynamicCheckerboard(cb) => {
-                    let sx = start_block_x(chunk.x) >> 2;
-                    let sz = start_block_z(chunk.z) >> 2;
-                    let min_y = i32::from(chunk.bottom_y());
-                    let height = i32::from(chunk.height());
-                    let y_biomes = height >> 2;
-                    for bx in 0..4 {
-                        for bz in 0..4 {
-                            let id = cb.biome_id(sx + bx, sz + bz);
-                            for by in 0..y_biomes {
-                                let idx = chunk.local_biome_pos_to_biome_index(bx, by, bz);
-                                chunk.flat_biome_map[idx] = id;
-                            }
-                        }
-                    }
-                    chunk.stage = StagedChunkEnum::Biomes;
-                    let _ = min_y;
-                    return;
-                }
-                _ => lodatium_data::chunk::Biome::PLAINS.id,
-            };
-            chunk.flat_biome_map.fill(biome_id);
+            chunk.step_to_biomes(vanilla.unwrap_or(&self.terrain));
         }
         chunk.stage = StagedChunkEnum::Biomes;
     }
@@ -2688,14 +649,10 @@ impl CustomChunkGenerator for DatapackNoiseGenerator {
         _vanilla: Option<&VanillaGenerator>,
         run_vanilla: Option<&dyn Fn(&mut ProtoChunk)>,
     ) -> bool {
-        if self.final_density.is_some() {
-            self.generate_custom_noise(chunk);
-            chunk.prime_heightmaps();
-            chunk.snapshot_wg_heightmaps();
-        } else if let Some(run) = run_vanilla {
+        if let Some(run) = run_vanilla {
             run(chunk);
-        } else if let Some(terrain) = &self.terrain {
-            chunk.step_to_noise(terrain);
+        } else {
+            chunk.step_to_noise(&self.terrain);
         }
         chunk.stage = StagedChunkEnum::Noise;
         true
@@ -2707,9 +664,7 @@ impl CustomChunkGenerator for DatapackNoiseGenerator {
         _vanilla: Option<&VanillaGenerator>,
         run_vanilla: Option<&dyn Fn(&mut ProtoChunk)>,
     ) {
-        if self.surface_rule.is_some() {
-            self.apply_custom_surface(chunk, None);
-        } else if let Some(run) = run_vanilla {
+        if let Some(run) = run_vanilla {
             run(chunk);
         }
         chunk.stage = StagedChunkEnum::Surface;
@@ -2724,26 +679,18 @@ impl CustomChunkGenerator for DatapackNoiseGenerator {
     ) {
         if let Some(run) = run_vanilla {
             run(cache);
-        } else if let Some(v) = vanilla.or(self.terrain.as_deref()) {
-            ProtoChunk::generate_features_and_structure(cache, block_registry, &v.random_config);
         } else {
-            let random_config = crate::generation::GlobalRandomConfig::new(
-                self.seed,
-                self.settings.legacy_random_source,
-            );
-            ProtoChunk::generate_features_and_structure(cache, block_registry, &random_config);
+            let random_config = &vanilla.unwrap_or(&self.terrain).random_config;
+            ProtoChunk::generate_features_and_structure(cache, block_registry, random_config);
         }
     }
 
     fn structure_surface(&self, x: i32, z: i32) -> Result<Option<i32>, StructureQueryFailed> {
-        let Some(terrain) = &self.terrain else {
-            return Ok(None);
-        };
         let lock = || self.surfaces.lock().unwrap_or_else(PoisonError::into_inner);
         if let Some(&top) = lock().get(&(x, z)) {
             return Ok(Some(top));
         }
-        let top = NoiseHeightSampler::new(terrain).estimate_height(x, z) - 1;
+        let top = NoiseHeightSampler::new(&self.terrain).estimate_height(x, z) - 1;
         let mut surfaces = lock();
         if surfaces.len() >= MAX_CACHED_SURFACES {
             surfaces.clear();
@@ -3506,165 +1453,4 @@ pub fn weighted_custom_structure_order(
     }
 
     ordered
-}
-
-#[cfg(test)]
-mod tests {
-    use super::*;
-
-    #[test]
-    fn compiled_density_function_evaluates_gradients_math_and_splines() {
-        let mut snap = DatapackWorldgenSnapshot::default();
-        snap.density_functions.insert(
-            "test:base_grad".to_owned(),
-            serde_json::json!({
-                "type": "minecraft:y_clamped_gradient",
-                "from_y": 0,
-                "to_y": 100,
-                "from_value": 1.0,
-                "to_value": -1.0
-            }),
-        );
-        let expr = serde_json::json!({
-            "type": "minecraft:add",
-            "argument1": "test:base_grad",
-            "argument2": {
-                "type": "minecraft:constant",
-                "argument": 0.25
-            }
-        });
-        let deriver = Xoroshiro::from_seed(42).next_splitter();
-        let compiled = CompiledDensityFn::compile(&expr, &snap, &deriver, false);
-        assert!((compiled.sample(0, 0, 0) - 1.25).abs() < 1e-6);
-        assert!((compiled.sample(0, 50, 0) - 0.25).abs() < 1e-6);
-        assert!((compiled.sample(0, 100, 0) - (-0.75)).abs() < 1e-6);
-    }
-
-    #[test]
-    fn compiled_surface_rule_matches_custom_biome_ids() {
-        crate::biome::custom::register(215, "custom:amber_mesa");
-        let snap = DatapackWorldgenSnapshot::default();
-        let deriver = Xoroshiro::from_seed(7).next_splitter();
-        let rule_json = serde_json::json!({
-            "type": "minecraft:condition",
-            "if_true": {
-                "type": "minecraft:biome",
-                "biome_is": ["custom:amber_mesa"]
-            },
-            "then_run": {
-                "type": "minecraft:block",
-                "result_state": {"Name": "minecraft:red_sandstone"}
-            }
-        });
-        let rule = CompiledSurfaceRule::compile(&rule_json, &snap, &deriver, false)
-            .expect("compile surface rule");
-        let ctx_match = SurfaceEvalCtx {
-            x: 0,
-            y: 64,
-            z: 0,
-            min_y: -64,
-            height: 384,
-            biome_id: 215,
-            stone_depth_above: 1,
-            stone_depth_below: 10,
-            surface_depth: 3,
-            secondary_depth: 0.0,
-            fluid_height: i32::MIN,
-            preliminary_surface_y: 60,
-            is_steep: false,
-            snapshot: &snap,
-            random_deriver: &deriver,
-        };
-        assert_eq!(
-            rule.try_apply(&ctx_match),
-            Some(Block::RED_SANDSTONE.default_state)
-        );
-        let mut ctx_miss = ctx_match;
-        ctx_miss.biome_id = 1;
-        assert_eq!(rule.try_apply(&ctx_miss), None);
-    }
-
-    #[test]
-    fn je_26_4_density_functions_and_climate_router_work() {
-        let mut snap = DatapackWorldgenSnapshot::default();
-        snap.density_functions.insert(
-            "test:erosion_grad".to_owned(),
-            serde_json::json!({
-                "type": "minecraft:cache",
-                "input": {
-                    "type": "minecraft:gradient",
-                    "axis": "x",
-                    "from_coordinate": -100,
-                    "to_coordinate": 100,
-                    "from_value": -1.0,
-                    "to_value": 1.0,
-                    "tiling": "clamp_to_edge"
-                }
-            }),
-        );
-        let router_json = serde_json::json!({
-            "temperature": {
-                "type": "minecraft:lerp",
-                "alpha": {"type": "minecraft:blend_alpha"},
-                "first": {"type": "minecraft:blend_offset"},
-                "second": {
-                    "type": "minecraft:sub",
-                    "left": 0.5,
-                    "right": 0.25
-                }
-            },
-            "vegetation": {
-                "type": "minecraft:slice",
-                "axis": "y",
-                "coordinate": 0,
-                "input": {
-                    "type": "minecraft:div",
-                    "left": {
-                        "type": "minecraft:distance_to_point",
-                        "metric": "manhattan",
-                        "point": [0, 0, 0]
-                    },
-                    "right": 100.0
-                }
-            },
-            "continents": 0.0,
-            "erosion": "test:erosion_grad",
-            "depth": 0.0,
-            "ridges": 0.0
-        });
-        let router = CompiledClimateRouter::compile(&router_json, &snap, 42, false)
-            .expect("compile climate router");
-        // biome_x = -25 -> block_x = -100 -> erosion = -1.0 -> -10000
-        // biome_z = 5 -> block_z = 20 -> manhattan(|-100| + |0| + |20|) = 120 / 100 = 1.2 -> 12000
-        let sample = router.sample_quantized(-25, 16, 5);
-        assert_eq!(sample[0], 2500);
-        assert_eq!(sample[1], 12000);
-        assert_eq!(sample[3], -10000);
-
-        // Vanilla CubicSpline linear extrapolation outside endpoint range (used by Terralith
-        // `warped_depth` and `effective_continentalness`).
-        let spline_json = serde_json::json!({
-            "type": "minecraft:spline",
-            "spline": {
-                "coordinate": {
-                    "type": "minecraft:gradient",
-                    "axis": "x",
-                    "from_coordinate": -10,
-                    "to_coordinate": 10,
-                    "from_value": -1.0,
-                    "to_value": 1.0
-                },
-                "points": [
-                    {"location": 0.3, "derivative": 1.0, "value": 0.3},
-                    {"location": 0.7, "derivative": 1.0, "value": 0.7}
-                ]
-            }
-        });
-        let deriver = Xoroshiro::from_seed(1).next_splitter();
-        let spline = CompiledDensityFn::compile(&spline_json, &snap, &deriver, false);
-        // x = 0 -> coord = 0.0 < 0.3 -> 0.3 + 1.0 * (0.0 - 0.3) = 0.0
-        assert!(spline.sample(0, 0, 0).abs() < 1e-6);
-        // x = 10 -> coord = 1.0 > 0.7 -> 0.7 + 1.0 * (1.0 - 0.7) = 1.0
-        assert!((spline.sample(10, 0, 0) - 1.0).abs() < 1e-6);
-    }
 }

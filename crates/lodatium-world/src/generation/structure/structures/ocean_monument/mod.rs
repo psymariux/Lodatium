@@ -4,7 +4,11 @@ mod rooms;
 
 use std::sync::{Arc, Mutex};
 
-use lodatium_data::{Block, BlockState};
+use lodatium_data::{
+    Block, BlockState,
+    tag::RegistryKey,
+    tag_runtime::{contains_id, get_tag_ids_resolved},
+};
 use lodatium_nbt::{compound::NbtCompound, tag::NbtTag};
 use lodatium_util::{
     BlockDirection,
@@ -52,16 +56,16 @@ pub(crate) fn has_valid_biomes(
 ) -> bool {
     let start_x = get_center_x(chunk_x);
     let start_z = get_center_z(chunk_z);
-    let start_biomes = lodatium_data::tag::WorldgenBiome::MINECRAFT_HAS_STRUCTURE_OCEAN_MONUMENT.1;
-    if !start_biomes.contains(
-        &(biome_supplier
-            .biome(
-                biome_coords::from_block(start_x),
-                biome_coords::from_block(start_y),
-                biome_coords::from_block(start_z),
-                sampler,
-            )
-            .id as u16),
+    let start_biome = biome_supplier.biome_id(
+        biome_coords::from_block(start_x),
+        biome_coords::from_block(start_y),
+        biome_coords::from_block(start_z),
+        sampler,
+    );
+    if !contains_id(
+        RegistryKey::WorldgenBiome,
+        "minecraft:has_structure/ocean_monument",
+        u16::from(start_biome),
     ) {
         return false;
     }
@@ -74,13 +78,16 @@ pub(crate) fn has_valid_biomes(
     let max_y = biome_coords::from_block(sea_level + 29);
     let min_z = biome_coords::from_block(center_z - 29);
     let max_z = biome_coords::from_block(center_z + 29);
-    let allowed =
-        lodatium_data::tag::WorldgenBiome::MINECRAFT_REQUIRED_OCEAN_MONUMENT_SURROUNDING.1;
+    let allowed = get_tag_ids_resolved(
+        RegistryKey::WorldgenBiome,
+        "minecraft:required_ocean_monument_surrounding",
+    )
+    .unwrap_or_default();
 
     (min_x..=max_x).all(|x| {
         (min_z..=max_z).all(|z| {
             (min_y..=max_y)
-                .all(|y| allowed.contains(&(biome_supplier.biome(x, y, z, sampler).id as u16)))
+                .all(|y| allowed.contains(&u16::from(biome_supplier.biome_id(x, y, z, sampler))))
         })
     })
 }

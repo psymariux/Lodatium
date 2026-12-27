@@ -5,7 +5,7 @@ pub mod mask;
 use crate::ProtoChunk;
 use crate::biome::BiomeSupplier;
 use crate::generation::GlobalRandomConfig;
-use crate::generation::datapack_router::DatapackSurface;
+use crate::generation::datapack_router::{DatapackSurface, PackCarvers};
 use crate::generation::generator::VanillaGenerator;
 use crate::generation::noise::aquifer_sampler::CarverAquiferSampler;
 use crate::generation::noise::perlin::DoublePerlinNoiseSampler;
@@ -19,7 +19,7 @@ use crate::generation::surface::terrain::SurfaceTerrainBuilder;
 use crate::generation::surface::{BiomeTable, MaterialRuleContext, steep_material_condition};
 use crate::generation::{biome_coords, section_coords};
 use lodatium_data::block_state::BlockState;
-use lodatium_data::carver::{CarverAdditionalConfig, CarverConfig};
+use lodatium_data::carver::CarverAdditionalConfig;
 #[cfg(test)]
 use lodatium_data::dimension::Dimension;
 use lodatium_data::fluid::Fluid;
@@ -194,11 +194,15 @@ pub fn carve_ellipsoid<O, S>(
     }
 }
 
+/// Where a carver starts, drawn once for each cave.
+pub type StartHeight<'a> = &'a dyn Fn(&mut RandomGenerator) -> i32;
+
 pub trait Carver {
     #[allow(clippy::too_many_arguments)]
     fn carve(
         &self,
-        config: &CarverConfig,
+        config: &CarverAdditionalConfig,
+        start_height: StartHeight<'_>,
         output: &mut dyn CarverOutput,
         random: &mut RandomGenerator,
         chunk_pos: &Vector2<i32>,
@@ -214,9 +218,7 @@ pub fn carve(chunk: &mut ProtoChunk, generator: &VanillaGenerator) {
     let existing_height_cache = std::mem::take(&mut chunk.surface_height_cache);
     let existing_aquifer = chunk.aquifer_sampler.take();
 
-    if let Some(uniform_carvers) = generator.uniform_carvers
-        && uniform_carvers.is_empty()
-    {
+    if generator.uniform_carvers.is_some_and(<[_]>::is_empty) {
         return;
     }
 
@@ -227,10 +229,11 @@ pub fn carve(chunk: &mut ProtoChunk, generator: &VanillaGenerator) {
     let chunk_pos = Vector2::new(chunk_x, chunk_z);
 
     let supplier: &dyn BiomeSupplier = &generator.biome_supplier;
-    let mut multi_noise_sampler = generator
-        .uniform_carvers
-        .is_none()
-        .then(|| MultiNoiseSampler::generate(&generator.base_router.multi_noise));
+    let pack_carvers = generator.pack_carvers.as_ref();
+    let is_uniform =
+        generator.uniform_carvers.is_some() || pack_carvers.is_some_and(PackCarvers::is_uniform);
+    let mut multi_noise_sampler =
+        (!is_uniform).then(|| MultiNoiseSampler::generate(&generator.base_router.multi_noise));
 
     let generation_shape = &generator.settings.shape;
     let min_gen_y = generation_shape.min_y;
@@ -240,63 +243,66 @@ pub fn carve(chunk: &mut ProtoChunk, generator: &VanillaGenerator) {
     let max_y = (min_gen_y as i32 + gen_depth as i32 - 1) - protected_blocks_on_top;
     let mut mask = mask::CarvingMask::new(min_y, max_y);
 
-    let cave_carver = cave::CaveCarver;
-    let canyon_carver = canyon::CanyonCarver;
-
     for dx in -radius..=radius {
         for dz in -radius..=radius {
             let carver_x = chunk_x + dx;
             let carver_z = chunk_z + dz;
             let carver_chunk_pos = Vector2::new(carver_x, carver_z);
 
-            let carvers = generator.uniform_carvers.unwrap_or_else(|| {
-                multi_noise_sampler.as_mut().map_or(&[][..], |sampler| {
-                    let biome = supplier.biome_id(
-                        biome_coords::from_block(section_coords::section_to_block(carver_x)),
-                        0,
-                        biome_coords::from_block(section_coords::section_to_block(carver_z)),
-                        sampler,
-                    );
-                    generator.biomes[usize::from(biome)].carvers
-                })
+            let biome = multi_noise_sampler.as_mut().map(|sampler| {
+                supplier.biome_id(
+                    biome_coords::from_block(section_coords::section_to_block(carver_x)),
+                    0,
+                    biome_coords::from_block(section_coords::section_to_block(carver_z)),
+                    sampler,
+                )
             });
-
-            for (index, &config) in carvers.iter().enumerate() {
+            let mut run = |index: usize,
+                           probability: f32,
+                           config: &CarverAdditionalConfig,
+                           start_height: StartHeight<'_>| {
                 let seed = get_large_feature_seed(
-                    generator.random_config.seed + index as u64,
+                    generator.random_config.seed.wrapping_add(index as u64),
                     carver_x,
                     carver_z,
                 );
                 let mut carver_random =
                     new_carver_random(seed, generator.settings.legacy_random_source);
+                if carver_random.next_f32() > probability {
+                    return;
+                }
+                let carver: &dyn Carver = match config {
+                    CarverAdditionalConfig::Cave(_) => &cave::CaveCarver,
+                    CarverAdditionalConfig::Canyon(_) => &canyon::CanyonCarver,
+                };
+                carver.carve(
+                    config,
+                    start_height,
+                    &mut mask,
+                    &mut carver_random,
+                    &chunk_pos,
+                    &carver_chunk_pos,
+                    min_gen_y,
+                    gen_depth,
+                    generator.settings.legacy_random_source,
+                );
+            };
 
-                if should_carve(config, &mut carver_random) {
-                    match config.additional {
-                        CarverAdditionalConfig::Cave(_) => {
-                            cave_carver.carve(
-                                config,
-                                &mut mask,
-                                &mut carver_random,
-                                &chunk_pos,
-                                &carver_chunk_pos,
-                                min_gen_y,
-                                gen_depth,
-                                generator.settings.legacy_random_source,
-                            );
-                        }
-                        CarverAdditionalConfig::Canyon(_) => {
-                            canyon_carver.carve(
-                                config,
-                                &mut mask,
-                                &mut carver_random,
-                                &chunk_pos,
-                                &carver_chunk_pos,
-                                min_gen_y,
-                                gen_depth,
-                                generator.settings.legacy_random_source,
-                            );
-                        }
-                    }
+            if let Some(pack) = pack_carvers {
+                for (index, carver) in pack.of_biome(biome) {
+                    run(index, carver.probability, &carver.config, &|random| {
+                        carver.start.sample(random, min_gen_y, gen_depth)
+                    });
+                }
+            } else {
+                let carvers = generator
+                    .uniform_carvers
+                    .or_else(|| Some(generator.biomes[usize::from(biome?)].carvers))
+                    .unwrap_or_default();
+                for (index, &config) in carvers.iter().enumerate() {
+                    run(index, config.probability, &config.additional, &|random| {
+                        cave::get_height(&config.y, random, min_gen_y, gen_depth)
+                    });
                 }
             }
         }
@@ -397,10 +403,6 @@ fn apply_carving_mask(run: &mut CarveRun, mask: &mask::CarvingMask) {
             }
         }
     });
-}
-
-fn should_carve(config: &CarverConfig, random: &mut RandomGenerator) -> bool {
-    random.next_f32() <= config.probability
 }
 
 fn get_large_feature_seed(seed: u64, chunk_x: i32, chunk_z: i32) -> u64 {

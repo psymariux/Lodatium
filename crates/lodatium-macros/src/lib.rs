@@ -1,5 +1,7 @@
 #![allow(clippy::unwrap_used, clippy::expect_used)]
 
+use std::path::{Path, PathBuf};
+
 use heck::ToShoutySnakeCase;
 use proc_macro::TokenStream;
 use proc_macro_error2::{abort, abort_call_site};
@@ -1148,4 +1150,40 @@ pub fn translate_java(input: TokenStream) -> TokenStream {
     };
 
     expanded.into()
+}
+
+/// Embeds every file below a folder as a sorted `&[(&str, &[u8])]` of paths inside the folder and
+/// contents. The folder is relative to the manifest of the calling crate.
+#[proc_macro]
+pub fn embed_dir(input: TokenStream) -> TokenStream {
+    let folder = parse_macro_input!(input as syn::LitStr);
+    let root =
+        Path::new(&std::env::var("CARGO_MANIFEST_DIR").unwrap_or_default()).join(folder.value());
+    let mut files = Vec::new();
+    if let Err(error) = collect_files(&root, &mut files) {
+        let message = format!("cannot read `{}`: {error}", root.display());
+        return syn::Error::new(folder.span(), message)
+            .to_compile_error()
+            .into();
+    }
+    files.sort();
+    let entries = files.iter().map(|file| {
+        let name = file.strip_prefix(&root).unwrap_or(file).to_string_lossy();
+        let name = name.replace('\\', "/");
+        let path = file.to_string_lossy();
+        quote!((#name, include_bytes!(#path).as_slice()))
+    });
+    quote!(&[#(#entries),*]).into()
+}
+
+fn collect_files(folder: &Path, files: &mut Vec<PathBuf>) -> std::io::Result<()> {
+    for entry in std::fs::read_dir(folder)? {
+        let path = entry?.path();
+        if path.is_dir() {
+            collect_files(&path, files)?;
+        } else {
+            files.push(path);
+        }
+    }
+    Ok(())
 }

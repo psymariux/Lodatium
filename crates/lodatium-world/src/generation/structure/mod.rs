@@ -1,6 +1,7 @@
 use lodatium_data::{
     structures::{Structure, StructureKeys},
-    tag::{RegistryKey, get_tag_ids},
+    tag::RegistryKey,
+    tag_runtime,
 };
 
 use crate::{
@@ -192,13 +193,6 @@ pub fn try_generate_structure(
     sea_level: i32,
     height_sampler: Option<&mut dyn crate::generation::structure::structures::HeightSampler>,
 ) -> Option<StructurePosition> {
-    let biomes = get_tag_ids(
-        RegistryKey::WorldgenBiome,
-        structure
-            .biomes
-            .strip_prefix('#')
-            .unwrap_or(structure.biomes),
-    )?;
     let random = create_chunk_random(seed, chunk.x, chunk.z);
     let context = StructureGeneratorContext {
         seed,
@@ -221,9 +215,9 @@ pub fn try_generate_structure(
             biome_coords::from_block(start_pos.0.x),
             clamped_biome_y,
             biome_coords::from_block(start_pos.0.z),
-        ) as u16;
+        );
 
-        biomes.contains(&current_biome)
+        is_structure_biome(structure, current_biome)
     })
 }
 
@@ -235,13 +229,6 @@ pub fn lazily_generate_structure(
     biome_supplier: &dyn BiomeSupplier,
     multi_noise_sampler: &mut MultiNoiseSampler,
 ) -> Option<StructurePosition> {
-    let biomes = get_tag_ids(
-        RegistryKey::WorldgenBiome,
-        structure
-            .biomes
-            .strip_prefix('#')
-            .unwrap_or(structure.biomes),
-    )?;
     if *key == StructureKeys::Monument {
         let center_x = crate::generation::positions::chunk_pos::get_center_x(context.chunk_x);
         let center_z = crate::generation::positions::chunk_pos::get_center_z(context.chunk_z);
@@ -268,7 +255,15 @@ pub fn lazily_generate_structure(
         let biome_y = biome_coords::from_block(start_pos.0.y);
         let biome_z = biome_coords::from_block(start_pos.0.z);
 
-        let biome = biome_supplier.biome(biome_x, biome_y, biome_z, multi_noise_sampler);
-        biomes.contains(&(biome.id as u16))
+        let biome = biome_supplier.biome_id(biome_x, biome_y, biome_z, multi_noise_sampler);
+        is_structure_biome(structure, biome)
     })
+}
+
+fn is_structure_biome(structure: &Structure, biome: u8) -> bool {
+    tag_runtime::contains_id(
+        RegistryKey::WorldgenBiome,
+        structure.biomes,
+        u16::from(biome),
+    )
 }

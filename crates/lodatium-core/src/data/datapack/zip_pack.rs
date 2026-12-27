@@ -1,4 +1,5 @@
-//! Zip data packs: the loaders work on folders, so each zip is extracted into a hidden cache.
+//! Zip data packs and embedded feature packs: the loaders work on folders, so each is extracted
+//! into a hidden cache.
 
 use std::fs;
 use std::io::{self, Read};
@@ -12,6 +13,8 @@ use zip::ZipArchive;
 /// Inside `datapacks/`; dot folders are never packs.
 pub const CACHE_DIR: &str = ".extracted";
 const STAGING_DIR: &str = ".staging";
+/// Inside the cache, for the packs embedded in the server.
+const BUNDLED_DIR: &str = ".bundled";
 /// Size and modification time of the zip a cached folder comes from.
 const SOURCE_MARKER: &str = ".zip-source";
 const MAX_ZIP_PACK_ENTRIES: usize = 65_536;
@@ -25,19 +28,19 @@ pub fn is_zip_name(name: &str) -> bool {
     name.ends_with(".zip")
 }
 
+// Commands list packs while a reload runs, and both write the cache.
+static CACHE_LOCK: Mutex<()> = Mutex::new(());
+
 /// The folder each `(name, path)` zip is read from, leaving out the refused ones. Also drops the
 /// cached folders of removed zips.
 pub fn extract_zip_packs(
     datapacks_dir: &Path,
     zips: Vec<(String, PathBuf)>,
 ) -> Vec<(String, PathBuf)> {
-    // Commands list packs while a reload runs, and both write the cache.
-    static CACHE_LOCK: Mutex<()> = Mutex::new(());
     let _guard = CACHE_LOCK.lock().unwrap_or_else(PoisonError::into_inner);
 
     let cache = datapacks_dir.join(CACHE_DIR);
-    // A link in a downloaded world must not make us write or delete somewhere else.
-    if fs::symlink_metadata(&cache).is_ok_and(|metadata| !metadata.is_dir()) {
+    if is_not_a_folder(&cache) {
         if !zips.is_empty() {
             warn!(
                 "Can't load zip data packs, '{}' is not a folder",
@@ -76,6 +79,36 @@ pub fn extract_zip_packs(
         .collect()
 }
 
+/// The folder an embedded feature pack is read from.
+pub fn extract_feature_pack(datapacks_dir: &Path, id: &str) -> io::Result<PathBuf> {
+    let _guard = CACHE_LOCK.lock().unwrap_or_else(PoisonError::into_inner);
+
+    let cache = datapacks_dir.join(CACHE_DIR);
+    let bundled = cache.join(BUNDLED_DIR);
+    if is_not_a_folder(&cache) || is_not_a_folder(&bundled) {
+        return Err(refused("the cache is not a folder"));
+    }
+    fs::create_dir_all(&bundled)?;
+    let folder = bundled.join(id);
+    let source = format!("v1 {}", lodatium_data::packet::CURRENT_MC_VERSION);
+    replace_folder(&source, &cache, &folder, |staging| {
+        for (path, content) in super::bundled::feature_pack_files(id) {
+            let target = staging.join(path);
+            if let Some(parent) = target.parent() {
+                fs::create_dir_all(parent)?;
+            }
+            fs::write(target, content)?;
+        }
+        Ok(())
+    })?;
+    Ok(folder)
+}
+
+/// A link in a downloaded world must not make us write or delete somewhere else.
+fn is_not_a_folder(path: &Path) -> bool {
+    fs::symlink_metadata(path).is_ok_and(|metadata| !metadata.is_dir())
+}
+
 /// Extracts `zip_path` into `folder`, unless that already holds this version of the zip.
 fn refresh(zip_path: &Path, cache: &Path, folder: &Path) -> io::Result<()> {
     let metadata = fs::metadata(zip_path)?;
@@ -84,15 +117,26 @@ fn refresh(zip_path: &Path, cache: &Path, folder: &Path) -> io::Result<()> {
         .duration_since(UNIX_EPOCH)
         .unwrap_or_default();
     let source = format!("v2 {} {}", metadata.len(), modified.as_nanos());
+    replace_folder(&source, cache, folder, |staging| {
+        extract(fs::File::open(zip_path)?, staging)
+    })
+}
+
+/// Fills `folder` with `extract`, unless it was already filled from this `source`.
+fn replace_folder(
+    source: &str,
+    cache: &Path,
+    folder: &Path,
+    extract: impl FnOnce(&Path) -> io::Result<()>,
+) -> io::Result<()> {
     if fs::read_to_string(folder.join(SOURCE_MARKER)).is_ok_and(|saved| saved == source) {
         return Ok(());
     }
 
-    let zip = fs::File::open(zip_path)?;
     let staging = cache.join(STAGING_DIR);
     remove_dir(&staging)?;
     fs::create_dir_all(&staging)?;
-    let extracted = extract(zip, &staging);
+    let extracted = extract(&staging);
     if let Err(error) = &extracted {
         remove_dir(&staging)?;
         if matches!(

@@ -7,6 +7,7 @@ use lodatium_data::environment_attribute::{
     sample_moon_phase_track, sample_step_float_track, sample_unbounded_bool_track,
 };
 use lodatium_util::math::{lerp, position::BlockPos};
+use lodatium_world::generation::datapack_worldgen::{has_datapack_worldgen, natural_spawn_cost};
 
 use super::World;
 
@@ -276,13 +277,10 @@ impl<'a> EnvironmentAttributes<'a> {
         entity_type: &'static EntityType,
         pos: &BlockPos,
     ) -> Option<&'static SpawnCosts> {
-        if !SpawnCosts::applies_to(entity_type) {
+        if !SpawnCosts::applies_to(entity_type) && !has_datapack_worldgen() {
             return None;
         }
-        self.world
-            .get_biome(pos)
-            .spawn_costs
-            .get(entity_type.resource_name)
+        natural_spawn_cost(self.world.get_biome(pos), entity_type.resource_name)
     }
 
     /// Evaluates a `BedRule` environment attribute at a position.

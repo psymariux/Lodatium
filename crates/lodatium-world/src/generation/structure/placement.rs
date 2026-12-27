@@ -14,7 +14,7 @@ use rayon::prelude::*;
 use std::f64::consts::PI;
 use std::sync::{Arc, Once, OnceLock};
 
-use crate::biome::{BiomeSupplier, MultiNoiseBiomeSupplier};
+use crate::biome::{ActiveBiomeSupplier, MultiNoiseBiomeSupplier};
 use crate::generation::noise::router::{
     multi_noise_sampler::MultiNoiseSampler, proto_noise_router::ProtoMultiNoiseRouter,
 };
@@ -22,6 +22,10 @@ use dashmap::DashMap;
 use lodatium_data::structures::StructureKeys;
 
 use super::structures::StructurePosition;
+
+/// What a cache without a generator searches.
+static OVERWORLD_BIOMES: ActiveBiomeSupplier =
+    ActiveBiomeSupplier::MultiNoise(MultiNoiseBiomeSupplier::OVERWORLD);
 
 type StrongholdChunks = Option<Vec<(i32, i32)>>;
 type CachedStructureStart = Arc<once_cell::sync::OnceCell<Option<StructurePosition>>>;
@@ -154,13 +158,14 @@ struct StrongholdJob {
     seed: i64,
     placement: &'static ConcentricRingsStructurePlacement,
     multi_noise: Arc<ProtoMultiNoiseRouter>,
+    biomes: ActiveBiomeSupplier,
 }
 
 struct StrongholdRingBounds {
     min_radius_sq: i64,
     max_radius_sq: i64,
     tasks: Box<[RingTask]>,
-    preferred_biomes: &'static [u16],
+    preferred_biomes: Vec<u16>,
     resolved: Box<[OnceLock<(i32, i32)>]>,
     fallback_router: OnceLock<Arc<ProtoMultiNoiseRouter>>,
 }
@@ -192,12 +197,14 @@ impl GlobalStructureCache {
         seed: i64,
         placement: &'static ConcentricRingsStructurePlacement,
         multi_noise: &Arc<ProtoMultiNoiseRouter>,
+        biomes: &ActiveBiomeSupplier,
     ) -> Self {
         Self {
             stronghold_job: Some(StrongholdJob {
                 seed,
                 placement,
                 multi_noise: multi_noise.clone(),
+                biomes: biomes.clone(),
             }),
             ..Self::new()
         }
@@ -212,10 +219,11 @@ impl GlobalStructureCache {
             let (seed, placement) = (job.seed, job.placement);
             let target = self.stronghold_chunks.clone();
             let router = job.multi_noise.clone();
+            let biomes = job.biomes.clone();
             let spawned = std::thread::Builder::new()
                 .name("Stronghold-Rings".to_string())
                 .spawn(move || {
-                    let compute = || Self::calculate_strongholds(seed, placement, &router);
+                    let compute = || Self::calculate_strongholds(seed, placement, &router, &biomes);
                     // Global Rayon workers may block on this result, so the search must never
                     // run on that pool: use a private pool, or this thread alone if none can be built.
                     let result = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| {
@@ -224,7 +232,9 @@ impl GlobalStructureCache {
                             .build()
                             .map_or_else(
                                 |_| {
-                                    Self::calculate_strongholds_sequential(seed, placement, &router)
+                                    Self::calculate_strongholds_sequential(
+                                        seed, placement, &router, &biomes,
+                                    )
                                 },
                                 |pool| pool.install(compute),
                             )
@@ -244,6 +254,7 @@ impl GlobalStructureCache {
                         seed,
                         placement,
                         &job.multi_noise,
+                        &job.biomes,
                     )));
             }
         });
@@ -299,12 +310,13 @@ impl GlobalStructureCache {
         seed: i64,
         placement: &ConcentricRingsStructurePlacement,
         multi_noise: &ProtoMultiNoiseRouter,
+        biomes: &ActiveBiomeSupplier,
     ) -> Vec<(i32, i32)> {
         let (tasks, preferred_biomes) = Self::ring_tasks(seed, placement);
         tasks
             .into_par_iter()
             .panic_fuse()
-            .map(|task| Self::search_ring(task, multi_noise, preferred_biomes))
+            .map(|task| Self::search_ring(task, multi_noise, biomes, &preferred_biomes))
             .collect()
     }
 
@@ -313,30 +325,31 @@ impl GlobalStructureCache {
         seed: i64,
         placement: &ConcentricRingsStructurePlacement,
         multi_noise: &ProtoMultiNoiseRouter,
+        biomes: &ActiveBiomeSupplier,
     ) -> Vec<(i32, i32)> {
         let (tasks, preferred_biomes) = Self::ring_tasks(seed, placement);
         tasks
             .into_iter()
-            .map(|task| Self::search_ring(task, multi_noise, preferred_biomes))
+            .map(|task| Self::search_ring(task, multi_noise, biomes, &preferred_biomes))
             .collect()
     }
 
     fn ring_tasks(
         seed: i64,
         placement: &ConcentricRingsStructurePlacement,
-    ) -> (Vec<RingTask>, &'static [u16]) {
+    ) -> (Vec<RingTask>, Vec<u16>) {
         let distance_param = f64::from(placement.distance);
         let mut spread = placement.spread;
         let count = placement.count;
 
-        let preferred_biomes = lodatium_data::tag::get_tag_ids(
+        let preferred_biomes = lodatium_data::tag_runtime::get_tag_ids_resolved(
             lodatium_data::tag::RegistryKey::WorldgenBiome,
             placement
                 .preferred_biomes
                 .strip_prefix('#')
                 .unwrap_or(placement.preferred_biomes),
         )
-        .unwrap_or(&[]);
+        .unwrap_or_default();
 
         let mut random = LegacyRand::from_seed(seed as u64);
         let mut angle = random.next_f64() * PI * 2.0;
@@ -380,6 +393,7 @@ impl GlobalStructureCache {
     fn search_ring(
         task: RingTask,
         multi_noise: &ProtoMultiNoiseRouter,
+        biomes: &ActiveBiomeSupplier,
         preferred_biomes: &[u16],
     ) -> (i32, i32) {
         let mut search_rng = LegacyRand::from_seed(task.fork_seed);
@@ -394,9 +408,8 @@ impl GlobalStructureCache {
             for x in -28..=28 {
                 let noise_x = noise_center_x + x;
                 let noise_z = noise_center_z + z;
-                let biome =
-                    MultiNoiseBiomeSupplier::OVERWORLD.biome(noise_x, 0, noise_z, &mut sampler);
-                if preferred_biomes.contains(&(biome.id as u16)) {
+                let biome = biomes.biome_id(noise_x, 0, noise_z, &mut sampler);
+                if preferred_biomes.contains(&u16::from(biome)) {
                     if result.is_none() || search_rng.next_bounded_i32(found + 1) == 0 {
                         result = Some((noise_x >> 2, noise_z >> 2));
                     }
@@ -452,9 +465,9 @@ impl GlobalStructureCache {
         index: usize,
     ) -> (i32, i32) {
         *bounds.resolved[index].get_or_init(|| {
-            let multi_noise = self.stronghold_job.as_ref().map_or_else(
+            let (multi_noise, biomes) = self.stronghold_job.as_ref().map_or_else(
                 || {
-                    bounds.fallback_router.get_or_init(|| {
+                    let router = bounds.fallback_router.get_or_init(|| {
                         let random_config = crate::GlobalRandomConfig::new(seed as u64, false);
                         let base = lodatium_data::noise_router::BaseNoiseRouters::from_dimension(
                             &lodatium_data::dimension::Dimension::OVERWORLD,
@@ -464,11 +477,17 @@ impl GlobalStructureCache {
                             &random_config,
                         )
                         .multi_noise
-                    })
+                    });
+                    (router, &OVERWORLD_BIOMES)
                 },
-                |job| &job.multi_noise,
+                |job| (&job.multi_noise, &job.biomes),
             );
-            Self::search_ring(bounds.tasks[index], multi_noise, bounds.preferred_biomes)
+            Self::search_ring(
+                bounds.tasks[index],
+                multi_noise,
+                biomes,
+                &bounds.preferred_biomes,
+            )
         })
     }
 
@@ -607,9 +626,16 @@ impl GlobalStructureCache {
                     let random_config = crate::GlobalRandomConfig::new(seed as u64, false);
                     let base = lodatium_data::noise_router::BaseNoiseRouters::from_dimension(&lodatium_data::dimension::Dimension::OVERWORLD);
                     let base_router = crate::generation::noise::router::proto_noise_router::ProtoNoiseRouters::generate(base, &random_config);
-                    Self::calculate_strongholds(seed, placement, &base_router.multi_noise)
+                    Self::calculate_strongholds(
+                        seed,
+                        placement,
+                        &base_router.multi_noise,
+                        &OVERWORLD_BIOMES,
+                    )
                 },
-                |multi_noise| Self::calculate_strongholds(seed, placement, multi_noise),
+                |multi_noise| {
+                    Self::calculate_strongholds(seed, placement, multi_noise, &OVERWORLD_BIOMES)
+                },
             ))
         }).as_deref().unwrap_or_default()
     }
@@ -886,16 +912,31 @@ fn is_start_chunk_random_spread(
 }
 #[cfg(test)]
 mod tests {
+    use std::collections::HashMap;
+    use std::sync::Arc;
+
+    use lodatium_data::biome::Biome;
+    use lodatium_data::dimension::Dimension;
     use lodatium_data::structures::{
-        RandomSpreadStructurePlacement, StructurePlacementCalculator, StructureSet,
+        RandomSpreadStructurePlacement, Structure, StructureKeys, StructurePlacementCalculator,
+        StructureSet,
     };
+    use lodatium_data::tag::RegistryKey;
     use lodatium_util::random::{
         RandomGenerator, RandomImpl, get_region_seed, legacy_rand::LegacyRand,
     };
+    use lodatium_util::world_seed::Seed;
 
+    use crate::ProtoChunk;
+    use crate::generation::generator::{GeneratorInit, VanillaGenerator};
+    use crate::generation::noise::router::multi_noise_sampler::MultiNoiseSampler;
+    use crate::generation::structure::lazily_generate_structure;
     use crate::generation::structure::placement::{
         GlobalStructureCache, apply_frequency_reduction, get_start_chunk_random_spread,
         is_start_chunk, should_generate_structure,
+    };
+    use crate::generation::structure::structures::{
+        StructureGeneratorContext, create_chunk_random,
     };
 
     #[test]
@@ -937,6 +978,81 @@ mod tests {
             },
         );
         assert_eq!(computations.load(Ordering::Relaxed), 1);
+    }
+
+    #[test]
+    fn structures_look_for_the_biomes_of_their_world() {
+        use crate::biome::ActiveBiomeSupplier;
+        use lodatium_data::structures::StructurePlacementType;
+        use lodatium_data::tag_runtime::{RuntimeTagData, RuntimeTagSnapshot, set_runtime_tags};
+
+        const PACK_BIOME: u8 = 200;
+        let StructurePlacementType::ConcentricRings(rings) =
+            &StructureSet::STRONGHOLDS.placement.placement_type
+        else {
+            unreachable!()
+        };
+        let generator = VanillaGenerator::new(Seed(7), Dimension::OVERWORLD);
+        let rings_in = |biomes: ActiveBiomeSupplier| {
+            let router = &generator.base_router.multi_noise;
+            let cache =
+                GlobalStructureCache::with_background_strongholds(7, rings, router, &biomes);
+            let first = cache.stronghold_bounds(7, rings);
+            // The lazy search and the full one have to agree.
+            let lazy = cache.resolve_ring_task(first, 7, 0);
+            let all = cache.get_stronghold_chunks().to_vec();
+            assert_eq!(lazy, all[0]);
+            all
+        };
+        let initial: Vec<_> = GlobalStructureCache::ring_tasks(7, rings)
+            .0
+            .iter()
+            .map(|task| (task.initial_x, task.initial_z))
+            .collect();
+
+        // Without a biome to prefer the rings stay where they are.
+        assert_eq!(
+            rings_in(ActiveBiomeSupplier::DynamicFixed(PACK_BIOME)),
+            initial
+        );
+        let preferred = rings_in(ActiveBiomeSupplier::DynamicFixed(Biome::PLAINS.id));
+        assert_ne!(preferred, initial);
+
+        let tag = RuntimeTagData::new(vec!["test:meadow".to_owned()], vec![u16::from(PACK_BIOME)]);
+        let tags = HashMap::from([
+            ("minecraft:stronghold_biased_to".to_owned(), tag.clone()),
+            ("minecraft:has_structure/swamp_hut".to_owned(), tag),
+        ]);
+        let hut_starts = || {
+            let context = StructureGeneratorContext {
+                seed: 7,
+                chunk_x: 0,
+                chunk_z: 0,
+                random: create_chunk_random(7, 0, 0),
+                sea_level: 63,
+                min_y: -64,
+                height: 384,
+                height_sampler: None,
+                structure_key: None,
+            };
+            let key = StructureKeys::SwampHut;
+            let biomes = ActiveBiomeSupplier::DynamicFixed(PACK_BIOME);
+            let mut sampler = MultiNoiseSampler::generate(&generator.base_router.multi_noise);
+            lazily_generate_structure(&key, Structure::get(&key), context, &biomes, &mut sampler)
+                .is_some()
+        };
+        assert!(!hut_starts());
+        set_runtime_tags(Some(Arc::new(RuntimeTagSnapshot {
+            by_key: HashMap::from([(RegistryKey::WorldgenBiome, tags)]),
+            ..Default::default()
+        })));
+        let in_pack = rings_in(ActiveBiomeSupplier::DynamicFixed(PACK_BIOME));
+        let hut_biomes = ProtoChunk::structure_biomes(StructureKeys::SwampHut);
+        let has_hut = hut_starts();
+        set_runtime_tags(None);
+        assert_eq!(in_pack, preferred);
+        assert_eq!(hut_biomes, [u16::from(PACK_BIOME)]);
+        assert!(has_hut);
     }
 
     #[test]
