@@ -919,8 +919,9 @@ fn resolve_output_state(raw: &RawOutputState) -> Option<&'static BlockState> {
             .iter()
             .filter_map(|(k, v)| Property::from_str_pair(k, v))
             .collect();
-        let state_id = block.from_properties(&props_vec).to_state_id(block);
-        Some(BlockState::from_id(state_id))
+        Some(BlockState::from_id(
+            block.apply_properties(block.default_state.id, &props_vec),
+        ))
     }
 }
 

@@ -57,8 +57,7 @@ impl BlockStateCodec {
             .filter_map(|(k, v)| Property::from_str_pair(k, v))
             .collect::<Vec<Property>>();
 
-        let block_properties = block.from_properties(&props_iter);
-        block_properties.to_state_id(block)
+        block.apply_properties(block.default_state.id, &props_iter)
     }
 
     /// Writes `Name`, plus `Properties` when the state has any.
@@ -92,7 +91,7 @@ impl BlockStateCodec {
             .iter()
             .filter_map(|(key, value)| Property::from_str_pair(key, value.extract_string()?))
             .collect::<Vec<Property>>();
-        Some(block.from_properties(&properties).to_state_id(block))
+        Some(block.apply_properties(block.default_state.id, &properties))
     }
 }
 

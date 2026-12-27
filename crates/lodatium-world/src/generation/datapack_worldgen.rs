@@ -310,7 +310,8 @@ pub fn parse_block_state_json(val: &Value) -> Option<&'static BlockState> {
             .filter_map(|(k, v)| v.as_str().and_then(|sv| Property::from_str_pair(k, sv)))
             .collect();
         if !prop_list.is_empty() {
-            let state_id = block.from_properties(&prop_list).to_state_id(block);
+            // Like Java, properties the block lacks are ignored.
+            let state_id = block.apply_properties(block.default_state.id, &prop_list);
             return Some(BlockState::from_id(state_id));
         }
     }
@@ -910,9 +911,9 @@ impl CompiledHeightProvider {
                 if hi - lo - inner < 0 {
                     lo
                 } else {
-                    let a = lo + inner + random.next_bounded_i32((hi - lo - inner + 1).max(1));
-                    let b = lo + random.next_bounded_i32((a - lo).max(1));
-                    lo + random.next_bounded_i32((b - lo + 1).max(1))
+                    let upper = random.next_inbetween_i32(lo + inner, hi);
+                    let biased_upper = random.next_inbetween_i32(lo, upper - 1);
+                    random.next_inbetween_i32(lo, biased_upper - 1 + inner)
                 }
             }
             Self::Trapezoid { min, max, plateau } => {
@@ -1298,6 +1299,9 @@ pub struct CompiledDatapackStructureSet {
     pub allowed_biomes: FxHashSet<u8>,
 }
 
+/// Keeps the sum of a set's weights inside an `i32`.
+const MAX_STRUCTURE_WEIGHT: u64 = 1 << 20;
+
 impl CompiledDatapackStructureSet {
     #[must_use]
     #[allow(clippy::too_many_lines)]
@@ -1313,6 +1317,9 @@ impl CompiledDatapackStructureSet {
             .and_then(Value::as_str)
             .map(|s| s.strip_prefix("minecraft:").unwrap_or(s))?;
         if placement_type != "random_spread" {
+            tracing::warn!(
+                "Skipping structure set {id}: placement '{placement_type}' is not supported"
+            );
             return None;
         }
         let spacing = placement_obj
@@ -1390,7 +1397,7 @@ impl CompiledDatapackStructureSet {
                     .get("weight")
                     .and_then(Value::as_u64)
                     .unwrap_or(1)
-                    .max(1) as u32;
+                    .clamp(1, MAX_STRUCTURE_WEIGHT) as u32;
                 allowed_biomes.extend(compiled.biomes.iter().copied());
                 entries.push(CompiledStructureSetEntry {
                     structure_id: sid,

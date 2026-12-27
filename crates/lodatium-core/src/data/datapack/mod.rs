@@ -588,12 +588,13 @@ impl DatapackManager {
 
         // Validation succeeded — now commit all registries and snapshots atomically.
         if strict_validation {
-            structure_loader::clear_dynamic_worldgen_data();
+            // Pools and processors keep their startup contents, like in vanilla. Templates are
+            // replaced one by one: a chunk generating now would lose a structure it cannot find.
             for pack in &loaded_packs_vec {
                 let mut roots = vec![pack.root_path.as_path()];
                 roots.extend(pack.overlay_roots.iter().map(PathBuf::as_path));
                 for root in roots {
-                    reload_worldgen_caches_from_root(root);
+                    reload_structure_templates(root);
                 }
             }
         }
@@ -2722,7 +2723,18 @@ fn build_worldgen_snapshot_from_packs(
         || !snap.material_rules.is_empty()
         || !snap.material_conditions.is_empty()
     {
+        // Built-in dimensions use compiled tables, which a changed vanilla entry does not reach.
+        // Reading their settings as data makes them follow it.
+        let changes_vanilla = noise_jsons
+            .keys()
+            .chain(snap.density_functions.keys())
+            .chain(snap.material_rules.keys())
+            .chain(snap.material_conditions.keys())
+            .any(|id| id.starts_with("minecraft:"));
         for (registry, mut vanilla) in bundled::worldgen() {
+            if registry == "noise_settings" && !changes_vanilla {
+                continue;
+            }
             let directory = format!("worldgen/{registry}");
             for pack in loaded_packs {
                 filter_map_entries(&mut vanilla, &pack.filters, &directory, "json");
@@ -2731,6 +2743,7 @@ fn build_worldgen_snapshot_from_packs(
                 "noise" => &mut noise_jsons,
                 "density_function" => &mut snap.density_functions,
                 "material_rule" => &mut snap.material_rules,
+                "noise_settings" => &mut noise_settings_jsons,
                 _ => &mut snap.material_conditions,
             };
             for (id, val) in vanilla {
@@ -2830,7 +2843,7 @@ fn collect_worldgen_json_recursive(
     }
 }
 
-fn reload_worldgen_caches_from_root(pack_path: &Path) {
+fn reload_structure_templates(pack_path: &Path) {
     let data_dir = pack_path.join("data");
     let Ok(ns_entries) = fs::read_dir(&data_dir) else {
         return;
@@ -2845,17 +2858,6 @@ fn reload_worldgen_caches_from_root(pack_path: &Path) {
             let st_dir = ns_path.join(st_sub);
             if st_dir.is_dir() {
                 let _ = structure_loader::load_structures_from_dir(&namespace, &st_dir);
-            }
-        }
-        let worldgen_dir = ns_path.join("worldgen");
-        if worldgen_dir.is_dir() {
-            let pool_dir = worldgen_dir.join("template_pool");
-            if pool_dir.is_dir() {
-                let _ = structure_loader::load_template_pools_from_dir(&namespace, &pool_dir);
-            }
-            let proc_dir = worldgen_dir.join("processor_list");
-            if proc_dir.is_dir() {
-                let _ = structure_loader::load_processor_lists_from_dir(&namespace, &proc_dir);
             }
         }
     }
@@ -5582,6 +5584,45 @@ mod tests {
             )
             .expect("execute in custom datapack dimension");
 
+        server.shutdown().await;
+        lodatium_world::generation::datapack_worldgen::set_datapack_worldgen(
+            lodatium_world::generation::datapack_worldgen::DatapackWorldgenSnapshot::default(),
+        );
+    }
+
+    #[tokio::test]
+    async fn changed_vanilla_rule_reaches_the_overworld() {
+        use lodatium_data::Block;
+        use lodatium_data::dimension::Dimension;
+        use lodatium_util::math::vector2::Vector2;
+
+        let dir = tempfile::tempdir().unwrap();
+        let pack = dir.path().join("datapacks/rule_pack");
+        let rules = pack.join("data/minecraft/worldgen/material_rule");
+        std::fs::create_dir_all(&rules).unwrap();
+        std::fs::write(
+            pack.join("pack.mcmeta"),
+            r#"{"pack": {"description": "Rule", "min_format": 129, "max_format": 129}}"#,
+        )
+        .unwrap();
+        // Blackstone has no properties, which Java ignores.
+        std::fs::write(
+            rules.join("overworld.json"),
+            r#"{"type": "block", "result_state":
+                {"Name": "minecraft:blackstone", "Properties": {"axis": "y"}}}"#,
+        )
+        .unwrap();
+
+        let _lock = SERVER_TEST_LOCK.lock().await;
+        let server = test_server(dir.path()).await;
+        server
+            .get_world_from_dimension(&Dimension::OVERWORLD)
+            .level
+            .get_or_fetch_chunk(Vector2::new(0, 0), |chunk| {
+                let block = chunk.section.get_block_absolute_y(0, -40, 0);
+                assert_eq!(block, Some(Block::BLACKSTONE.default_state.id));
+            })
+            .await;
         server.shutdown().await;
         lodatium_world::generation::datapack_worldgen::set_datapack_worldgen(
             lodatium_world::generation::datapack_worldgen::DatapackWorldgenSnapshot::default(),

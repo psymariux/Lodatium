@@ -9,7 +9,7 @@ use serde_json::Value;
 pub type Files = &'static [(&'static str, &'static [u8])];
 
 /// The registries terrain is made of, which datapack entries refer to by id.
-const WORLDGEN: [(&str, Files); 4] = [
+const WORLDGEN: [(&str, Files); 5] = [
     (
         "noise",
         embed_dir!("../../assets/datapack/data/minecraft/worldgen/noise"),
@@ -25,6 +25,10 @@ const WORLDGEN: [(&str, Files); 4] = [
     (
         "material_condition",
         embed_dir!("../../assets/datapack/data/minecraft/worldgen/material_condition"),
+    ),
+    (
+        "noise_settings",
+        embed_dir!("../../assets/datapack/data/minecraft/worldgen/noise_settings"),
     ),
 ];
 
