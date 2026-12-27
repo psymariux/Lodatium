@@ -3,7 +3,7 @@ use lodatium_data::{Block, BlockId, BlockState, BlockStateId};
 use lodatium_util::math::position::BlockPos;
 use lodatium_util::random::{RandomGenerator, RandomImpl, xoroshiro128::Xoroshiro};
 use lodatium_world::generation::feature::{
-    configured_features::{CONFIGURED_FEATURES, ConfiguredFeature, is_bonemeal_feature},
+    configured_features::{ConfiguredFeature, is_bonemeal_feature, with_configured_feature},
     placed_features::{Feature, PLACED_FEATURES},
 };
 use lodatium_world::tick::TickPriority;
@@ -183,11 +183,14 @@ fn biome_bonemeal_state(
 
     let mut random = RandomGenerator::Xoroshiro(Xoroshiro::from_seed(rand::rng().random()));
     let key = features[random.next_bounded_i32(features.len() as i32) as usize];
-    let ConfiguredFeature::SimpleBlock(feature) = CONFIGURED_FEATURES.get(&key)? else {
-        return None;
-    };
-    feature
-        .to_place
-        .get_for_bonemeal(&mut random, position)
-        .map(|state| (state, feature.schedule_tick.unwrap_or(false)))
+    with_configured_feature(key, |feature| {
+        let ConfiguredFeature::SimpleBlock(feature) = feature else {
+            return None;
+        };
+        feature
+            .to_place
+            .get_for_bonemeal(&mut random, position)
+            .map(|state| (state, feature.schedule_tick.unwrap_or(false)))
+    })
+    .flatten()
 }

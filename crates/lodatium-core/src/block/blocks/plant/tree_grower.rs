@@ -1,14 +1,18 @@
 use std::sync::Arc;
 
 use lodatium_data::{
-    Block, BlockStateId, configured_feature::ConfiguredFeature as FeatureKey, tag, tag::Taggable,
+    Block, BlockStateId, configured_feature::ConfiguredFeature as FeatureKey,
+    placed_feature::PlacedFeature, tag, tag::Taggable,
 };
 use lodatium_util::{
     math::{position::BlockPos, vector3::Vector3},
     random::{RandomGenerator, RandomImpl},
 };
 use lodatium_world::{
-    generation::feature::configured_features::{CONFIGURED_FEATURES, ConfiguredFeature},
+    generation::{
+        feature::configured_features::{ConfiguredFeature, with_configured_feature},
+        height_limit::HeightLimitView,
+    },
     world::BlockFlags,
 };
 
@@ -207,15 +211,25 @@ impl TreeGrower {
         pos: BlockPos,
         random: &mut RandomGenerator,
     ) -> bool {
-        let Some(ConfiguredFeature::Tree(tree)) = CONFIGURED_FEATURES.get(&key) else {
-            return false;
-        };
         let portal = world.level.world_portal.load_full();
         let Some(portal) = portal.as_ref() else {
             return false;
         };
         let mut cache = WorldGenerationCache::new(world.clone(), &pos);
-        if !tree.generate(&**portal, &mut cache, random, pos) {
+        let (min_y, height) = (cache.bottom_y(), cache.height());
+        // A data pack may make this any feature type; trees ignore the placed feature name.
+        let grew = with_configured_feature(key, |feature| {
+            feature.generate(
+                &mut cache,
+                &**portal,
+                min_y,
+                height,
+                PlacedFeature::Oak,
+                random,
+                pos,
+            )
+        });
+        if grew != Some(true) {
             return false;
         }
         cache.apply();
@@ -225,11 +239,12 @@ impl TreeGrower {
     #[must_use]
     pub fn min_height(&self) -> i32 {
         self.shortest
-            .and_then(|key| match CONFIGURED_FEATURES.get(&key) {
-                Some(ConfiguredFeature::Tree(tree)) => {
-                    Some(i32::from(tree.trunk_placer.base_height))
-                }
-                _ => None,
+            .and_then(|key| {
+                with_configured_feature(key, |feature| match feature {
+                    ConfiguredFeature::Tree(tree) => Some(i32::from(tree.trunk_placer.base_height)),
+                    _ => None,
+                })
+                .flatten()
             })
             .unwrap_or(0)
     }

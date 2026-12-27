@@ -1,6 +1,6 @@
 use std::sync::Arc;
 
-use lodatium_data::{BlockState, BlockStateId, Rotation};
+use lodatium_data::{BlockState, BlockStateId, Mirror, Rotation};
 use lodatium_nbt::compound::NbtCompound;
 use lodatium_util::{
     HeightMap,
@@ -10,8 +10,8 @@ use lodatium_util::{
 
 use crate::generation::proto_chunk::GenerationCache;
 use crate::generation::structure::template::{
-    BlockPlacer, StructureProcessor, get_template, load_processor_list, place_template_entities,
-    place_template_with_options,
+    BlockPlacer, BlockStateResolver, StructureProcessor, StructureTemplate, get_template,
+    load_processor_list, place_template_entities, place_template_with_options,
 };
 
 pub struct TemplateEntry {
@@ -85,8 +85,38 @@ impl TemplateFeature {
             None,
             true,
         );
+        place_structure_blocks(&mut placer, &template, corner, rotation);
         place_template_entities(&mut placer, &template, corner, rotation, None, true);
         !template.blocks.is_empty()
+    }
+}
+
+/// Vanilla's template feature, unlike its structure pieces, places structure blocks too.
+fn place_structure_blocks(
+    placer: &mut impl BlockPlacer,
+    template: &StructureTemplate,
+    corner: Vector3<i32>,
+    rotation: Rotation,
+) {
+    for block in &template.blocks {
+        let Some(entry) = template.palette.get(block.state as usize) else {
+            continue;
+        };
+        if entry.name != "minecraft:structure_block" {
+            continue;
+        }
+        let Some(state) = BlockStateResolver::resolve(entry, rotation, Mirror::default()) else {
+            continue;
+        };
+        let pos = corner.add(&rotation.transform_pos(block.pos, template.size));
+        placer.set_block_state(&pos, state);
+        if let Some(mut nbt) = block.nbt.clone() {
+            nbt.put_string("id", "minecraft:structure_block".to_owned());
+            nbt.put_int("x", pos.x);
+            nbt.put_int("y", pos.y);
+            nbt.put_int("z", pos.z);
+            placer.add_block_entity(nbt);
+        }
     }
 }
 

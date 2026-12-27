@@ -12,6 +12,8 @@ use crate::world::WorldPortalExt;
 pub struct RootSystemFeature {
     pub feature: Box<crate::generation::feature::placed_features::PlacedFeature>,
     pub required_vertical_space_for_tree: i32,
+    pub level_test_distance: i32,
+    pub max_level_deviation: i32,
     pub root_radius: i32,
     pub root_replaceable: BlockPredicate,
     pub root_state_provider: BlockStateProvider,
@@ -63,21 +65,31 @@ impl RootSystemFeature {
         for i in 1..=self.required_vertical_space_for_tree {
             column_up = column_up.up();
             let state = GenerationCache::get_block_state(chunk, &column_up.0);
-            if !self.is_allowed_tree_space(state.to_block_id(), i) {
+            if !chunk.is_air(&column_up.0) && !self.is_allowed_tree_water(state.to_block_id(), i) {
                 return false;
             }
         }
-        true
+        self.is_level(chunk, pos)
     }
 
-    fn is_allowed_tree_space(
+    /// Ground under, and air over, the four points `level_test_distance` away.
+    fn is_level<T: GenerationCache>(&self, chunk: &T, pos: BlockPos) -> bool {
+        let distance = self.level_test_distance;
+        let deviation = self.max_level_deviation;
+        distance == 0
+            || [(distance, 0), (-distance, 0), (0, distance), (0, -distance)]
+                .into_iter()
+                .all(|(x, z)| {
+                    !chunk.is_air(&pos.add(x, -deviation, z).0)
+                        && chunk.is_air(&pos.add(x, deviation, z).0)
+                })
+    }
+
+    fn is_allowed_tree_water(
         &self,
         block_id: lodatium_data::BlockId,
         blocks_above_origin: i32,
     ) -> bool {
-        if block_id == Block::AIR.id {
-            return true;
-        }
         let blocks_above_ground = blocks_above_origin + 1;
         blocks_above_ground <= self.allowed_vertical_water_for_tree && block_id == Block::WATER.id
     }

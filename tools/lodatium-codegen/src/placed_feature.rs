@@ -181,7 +181,7 @@ fn value_to_feature(v: &Value) -> TokenStream {
 ///
 /// # Returns
 /// A `PlacementModifier` variant token stream, or `compile_error!` for unknown types.
-fn value_to_placement_modifier(v: &Value) -> TokenStream {
+pub fn value_to_placement_modifier(v: &Value) -> TokenStream {
     let type_str = v["type"].as_str().unwrap_or("");
     match type_str {
         "minecraft:biome" => quote! { PlacementModifier::Biome(BiomePlacementModifier) },
@@ -212,7 +212,18 @@ fn value_to_placement_modifier(v: &Value) -> TokenStream {
             }
         }
         "minecraft:height_range" => {
-            let height = value_to_height_provider(&v["height"]);
+            let height = &v["height"];
+            // A constant height draws no random number, unlike a uniform one of a single value.
+            if height["type"].is_null() || height["type"] == "minecraft:constant" {
+                let value = if height["type"].is_null() {
+                    height
+                } else {
+                    &height["value"]
+                };
+                let y = value_to_y_offset(value);
+                return quote! { PlacementModifier::ConstantHeight(#y) };
+            }
+            let height = value_to_height_provider(height);
             quote! {
                 PlacementModifier::HeightRange(HeightRangePlacementModifier {
                     height: #height,
@@ -344,6 +355,36 @@ fn value_to_placement_modifier(v: &Value) -> TokenStream {
                 })
             }
         }
+        "minecraft:random_chance" => {
+            let chance = v["chance"]
+                .as_f64()
+                .expect("random_chance without a chance") as f32;
+            quote! { PlacementModifier::RandomChance(#chance) }
+        }
+        "minecraft:cuboid" => {
+            let xz = value_to_int_provider(&v["xz_size"]);
+            let y = value_to_int_provider(&v["y_size"]);
+            let edges = v["include_edges"].as_bool().unwrap_or(true);
+            let interior = v["include_interior"].as_bool().unwrap_or(true);
+            quote! {
+                PlacementModifier::Cuboid(
+                    crate::generation::feature::placed_features::CuboidPlacementModifier {
+                        xz_size: #xz,
+                        y_size: #y,
+                        include_edges: #edges,
+                        include_interior: #interior,
+                    },
+                )
+            }
+        }
+        "minecraft:randomly_selected" => {
+            let placements = v["placements"]
+                .as_array()
+                .expect("randomly_selected without placements")
+                .iter()
+                .map(value_to_placement_modifier);
+            quote! { PlacementModifier::RandomlySelected(vec![#(#placements),*]) }
+        }
         other => {
             let msg = format!("unknown placement modifier: {other}");
             quote! { compile_error!(#msg) }
@@ -376,7 +417,24 @@ pub fn value_to_block_predicate(v: &Value) -> TokenStream {
 
     let type_str = v["type"].as_str().unwrap_or("");
     match type_str {
-        "minecraft:true" | "minecraft:volume_match" | "" => quote! { BlockPredicate::AlwaysTrue },
+        "minecraft:true" | "" => quote! { BlockPredicate::AlwaysTrue },
+        "minecraft:volume_match" => {
+            let [min, max] = ["min", "max"].map(|key| {
+                let [x, y, z] =
+                    [0, 1, 2].map(|axis| v[key][axis].as_i64().expect("volume_match bound") as i32);
+                quote! { Vector3::new(#x, #y, #z) }
+            });
+            let predicate = value_to_block_predicate(&v["match"]);
+            quote! {
+                BlockPredicate::VolumeMatch(
+                    crate::generation::block_predicate::VolumeMatchBlockPredicate {
+                        min: #min,
+                        max: #max,
+                        predicate: Box::new(#predicate),
+                    },
+                )
+            }
+        }
         "minecraft:matching_blocks" => {
             let offset = value_to_offset_predicate(&v["offset"]);
             let blocks = value_to_matching_blocks_wrapper(&v["blocks"]);
@@ -568,17 +626,6 @@ pub fn value_to_height_provider(v: &Value) -> TokenStream {
                     min_inclusive: #min,
                     max_inclusive: #max,
                     inner: #inner,
-                })
-            }
-        }
-        "minecraft:constant" => {
-            // constant height provider wraps a y_offset
-            let y = value_to_y_offset(&v["value"]);
-            // Map to uniform with same min/max
-            quote! {
-                HeightProvider::Uniform(UniformHeightProvider {
-                    min_inclusive: #y,
-                    max_inclusive: #y,
                 })
             }
         }

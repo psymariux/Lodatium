@@ -2,7 +2,6 @@
 
 use lodatium_util::math::int_provider::UniformIntProvider;
 use serde_json::Value;
-use tracing::warn;
 
 use super::Decoder;
 use super::value::{
@@ -17,7 +16,8 @@ use crate::generation::feature::features::tree::{
         attached_to_logs::AttachedToLogsTreeDecorator, beehive::BeehiveTreeDecorator,
         cocoa::CocoaTreeDecorator, creaking_heart::CreakingHeartTreeDecorator,
         leave_vine::LeavesVineTreeDecorator, pale_moss::PaleMossTreeDecorator,
-        place_on_ground::PlaceOnGroundTreeDecorator, trunk_vine::TrunkVineTreeDecorator,
+        place_on_ground::PlaceOnGroundTreeDecorator, shelf_mushroom::ShelfMushroomTreeDecorator,
+        trunk_vine::TrunkVineTreeDecorator,
     },
     foliage::{
         FoliagePlacer, FoliageType, acacia::AcaciaFoliagePlacer, blob::BlobFoliagePlacer,
@@ -76,13 +76,6 @@ impl Decoder<'_> {
         let mut decorators = Vec::new();
         if value.get(key).is_some() {
             for entry in array(value, key)? {
-                if kind(entry) == "shelf_mushroom" {
-                    // Not implemented here; codegen drops it from the built-in trees too.
-                    if super::warn_once("tree decorator shelf_mushroom") {
-                        warn!("Unsupported tree decorator type 'shelf_mushroom' skipped");
-                    }
-                    continue;
-                }
                 decorators.push(self.decorator(entry)?);
             }
         }
@@ -94,6 +87,9 @@ impl Decoder<'_> {
         let directions = || list_or_empty(value, "directions", direction);
         Ok(match kind(value) {
             "trunk_vine" => TreeDecorator::TrunkVine(TrunkVineTreeDecorator),
+            "shelf_mushroom" => TreeDecorator::ShelfMushroom(ShelfMushroomTreeDecorator {
+                probability: probability()?,
+            }),
             "leave_vine" => TreeDecorator::LeaveVine(LeavesVineTreeDecorator {
                 probability: probability()?,
             }),

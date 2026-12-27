@@ -25,6 +25,7 @@ pub enum BlockPredicate {
     Not(NotBlockPredicate),
     Unobstructed(UnobstructedBlockPredicate),
     VolumeMatch(VolumeMatchBlockPredicate),
+    MatchingBiomes(MatchingBiomesBlockPredicate),
     AlwaysTrue,
 }
 
@@ -53,6 +54,9 @@ impl BlockPredicate {
             Self::VolumeMatch(volume) => volume
                 .positions(pos)
                 .all(|p| volume.predicate.test(block_registry, chunk, &p)),
+            Self::MatchingBiomes(predicate) => predicate
+                .biomes
+                .contains(&chunk.get_biome_id_for_terrain_gen(pos.0.x, pos.0.y, pos.0.z)),
             Self::AlwaysTrue => true,
         }
     }
@@ -81,9 +85,16 @@ impl BlockPredicate {
             Self::VolumeMatch(volume) => volume
                 .positions(pos)
                 .all(|p| volume.predicate.test_world(world, block_registry, &p)),
+            // A `BlockAccessor` cannot tell the biome.
+            Self::MatchingBiomes(_) => false,
             Self::AlwaysTrue => true,
         }
     }
+}
+
+pub struct MatchingBiomesBlockPredicate {
+    /// Chunk biome ids.
+    pub biomes: Vec<u8>,
 }
 
 pub struct MatchingBlocksBlockPredicate {

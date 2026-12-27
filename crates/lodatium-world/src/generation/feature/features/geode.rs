@@ -1,6 +1,6 @@
-use std::collections::{HashMap, HashSet};
+use std::collections::HashMap;
 
-use lodatium_data::{Block, BlockDirection, BlockId, BlockState, BlockStateId};
+use lodatium_data::{Block, BlockDirection, BlockId, BlockState, BlockStateId, tag::Taggable};
 use lodatium_util::{
     math::{int_provider::IntProvider, position::BlockPos},
     random::{RandomGenerator, legacy_rand::LegacyRand},
@@ -66,6 +66,21 @@ pub struct GeodeFeature {
     pub invalid_blocks_threshold: i32,
 }
 
+/// Whether the list names `block`, by id or through a `#tag`.
+fn lists(wrapper: &BlockWrapper, block: &Block) -> bool {
+    let names = match wrapper {
+        BlockWrapper::Single(name) => std::slice::from_ref(name),
+        BlockWrapper::Multi(names) => names,
+    };
+    names.iter().any(|name| {
+        if name.starts_with('#') {
+            block.is_tagged_with(name) == Some(true)
+        } else {
+            Block::from_name(name).is_some_and(|named| named.id == block.id)
+        }
+    })
+}
+
 impl GeodeFeature {
     fn safe_set_block<T: GenerationCache>(
         chunk: &mut T,
@@ -121,39 +136,6 @@ impl GeodeFeature {
             &[1.0],
         );
 
-        // Precompute sets of raw block ids for fast lookups
-        let mut invalid_raw_ids: HashSet<BlockId> = HashSet::new();
-        match &self.invalid_blocks {
-            BlockWrapper::Single(s) => {
-                if let Some(b) = Block::from_name(s.as_str()) {
-                    invalid_raw_ids.insert(b.id);
-                }
-            }
-            BlockWrapper::Multi(v) => {
-                for s in v {
-                    if let Some(b) = Block::from_name(s.as_str()) {
-                        invalid_raw_ids.insert(b.id);
-                    }
-                }
-            }
-        }
-
-        let mut cannot_replace_raw_ids: HashSet<BlockId> = HashSet::new();
-        match &self.cannot_replace {
-            BlockWrapper::Single(s) => {
-                if let Some(b) = Block::from_name(s.as_str()) {
-                    cannot_replace_raw_ids.insert(b.id);
-                }
-            }
-            BlockWrapper::Multi(v) => {
-                for s in v {
-                    if let Some(b) = Block::from_name(s.as_str()) {
-                        cannot_replace_raw_ids.insert(b.id);
-                    }
-                }
-            }
-        }
-
         let mut points: Vec<(BlockPos, i32)> = Vec::with_capacity(num_points as usize);
         let mut crack_points: Vec<BlockPos> = Vec::new();
         let crack_size_adjustment = num_points as f64 / (self.outer_wall_distance.get_max() as f64);
@@ -184,7 +166,7 @@ impl GeodeFeature {
 
             // Check against precomputed invalid raw ids
             let raw_id = raw.to_block_id();
-            if state.is_air() || invalid_raw_ids.contains(&raw_id) {
+            if state.is_air() || lists(&self.invalid_blocks, Block::from_id(raw_id)) {
                 num_invalid_points += 1;
                 if num_invalid_points > self.invalid_blocks_threshold {
                     return false;
@@ -225,8 +207,7 @@ impl GeodeFeature {
 
         // Determine which blocks can be replaced
         let can_replace_pred = |state: &BlockState| {
-            let block_id = state.id.to_block_id();
-            state.is_air() || !cannot_replace_raw_ids.contains(&block_id)
+            state.is_air() || !lists(&self.cannot_replace, Block::from_id(state.id.to_block_id()))
         };
 
         let min = origin.add(

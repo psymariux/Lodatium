@@ -231,6 +231,8 @@ impl Generator {
     fn functions(&mut self, functions: &[DynamicLootFunction]) -> TokenStream {
         let functions: Vec<_> = functions
             .iter()
+            // Raw modifiers carry runtime JSON for datapacks and cannot be a static.
+            .filter(|function| !matches!(function.kind, LootFunctionKind::RawModifier(_)))
             .map(|function| {
                 let kind = match function.kind {
                     LootFunctionKind::SetCount { count, add } => {
@@ -246,6 +248,7 @@ impl Generator {
                         quote! {LootFunctionKind::LimitCount {min: #min, max: #max}}
                     }
                     LootFunctionKind::ExplosionDecay => quote! {LootFunctionKind::ExplosionDecay},
+                    LootFunctionKind::RawModifier(_) => unreachable!("filtered out above"),
                     LootFunctionKind::ApplyBonus(formula) => {
                         let formula = bonus_tokens(formula);
                         quote! { LootFunctionKind::ApplyBonus(#formula) }

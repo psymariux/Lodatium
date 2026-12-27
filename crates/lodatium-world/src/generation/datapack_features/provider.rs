@@ -12,13 +12,14 @@ use super::value::{
     float, float_or, heightmap, int, int_provider_field, kind, state_codec, string, strip, vec3,
     y_offset,
 };
+use crate::biome::datapack::resolve_biome_id;
 use crate::generation::block_predicate::{
     AllOfBlockPredicate, AnyOfBlockPredicate, BelowHeightmapBlockPredicate, BlockPredicate,
     HasSturdyFacePredicate, HeightRangeBlockPredicate, InsideWorldBoundsBlockPredicate,
-    MatchingBlockTagPredicate, MatchingBlocksBlockPredicate, MatchingBlocksWrapper,
-    MatchingFluidsBlockPredicate, NotBlockPredicate, OffsetBlocksBlockPredicate,
-    ReplaceableBlockPredicate, SolidBlockPredicate, UnobstructedBlockPredicate,
-    VolumeMatchBlockPredicate, WouldSurviveBlockPredicate,
+    MatchingBiomesBlockPredicate, MatchingBlockTagPredicate, MatchingBlocksBlockPredicate,
+    MatchingBlocksWrapper, MatchingFluidsBlockPredicate, NotBlockPredicate,
+    OffsetBlocksBlockPredicate, ReplaceableBlockPredicate, SolidBlockPredicate,
+    UnobstructedBlockPredicate, VolumeMatchBlockPredicate, WouldSurviveBlockPredicate,
 };
 use crate::generation::block_state_provider::{
     BlockStateProvider, BlockStateRule, DualNoiseBlockStateProvider, NoiseBlockStateProvider,
@@ -26,7 +27,7 @@ use crate::generation::block_state_provider::{
     RotatedBlockStateProvider, RuleBasedBlockStateProvider, SimpleStateProvider,
     WeightedBlockStateProvider,
 };
-use crate::generation::datapack_worldgen::parse_noise_params_json;
+use crate::generation::datapack_worldgen::{normalize_id, parse_noise_params_json};
 use crate::generation::rule::{
     RuleTest, block_match::BlockMatchRuleTest, block_state_match::BlockStateMatchRuleTest,
     random_block_match::RandomBlockMatchRuleTest,
@@ -79,6 +80,9 @@ impl Decoder<'_> {
         Ok(match kind(value) {
             "simple" | "simple_state_provider" => simple(value.get("state").unwrap_or(value))?,
             "weighted" | "weighted_state_provider" => weighted_provider(value)?,
+            "copy_properties" | "copy_properties_provider" => BlockStateProvider::CopyProperties(
+                Box::new(self.state_provider(field(value, "source")?)?),
+            ),
             "rotated" | "rotated_block_provider" => {
                 BlockStateProvider::Rotated(RotatedBlockStateProvider {
                     source: Box::new(self.state_provider(field(value, "state")?)?),
@@ -322,6 +326,9 @@ fn predicate_within(value: &Value, depth: u8) -> Decoded<BlockPredicate> {
                 offset: offset(value)?.offset.unwrap_or_default(),
             })
         }
+        "matching_biomes" => BlockPredicate::MatchingBiomes(MatchingBiomesBlockPredicate {
+            biomes: biome_ids(field(value, "biomes")?)?,
+        }),
         "unobstructed" => BlockPredicate::Unobstructed(UnobstructedBlockPredicate {
             offset: offset(value)?.offset,
         }),
@@ -355,6 +362,31 @@ fn predicate_within(value: &Value, depth: u8) -> Decoded<BlockPredicate> {
         }
         other => return Err(format!("unknown block predicate '{other}'")),
     })
+}
+
+/// The biomes a `#tag`, an id or a list of ids names.
+fn biome_ids(value: &Value) -> Decoded<Vec<u8>> {
+    let names = value
+        .as_array()
+        .map_or_else(|| std::slice::from_ref(value), Vec::as_slice);
+    let mut biomes = Vec::new();
+    for name in names {
+        let name = name
+            .as_str()
+            .ok_or_else(|| format!("expected a biome, got {name}"))?;
+        if let Some(tag) = name.strip_prefix('#') {
+            let ids = lodatium_data::tag_runtime::get_tag_ids_resolved(
+                RegistryKey::WorldgenBiome,
+                &normalize_id(tag),
+            )
+            .ok_or_else(|| format!("unknown biome tag '{name}'"))?;
+            biomes.extend(ids.into_iter().filter_map(|id| u8::try_from(id).ok()));
+        } else {
+            let id = resolve_biome_id(name).ok_or_else(|| format!("unknown biome '{name}'"))?;
+            biomes.push(id);
+        }
+    }
+    Ok(biomes)
 }
 
 fn matching_fluids(value: &Value) -> Decoded<MatchingFluidsBlockPredicate> {

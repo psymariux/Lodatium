@@ -54,7 +54,7 @@ impl CoralClawFeature {
                 (claw_dir, random.next_bounded_i32(3) + 2)
             } else {
                 mut_pos = mut_pos.up();
-                let seg_dir = if random.next_bool() {
+                let seg_dir = if random.next_bounded_i32(2) == 0 {
                     branch_direction
                 } else {
                     BlockDirection::Up

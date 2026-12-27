@@ -1,5 +1,5 @@
 use lodatium_data::{Block, BlockState, block_properties::OakFenceLikeProperties};
-use lodatium_nbt::compound::NbtCompound;
+use lodatium_nbt::{compound::NbtCompound, tag::NbtTag};
 use lodatium_util::{
     math::position::BlockPos,
     random::{RandomGenerator, RandomImpl, legacy_rand::LegacyRand},
@@ -10,6 +10,7 @@ use crate::{generation::section_coords, world::WorldPortalExt};
 
 pub struct EndSpikeFeature {
     pub crystal_invulnerable: bool,
+    pub crystal_beam_target: Option<BlockPos>,
     pub spikes: Vec<Spike>,
 }
 
@@ -129,6 +130,10 @@ impl EndSpikeFeature {
                 vec![(random.next_f32() * 360.0).into(), 0f32.into()],
             );
             crystal.put_bool("Invulnerable", self.crystal_invulnerable);
+            if let Some(target) = self.crystal_beam_target {
+                let target = vec![target.0.x, target.0.y, target.0.z];
+                crystal.put("beam_target", NbtTag::IntArray(target));
+            }
             chunk.get_center_chunk_mut().add_structure_entity(crystal);
         }
 

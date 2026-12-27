@@ -134,25 +134,9 @@ fn vanilla_noise_files_match_the_generated_parameters() {
     }
 }
 
-fn remove_3d_flags(rule: &mut Value) {
-    match rule {
-        Value::Object(fields) => {
-            fields.remove("is_3d");
-            fields.values_mut().for_each(remove_3d_flags);
-        }
-        Value::Array(rules) => rules.iter_mut().for_each(remove_3d_flags),
-        _ => {}
-    }
-}
-
 /// Compares vanilla's files, compiled at runtime, with the routers generated at build time.
 fn assert_matches_generated(name: &str, dimension: &Dimension, chunks: &[(i32, i32)]) {
-    let mut snapshot = vanilla_snapshot();
-    // The generated rules lack `is_3d`, so their ice and sulfur cave bands ignore the height.
-    snapshot
-        .material_rules
-        .values_mut()
-        .for_each(remove_3d_flags);
+    let snapshot = vanilla_snapshot();
     let settings = vanilla_settings(name);
     let compiled = || compile(&settings, &snapshot, dimension.clone());
     let generated = || VanillaGenerator::new_with_settings(SEED, dimension.clone(), Some(name));
@@ -304,11 +288,7 @@ fn settings_mixing_both_schemas_keep_their_terrain() {
 /// The vanilla overworld in the schema 26.4 replaced, with its veins next to the surface rule.
 #[test]
 fn settings_of_older_versions_make_the_same_terrain() {
-    let mut snapshot = vanilla_snapshot();
-    snapshot
-        .material_rules
-        .values_mut()
-        .for_each(remove_3d_flags);
+    let snapshot = vanilla_snapshot();
     let new = vanilla_settings("overworld");
     let noise =
         |name: &str| json!({"type": "noise", "noise": name, "xz_scale": 1.0, "y_scale": 1.0});

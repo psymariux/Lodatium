@@ -19,11 +19,28 @@ use crate::generation::height_provider::HeightProvider;
 use crate::generation::proto_chunk::GenerationCache;
 use crate::world::WorldPortalExt;
 
-use super::configured_features::{CONFIGURED_FEATURES, ConfiguredFeature};
+use super::configured_features::{CONFIGURED_FEATURES, ConfiguredFeature, with_configured_feature};
 
 pub static PLACED_FEATURES: LazyLock<
     HashMap<lodatium_data::placed_feature::PlacedFeature, PlacedFeature>,
 > = LazyLock::new(build_placed_features);
+
+/// Runs `use_it` on what a built-in placed feature places, as the loaded data packs define both.
+pub fn with_placed_configured_feature<R>(
+    key: lodatium_data::placed_feature::PlacedFeature,
+    use_it: impl FnOnce(&ConfiguredFeature) -> R,
+) -> Option<R> {
+    let builtin = PLACED_FEATURES.get(&key)?;
+    let replacement = if has_datapack_worldgen() {
+        datapack_features::placed_override(builtin)
+    } else {
+        Override::Unchanged
+    };
+    match &replacement.apply(Some(builtin))?.feature {
+        Feature::Named(name) => with_configured_feature(*name, use_it),
+        Feature::Inlined(feature) => Some(use_it(feature)),
+    }
+}
 
 pub enum PlacedFeatureWrapper {
     Direct(PlacedFeature),

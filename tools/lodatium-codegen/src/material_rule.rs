@@ -202,6 +202,7 @@ pub enum MaterialConditionStruct {
         noise: String,
         min_threshold: f64,
         max_threshold: f64,
+        is_3d: bool,
     },
     #[serde(rename = "minecraft:vertical_gradient")]
     VerticalGradient {
@@ -264,6 +265,7 @@ impl ToTokens for MaterialConditionStruct {
                 noise,
                 min_threshold,
                 max_threshold,
+                is_3d,
             } => {
                 let noise_id = quote::format_ident!(
                     "{}",
@@ -273,9 +275,18 @@ impl ToTokens for MaterialConditionStruct {
                         .to_shouty_snake_case()
                 );
 
+                let mut noise = quote!(DoublePerlinNoiseParameters::#noise_id);
+                if *is_3d {
+                    // `NOISE_THRESHOLD_3D` of lodatium-world's surface code.
+                    noise = quote!(DoublePerlinNoiseParameters {
+                        id: #noise.id | 1 << (usize::BITS - 1),
+                        ..#noise
+                    });
+                }
+
                 tokens.extend(quote!(
                     MaterialCondition::NoiseThreshold(NoiseThresholdMaterialCondition {
-                        noise: DoublePerlinNoiseParameters::#noise_id,
+                        noise: #noise,
                         min_threshold: #min_threshold,
                         max_threshold: #max_threshold,
                     })
@@ -476,9 +487,10 @@ pub fn resolve_condition(
                 noise,
                 min_threshold,
                 max_threshold,
-                is_3d: _,
+                is_3d,
             } => MaterialConditionStruct::NoiseThreshold {
                 noise: noise.clone(),
+                is_3d: *is_3d,
                 min_threshold: *min_threshold,
                 max_threshold: *max_threshold,
             },

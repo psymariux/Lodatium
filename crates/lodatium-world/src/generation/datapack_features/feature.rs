@@ -285,23 +285,19 @@ impl Decoder<'_> {
             "end_island" => F::EndIsland(EndIslandFeature),
             "end_platform" => F::EndPlatform(EndPlatformFeature),
             "end_podium" => F::EndPodium(EndPodiumFeature::new(bool_or(c, "active", false)?)),
-            "end_spike" => {
-                if c.get("crystal_beam_target").is_some() {
-                    return Err("'crystal_beam_target' is not supported".to_owned());
-                }
-                F::EndSpike(EndSpikeFeature {
-                    crystal_invulnerable: bool_or(c, "crystal_invulnerable", false)?,
-                    spikes: list_or_empty(c, "spikes", |s| {
-                        Ok(Spike {
-                            center_x: int_or(s, "centerX", 0, -1024..=1024)?,
-                            center_z: int_or(s, "centerZ", 0, -1024..=1024)?,
-                            radius: int_or(s, "radius", 0, 0..=32)?,
-                            height: int_or(s, "height", 0, 0..=384)?,
-                            guarded: bool_or(s, "guarded", false)?,
-                        })
-                    })?,
-                })
-            }
+            "end_spike" => F::EndSpike(EndSpikeFeature {
+                crystal_invulnerable: bool_or(c, "crystal_invulnerable", false)?,
+                crystal_beam_target: beam_target(c)?,
+                spikes: list_or_empty(c, "spikes", |s| {
+                    Ok(Spike {
+                        center_x: int_or(s, "centerX", 0, -1024..=1024)?,
+                        center_z: int_or(s, "centerZ", 0, -1024..=1024)?,
+                        radius: int_or(s, "radius", 0, 0..=32)?,
+                        height: int_or(s, "height", 0, 0..=384)?,
+                        guarded: bool_or(s, "guarded", false)?,
+                    })
+                })?,
+            }),
             "fallen_tree" => F::FallenTree(FallenTreeFeature {
                 trunk_provider: self.provider_field(c, "trunk_provider")?,
                 log_length: int_provider_field(c, "log_length", 0..=16)?,
@@ -663,6 +659,8 @@ impl Decoder<'_> {
         Ok(RootSystemFeature {
             feature: self.placed_field(c, "feature")?,
             required_vertical_space_for_tree: int(c, "required_vertical_space_for_tree", 1..=64)?,
+            level_test_distance: int_or(c, "level_test_distance", 0, 0..=16)?,
+            max_level_deviation: int_or(c, "max_level_deviation", 0, 0..=64)?,
             root_radius: int(c, "root_radius", 1..=64)?,
             root_replaceable: block_set_predicate(field(c, "root_replaceable")?)?,
             root_state_provider: self.provider_field(c, "root_state_provider")?,
@@ -676,6 +674,14 @@ impl Decoder<'_> {
             allowed_tree_position: predicate(field(c, "allowed_tree_position")?)?,
         })
     }
+}
+
+fn beam_target(c: &Value) -> Decoded<Option<BlockPos>> {
+    let Some(value) = c.get("crystal_beam_target") else {
+        return Ok(None);
+    };
+    let pos = vec3(value, 30_000_000)?;
+    Ok(Some(BlockPos::new(pos.x, pos.y, pos.z)))
 }
 
 fn ore_targets(c: &Value) -> Decoded<Vec<OreTarget>> {

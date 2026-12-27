@@ -9,7 +9,7 @@ use std::path::Path;
 use crate::carver::value_to_float_provider;
 use crate::placed_feature::{
     value_to_block_direction, value_to_block_predicate, value_to_block_state,
-    value_to_block_state_codec, value_to_height_provider, value_to_int_provider,
+    value_to_block_state_codec, value_to_int_provider, value_to_placement_modifier,
 };
 
 fn load_configured_features() -> BTreeMap<String, Value> {
@@ -408,11 +408,11 @@ pub fn value_to_configured_feature(v: &Value) -> TokenStream {
             let log_length = value_to_int_provider(&config["log_length"]);
             let stump_decorators: Vec<TokenStream> = config["stump_decorators"]
                 .as_array()
-                .map(|arr| arr.iter().filter_map(value_to_tree_decorator).collect())
+                .map(|arr| arr.iter().map(value_to_tree_decorator).collect())
                 .unwrap_or_default();
             let log_decorators: Vec<TokenStream> = config["log_decorators"]
                 .as_array()
-                .map(|arr| arr.iter().filter_map(value_to_tree_decorator).collect())
+                .map(|arr| arr.iter().map(value_to_tree_decorator).collect())
                 .unwrap_or_default();
             quote! {
                 ConfiguredFeature::FallenTree(FallenTreeFeature {
@@ -493,10 +493,10 @@ pub fn value_to_configured_feature(v: &Value) -> TokenStream {
             }
         }
         "minecraft:simple_random_selector" => {
-            let features: Vec<TokenStream> = config["features"]
-                .as_array()
-                .map(|arr| arr.iter().map(value_to_inline_placed_feature).collect())
-                .unwrap_or_default();
+            let features: Vec<TokenStream> = holder_set(&config["features"])
+                .iter()
+                .map(value_to_inline_placed_feature)
+                .collect();
             quote! {
                 ConfiguredFeature::SimpleRandomSelector(SimpleRandomFeature {
                     features: vec![#(#features),*],
@@ -530,9 +530,18 @@ pub fn value_to_configured_feature(v: &Value) -> TokenStream {
                 }).collect()
                 })
                 .unwrap_or_default();
+            let beam_target = match config["crystal_beam_target"].as_array() {
+                Some(pos) => {
+                    let [x, y, z] =
+                        [0, 1, 2].map(|axis| pos[axis].as_i64().expect("beam target") as i32);
+                    quote! { Some(lodatium_util::math::position::BlockPos::new(#x, #y, #z)) }
+                }
+                None => quote! { None },
+            };
             quote! {
                 ConfiguredFeature::EndSpike(EndSpikeFeature {
                     crystal_invulnerable: #inv,
+                    crystal_beam_target: #beam_target,
                     spikes: vec![#(#spikes),*],
                 })
             }
@@ -603,9 +612,9 @@ pub fn value_to_configured_feature(v: &Value) -> TokenStream {
             let placements_require_layer0_alternate = config["placements_require_layer0_alternate"]
                 .as_bool()
                 .unwrap_or(true);
-            let outer_wall_distance = value_to_int_provider(&config["outer_wall_distance"]);
-            let distribution_points = value_to_int_provider(&config["distribution_points"]);
-            let point_offset = value_to_int_provider(&config["point_offset"]);
+            let outer_wall_distance = int_provider_or_uniform(&config["outer_wall_distance"], 4, 5);
+            let distribution_points = int_provider_or_uniform(&config["distribution_points"], 3, 4);
+            let point_offset = int_provider_or_uniform(&config["point_offset"], 1, 2);
             let min_gen_offset = config["min_gen_offset"].as_i64().unwrap_or(-16) as i32;
             let max_gen_offset = config["max_gen_offset"].as_i64().unwrap_or(16) as i32;
             let noise_multiplier = config["noise_multiplier"].as_f64().unwrap_or(0.05);
@@ -748,9 +757,11 @@ pub fn value_to_configured_feature(v: &Value) -> TokenStream {
         }
         "minecraft:block_blob" => {
             let state = value_to_block_state(&config["state"]);
+            let can_place_on = value_to_block_predicate(&config["can_place_on"]);
             quote! {
-                ConfiguredFeature::ForestRock(crate::generation::feature::features::forest_rock::ForestRockFeature {
+                ConfiguredFeature::BlockBlob(crate::generation::feature::features::forest_rock::BlockBlobFeature {
                     state: #state,
+                    can_place_on: #can_place_on,
                 })
             }
         }
@@ -761,7 +772,16 @@ pub fn value_to_configured_feature(v: &Value) -> TokenStream {
             quote! { ConfiguredFeature::IceSpike(crate::generation::feature::features::ice_spike::IceSpikeFeature {}) }
         }
         "minecraft:spike" => {
-            quote! { ConfiguredFeature::IceSpike(crate::generation::feature::features::ice_spike::IceSpikeFeature {}) }
+            let state = value_to_block_state(&config["state"]);
+            let can_place_on = value_to_block_predicate(&config["can_place_on"]);
+            let can_replace = value_to_block_predicate(&config["can_replace"]);
+            quote! {
+                ConfiguredFeature::Spike(crate::generation::feature::features::ice_spike::SpikeFeature {
+                    state: #state,
+                    can_place_on: #can_place_on,
+                    can_replace: #can_replace,
+                })
+            }
         }
         "minecraft:iceberg" => {
             let state = value_to_block_state_codec(&config["state"]);
@@ -857,6 +877,8 @@ pub fn value_to_configured_feature(v: &Value) -> TokenStream {
             let required_vertical_space_for_tree = config["required_vertical_space_for_tree"]
                 .as_i64()
                 .unwrap_or(0) as i32;
+            let level_test_distance = config["level_test_distance"].as_i64().unwrap_or(0) as i32;
+            let max_level_deviation = config["max_level_deviation"].as_i64().unwrap_or(0) as i32;
             let root_radius = config["root_radius"].as_i64().unwrap_or(0) as i32;
             let root_replaceable = value_to_block_predicate(&config["root_replaceable"]);
             let root_state_provider = value_to_block_state_provider(&config["root_state_provider"]);
@@ -883,6 +905,8 @@ pub fn value_to_configured_feature(v: &Value) -> TokenStream {
                 ConfiguredFeature::RootSystem(crate::generation::feature::features::root_system::RootSystemFeature {
                     feature: Box::new(#feature),
                     required_vertical_space_for_tree: #required_vertical_space_for_tree,
+                    level_test_distance: #level_test_distance,
+                    max_level_deviation: #max_level_deviation,
                     root_radius: #root_radius,
                     root_replaceable: #root_replaceable,
                     root_state_provider: #root_state_provider,
@@ -956,13 +980,15 @@ pub fn value_to_configured_feature(v: &Value) -> TokenStream {
             }
         }
         "minecraft:coral_tree" => {
-            quote! { ConfiguredFeature::CoralTree(crate::generation::feature::features::coral::coral_tree::CoralTreeFeature) }
+            let piece = value_to_inline_placed_feature(&config["feature"]);
+            quote! { ConfiguredFeature::CoralTreeOf(Box::new(#piece)) }
         }
         "minecraft:coral_mushroom" => {
             quote! { ConfiguredFeature::CoralMushroom(crate::generation::feature::features::coral::coral_mushroom::CoralMushroomFeature) }
         }
         "minecraft:coral_claw" => {
-            quote! { ConfiguredFeature::CoralClaw(crate::generation::feature::features::coral::coral_claw::CoralClawFeature) }
+            let piece = value_to_inline_placed_feature(&config["feature"]);
+            quote! { ConfiguredFeature::CoralClawOf(Box::new(#piece)) }
         }
         "minecraft:huge_fungus" => {
             let valid_base_block = value_to_block_state(&config["valid_base_block"]);
@@ -1084,15 +1110,9 @@ pub fn value_to_configured_feature(v: &Value) -> TokenStream {
             }
         }
         "minecraft:sequence" => {
-            let features = config["features"].as_array().unwrap();
-            // Other sequences still depend on unsupported features.
-            if !matches!(
-                config["features"][0]["feature"]["type"].as_str(),
-                Some("minecraft:sculk_patch" | "minecraft:lake")
-            ) {
-                return quote! { ConfiguredFeature::NoOp };
-            }
-            let children = features.iter().map(value_to_placed_feature_wrapper);
+            let children = holder_set(&config["features"])
+                .iter()
+                .map(value_to_placed_feature_wrapper);
             quote! { ConfiguredFeature::Sequence(OverlayFeature { features: vec![#(#children),*] }) }
         }
         "minecraft:stepped_column_cluster" => {
@@ -1242,11 +1262,7 @@ pub fn value_to_configured_feature(v: &Value) -> TokenStream {
             quote! { ConfiguredFeature::DesertWell(crate::generation::feature::features::desert_well::DesertWellFeature) }
         }
         "minecraft:overlay" => {
-            let features_arr = config["features"]
-                .as_array()
-                .map(|a| a.as_slice())
-                .unwrap_or(&[]);
-            let features: Vec<TokenStream> = features_arr
+            let features: Vec<TokenStream> = holder_set(&config["features"])
                 .iter()
                 .map(value_to_placed_feature_wrapper)
                 .collect();
@@ -1316,13 +1332,90 @@ pub fn value_to_configured_feature(v: &Value) -> TokenStream {
                 })
             }
         }
-        "minecraft:template" => {
-            quote! { ConfiguredFeature::NoOp }
-        }
+        "minecraft:template" => value_to_template_feature(config),
         other => {
             let msg = format!("unknown configured feature type: {other}");
             quote! { compile_error!(#msg) }
         }
+    }
+}
+
+/// An int provider the codec defaults to a uniform one when it is left out.
+fn int_provider_or_uniform(v: &Value, min: i32, max: i32) -> TokenStream {
+    if v.is_null() {
+        value_to_int_provider(&serde_json::json!({
+            "type": "minecraft:uniform", "min_inclusive": min, "max_inclusive": max
+        }))
+    } else {
+        value_to_int_provider(v)
+    }
+}
+
+/// A `HolderSet` in a definition: a list, or a single element on its own.
+fn holder_set(v: &Value) -> &[Value] {
+    v.as_array()
+        .map_or_else(|| std::slice::from_ref(v), Vec::as_slice)
+}
+
+fn value_to_template_feature(config: &Value) -> TokenStream {
+    let templates = config["templates"]
+        .as_array()
+        .expect("template feature without templates")
+        .iter()
+        .map(|entry| {
+            let weight = entry["weight"].as_i64().unwrap_or(1) as i32;
+            let data = &entry["data"];
+            let template = data["id"].as_str().expect("template without an id");
+            let rotations = data["rotations"].as_array().map_or_else(
+                || vec!["none", "clockwise_90", "180", "counterclockwise_90"],
+                |names| names.iter().filter_map(Value::as_str).collect(),
+            );
+            let rotations = rotations.iter().map(|name| {
+                let rotation = format_ident!(
+                    "{}",
+                    match *name {
+                        "none" => "None",
+                        "clockwise_90" => "Clockwise90",
+                        "180" => "Rotate180",
+                        "counterclockwise_90" => "CounterClockwise90",
+                        other => panic!("unknown rotation {other}"),
+                    }
+                );
+                quote! { lodatium_data::Rotation::#rotation }
+            });
+            quote! {
+                crate::generation::feature::features::template::TemplateEntry {
+                    weight: #weight,
+                    template: #template.to_string(),
+                    rotations: vec![#(#rotations),*],
+                }
+            }
+        });
+    let processors = match &config["processors"] {
+        Value::String(id) => quote! {
+            crate::generation::feature::features::template::TemplateProcessors::Named(#id.to_string())
+        },
+        processors => {
+            let list = processors.get("processors").unwrap_or(processors);
+            let json = if list.is_array() {
+                list.to_string()
+            } else {
+                "[]".to_string()
+            };
+            quote! {
+                crate::generation::feature::features::template::TemplateProcessors::Inline(
+                    crate::generation::structure::template::processor::parse_inline_processors(
+                        &serde_json::from_str::<Vec<serde_json::Value>>(#json).unwrap_or_default(),
+                    ),
+                )
+            }
+        }
+    };
+    quote! {
+        ConfiguredFeature::Template(crate::generation::feature::features::template::TemplateFeature {
+            templates: vec![#(#templates),*],
+            processors: #processors,
+        })
     }
 }
 
@@ -1400,8 +1493,43 @@ fn value_to_block_state_provider(v: &Value) -> TokenStream {
             }
         }
         "minecraft:rotated_block_provider" | "minecraft:rotated" => {
-            let state = value_to_block_state(&v["state"]);
-            quote! { BlockStateProvider::Pillar(PillarBlockStateProvider { state: #state }) }
+            if v["direction"].is_null() && v["state"]["type"].is_null() {
+                let state = value_to_block_state(&v["state"]);
+                return quote! { BlockStateProvider::Pillar(PillarBlockStateProvider { state: #state }) };
+            }
+            let source = value_to_block_state_provider(&v["state"]);
+            let direction = match v["direction"].as_str() {
+                Some(name) => {
+                    let direction = value_to_block_direction(name);
+                    quote! { Some(#direction) }
+                }
+                None => quote! { None },
+            };
+            quote! {
+                BlockStateProvider::Rotated(
+                    crate::generation::block_state_provider::RotatedBlockStateProvider {
+                        source: Box::new(#source),
+                        direction: #direction,
+                    },
+                )
+            }
+        }
+        "minecraft:random_block" => {
+            let tag = v["blocks"]
+                .as_str()
+                .and_then(|blocks| blocks.strip_prefix('#'))
+                .expect("random_block without a block tag");
+            let tag = format_ident!("{}", tag.to_uppercase().replace([':', '/'], "_"));
+            quote! {
+                BlockStateProvider::RandomBlock(
+                    lodatium_data::tag::Block::#tag
+                        .1
+                        .iter()
+                        .filter_map(|id| lodatium_data::BlockId::new(*id))
+                        .map(|id| id.to_block().default_state)
+                        .collect(),
+                )
+            }
         }
         "minecraft:noise_provider" | "minecraft:noise" => {
             let base = value_to_noise_base(v);
@@ -1502,14 +1630,11 @@ fn value_to_block_state_provider(v: &Value) -> TokenStream {
                 })
             }
         }
-        _ => {
-            // Default to air
-            quote! {
-                BlockStateProvider::Simple(SimpleStateProvider {
-                    state: lodatium_data::Block::AIR.default_state,
-                })
-            }
+        _ if v.is_string() => {
+            let state = value_to_block_state(v);
+            quote! { BlockStateProvider::Simple(SimpleStateProvider { state: #state }) }
         }
+        other => panic!("unknown block state provider: {other} in {v}"),
     }
 }
 
@@ -1670,11 +1795,11 @@ fn value_to_tree_feature(config: &Value) -> TokenStream {
     let foliage = value_to_block_state_provider(&config["foliage_provider"]);
     let foliage_placer = value_to_foliage_placer(&config["foliage_placer"]);
     let min_size = value_to_feature_size(&config["minimum_size"]);
-    let ignore_vines = config["ignore_vines"].as_bool().unwrap_or(true);
+    let ignore_vines = config["ignore_vines"].as_bool().unwrap_or(false);
     let below_trunk_provider = value_to_block_state_provider(&config["below_trunk_provider"]);
     let decorators: Vec<TokenStream> = config["decorators"]
         .as_array()
-        .map(|arr| arr.iter().filter_map(value_to_tree_decorator).collect())
+        .map(|arr| arr.iter().map(value_to_tree_decorator).collect())
         .unwrap_or_default();
     let root_placer = match config.get("root_placer") {
         Some(v) if !v.is_null() => {
@@ -2022,9 +2147,9 @@ fn value_to_feature_size(v: &Value) -> TokenStream {
 ///
 /// # Returns
 /// A `TokenStream` for the appropriate `TreeDecorator` variant; emits a `compile_error!` for unrecognised types.
-fn value_to_tree_decorator(v: &Value) -> Option<TokenStream> {
+fn value_to_tree_decorator(v: &Value) -> TokenStream {
     let type_str = v["type"].as_str().unwrap_or("");
-    Some(match type_str {
+    match type_str {
         "minecraft:trunk_vine" => quote! { TreeDecorator::TrunkVine(TrunkVineTreeDecorator) },
         "minecraft:leave_vine" => {
             let prob = v["probability"].as_f64().unwrap_or(0.0) as f32;
@@ -2116,12 +2241,24 @@ fn value_to_tree_decorator(v: &Value) -> Option<TokenStream> {
                 })
             }
         }
-        "minecraft:shelf_mushroom" => return None,
+        "minecraft:shelf_mushroom" => {
+            let probability = v["probability"]
+                .as_f64()
+                .expect("shelf_mushroom without a probability")
+                as f32;
+            quote! {
+                TreeDecorator::ShelfMushroom(
+                    crate::generation::feature::features::tree::decorator::shelf_mushroom::ShelfMushroomTreeDecorator {
+                        probability: #probability,
+                    },
+                )
+            }
+        }
         other => {
             let msg = format!("unknown tree decorator: {other}");
             quote! { compile_error!(#msg) }
         }
-    })
+    }
 }
 
 /// Converts an inline placed-feature JSON object into a `PlacedFeature` token stream.
@@ -2136,21 +2273,7 @@ fn value_to_inline_placed_feature(v: &Value) -> TokenStream {
         .unwrap_or(&[]);
     let placement: Vec<TokenStream> = placement_arr
         .iter()
-        .map(|modifier| {
-            // Limit this modifier to sculk growths. Coral uses it in a
-            // separate feature composition that is not generated here.
-            if modifier["type"] == "minecraft:random_chance"
-                && matches!(
-                    v["feature"]["to_place"]["id"].as_str(),
-                    Some("minecraft:sculk_catalyst" | "minecraft:sculk_shrieker")
-                )
-            {
-                let chance = modifier["chance"].as_f64().unwrap() as f32;
-                quote! { PlacementModifier::RandomChance(#chance) }
-            } else {
-                value_to_placement_modifier_cf(modifier)
-            }
-        })
+        .map(value_to_placement_modifier)
         .collect();
     quote! {
         PlacedFeature {
@@ -2204,122 +2327,5 @@ fn value_to_feature_ref(v: &Value) -> TokenStream {
             quote! { Feature::Inlined(Box::new(#cf)) }
         }
         _ => quote! { Feature::Named(lodatium_data::configured_feature::ConfiguredFeature::NoOp) },
-    }
-}
-
-// Placement modifier in context of configured_features (same as placed_feature but re-imported)
-/// Converts a placement-modifier JSON object into its `PlacementModifier` token stream within the configured-feature context.
-///
-/// # Arguments
-/// – `v` – a JSON object for one modifier entry, expected to contain a `"type"` field.
-///
-/// # Returns
-/// A `TokenStream` for the appropriate `PlacementModifier` variant; defaults to `PlacementModifier::Biome` for unrecognised types.
-fn value_to_placement_modifier_cf(v: &Value) -> TokenStream {
-    let type_str = v["type"].as_str().unwrap_or("");
-    match type_str {
-        "minecraft:biome" => quote! { PlacementModifier::Biome(BiomePlacementModifier) },
-        "minecraft:in_square" => quote! { PlacementModifier::InSquare(SquarePlacementModifier) },
-        "minecraft:fixed_placement" => {
-            let positions = v["positions"]
-                .as_array()
-                .map(|arr| {
-                    arr.iter()
-                        .map(|p| {
-                            let coords = p.as_array().unwrap();
-                            let x = coords[0].as_i64().unwrap_or(0) as i32;
-                            let y = coords[1].as_i64().unwrap_or(0) as i32;
-                            let z = coords[2].as_i64().unwrap_or(0) as i32;
-                            quote! { BlockPos::new(#x, #y, #z) }
-                        })
-                        .collect::<Vec<_>>()
-                })
-                .unwrap_or_default();
-            quote! { PlacementModifier::FixedPlacement(vec![#(#positions),*]) }
-        }
-        "minecraft:heightmap" => {
-            let hm = crate::placed_feature::value_to_height_map(
-                v["heightmap"].as_str().unwrap_or("MOTION_BLOCKING"),
-            );
-            quote! { PlacementModifier::Heightmap(HeightmapPlacementModifier { heightmap: #hm }) }
-        }
-        "minecraft:height_range" => {
-            let h = value_to_height_provider(&v["height"]);
-            quote! { PlacementModifier::HeightRange(HeightRangePlacementModifier { height: #h }) }
-        }
-        "minecraft:count" => {
-            let c = value_to_int_provider(&v["count"]);
-            quote! { PlacementModifier::Count(CountPlacementModifier { count: #c }) }
-        }
-        "minecraft:count_on_every_layer" => {
-            let c = value_to_int_provider(&v["count"]);
-            quote! { PlacementModifier::CountOnEveryLayer(CountOnEveryLayerPlacementModifier { count: #c }) }
-        }
-        "minecraft:rarity_filter" => {
-            let ch = v["chance"].as_u64().unwrap_or(1) as u32;
-            quote! { PlacementModifier::RarityFilter(RarityFilterPlacementModifier { chance: #ch }) }
-        }
-        "minecraft:block_predicate_filter" => {
-            let pred = value_to_block_predicate(&v["predicate"]);
-            quote! { PlacementModifier::BlockPredicateFilter(BlockFilterPlacementModifier { predicate: #pred }) }
-        }
-        "minecraft:surface_relative_threshold_filter" => {
-            let hm = crate::placed_feature::value_to_height_map(
-                v["heightmap"].as_str().unwrap_or("MOTION_BLOCKING"),
-            );
-            let mn = if v["min_inclusive"].is_number() {
-                let x = v["min_inclusive"].as_i64().unwrap() as i32;
-                quote! {Some(#x)}
-            } else {
-                quote! {None}
-            };
-            let mx = if v["max_inclusive"].is_number() {
-                let x = v["max_inclusive"].as_i64().unwrap() as i32;
-                quote! {Some(#x)}
-            } else {
-                quote! {None}
-            };
-            quote! { PlacementModifier::SurfaceRelativeThresholdFilter(SurfaceThresholdFilterPlacementModifier { heightmap: #hm, min_inclusive: #mn, max_inclusive: #mx }) }
-        }
-        "minecraft:surface_water_depth_filter" => {
-            let d = v["max_water_depth"].as_i64().unwrap_or(0) as i32;
-            quote! { PlacementModifier::SurfaceWaterDepthFilter(SurfaceWaterDepthFilterPlacementModifier { max_water_depth: #d }) }
-        }
-        "minecraft:random_offset" => {
-            let xz = value_to_int_provider(&v["xz_spread"]);
-            let y = value_to_int_provider(&v["y_spread"]);
-            quote! { PlacementModifier::Offset(OffsetPlacementModifier { x: #xz, y: #y, z: #xz }) }
-        }
-        "minecraft:offset" => {
-            let x = value_to_int_provider(&v["x"]);
-            let y = value_to_int_provider(&v["y"]);
-            let z = value_to_int_provider(&v["z"]);
-            quote! { PlacementModifier::Offset(OffsetPlacementModifier { x: #x, y: #y, z: #z }) }
-        }
-        "minecraft:noise_based_count" => {
-            let r = v["noise_to_count_ratio"].as_i64().unwrap_or(0) as i32;
-            let f = v["noise_factor"].as_f64().unwrap_or(1.0);
-            let o = v["noise_offset"].as_f64().unwrap_or(0.0);
-            quote! { PlacementModifier::NoiseBasedCount(NoiseBasedCountPlacementModifier { to_count_ratio: #r, factor: #f, offset: #o }) }
-        }
-        "minecraft:noise_threshold_count" => {
-            let l = v["noise_level"].as_f64().unwrap_or(0.0);
-            let b = v["below_noise"].as_i64().unwrap_or(0) as i32;
-            let a = v["above_noise"].as_i64().unwrap_or(0) as i32;
-            quote! { PlacementModifier::NoiseThresholdCount(NoiseThresholdCountPlacementModifier { noise_level: #l, below_noise: #b, above_noise: #a }) }
-        }
-        "minecraft:environment_scan" => {
-            let dir = value_to_block_direction(v["direction_of_search"].as_str().unwrap_or("down"));
-            let tc = value_to_block_predicate(&v["target_condition"]);
-            let asc = if v["allowed_search_condition"].is_object() {
-                let p = value_to_block_predicate(&v["allowed_search_condition"]);
-                quote! { Some(#p) }
-            } else {
-                quote! { None }
-            };
-            let steps = v["max_steps"].as_i64().unwrap_or(1) as i32;
-            quote! { PlacementModifier::EnvironmentScan(EnvironmentScanPlacementModifier { direction_of_search: #dir, target_condition: #tc, allowed_search_condition: #asc, max_steps: #steps }) }
-        }
-        _ => quote! { PlacementModifier::Biome(BiomePlacementModifier) },
     }
 }

@@ -1,4 +1,6 @@
-use lodatium_data::{Block, BlockDirection, BlockState};
+use std::mem::discriminant;
+
+use lodatium_data::{Block, BlockDirection, BlockState, BlockStateId};
 use lodatium_util::{
     DoublePerlinNoiseParametersCodec,
     math::{
@@ -26,6 +28,7 @@ pub enum BlockStateProvider {
     Rule(RuleBasedBlockStateProvider),
     RandomBlock(Vec<&'static BlockState>),
     Rotated(RotatedBlockStateProvider),
+    CopyProperties(Box<Self>),
 }
 
 impl BlockStateProvider {
@@ -51,6 +54,8 @@ impl BlockStateProvider {
                     .get_for_bonemeal(random, pos)
                     .map(|state| rotated(state, direction))
             }
+            // Without the replaced block there is nothing to copy.
+            Self::CopyProperties(source) => source.get_for_bonemeal(random, pos),
         }
     }
 
@@ -76,6 +81,10 @@ impl BlockStateProvider {
                 let state = provider.source.get_state_for_world(world, random, pos);
                 rotated(state, direction)
             }
+            Self::CopyProperties(source) => with_properties_of(
+                source.get_state_for_world(world, random, pos),
+                world.get_block_state_id(&pos),
+            ),
             Self::Rule(provider) => {
                 for rule in &provider.rules {
                     if rule.if_true.test_world(world, None, &pos) {
@@ -113,6 +122,10 @@ impl BlockStateProvider {
                 let state = provider.source.get(random, pos, chunk, block_registry);
                 rotated(state, direction)
             }
+            Self::CopyProperties(source) => with_properties_of(
+                source.get(random, pos, chunk, block_registry),
+                GenerationCache::get_block_state(chunk, &pos.0),
+            ),
         }
     }
 
@@ -139,6 +152,11 @@ impl BlockStateProvider {
         match self {
             Self::Rule(provider) => provider.get_optional(block_registry, chunk, random, pos),
             Self::RandomBlock(states) => random_state(states, random),
+            Self::CopyProperties(source) => source
+                .get_optional(block_registry, chunk, random, pos)
+                .map(|state| {
+                    with_properties_of(state, GenerationCache::get_block_state(chunk, &pos.0))
+                }),
             _ => Some(self.get(random, pos, chunk, block_registry)),
         }
     }
@@ -279,6 +297,38 @@ impl RotatedBlockStateProvider {
     fn direction(&self, random: &mut RandomGenerator) -> BlockDirection {
         self.direction.unwrap_or_else(|| random_direction(random))
     }
+}
+
+/// `BlockState.withPropertiesOf`: `state` with the values `from` has for the same properties.
+fn with_properties_of(state: &'static BlockState, from: BlockStateId) -> &'static BlockState {
+    let block = Block::from_id(state.id.to_block_id());
+    let Some(source) = Block::from_id(from.to_block_id()).properties(from) else {
+        return state;
+    };
+    let mut result = state;
+    for property in source.to_props() {
+        let Some(current) = block.properties(result.id) else {
+            break;
+        };
+        let mut props = current.to_props();
+        let Some(slot) = props
+            .iter_mut()
+            .find(|p| discriminant(*p) == discriminant(&property))
+        else {
+            continue;
+        };
+        *slot = property;
+        let candidate = block.from_properties(&props).to_state_id(block);
+        // A value this block's property does not take lands on another state.
+        if candidate.to_block_id() == block.id
+            && block
+                .properties(candidate)
+                .is_some_and(|set| set.to_props().contains(&property))
+        {
+            result = BlockState::from_id(candidate);
+        }
+    }
+    result
 }
 
 /// `None` for an empty set, which draws nothing.

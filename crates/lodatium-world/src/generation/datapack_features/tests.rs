@@ -1,9 +1,16 @@
+use lodatium_data::chunk::Biome;
 use lodatium_data::configured_feature::ConfiguredFeature as ConfiguredFeatureKey;
 use lodatium_data::dimension::Dimension;
+use lodatium_data::material_rule::{
+    MaterialCondition, MaterialRule, OVERWORLD, OVERWORLD_CAVES, OVERWORLD_FLOATING_ISLANDS,
+};
+use lodatium_data::noise_parameter::DoublePerlinNoiseParameters;
 use lodatium_data::placed_feature::PlacedFeature as PlacedFeatureKey;
-use lodatium_data::{Block, BlockDirection, BlockStateId};
+use lodatium_data::{Block, BlockDirection, BlockState, BlockStateId};
 use lodatium_util::math::position::BlockPos;
-use lodatium_util::random::{RandomGenerator, RandomImpl, xoroshiro128::Xoroshiro};
+use lodatium_util::random::{
+    RandomGenerator, RandomImpl, legacy_rand::LegacyRand, xoroshiro128::Xoroshiro,
+};
 use lodatium_util::world_seed::Seed;
 use serde_json::{Value, json};
 
@@ -14,10 +21,18 @@ use crate::generation::datapack_worldgen::{
     DatapackBiomeDef, DatapackWorldgenSnapshot, run_datapack_features_for_step,
     set_datapack_worldgen,
 };
-use crate::generation::feature::configured_features::{CONFIGURED_FEATURES, ConfiguredFeature};
+use crate::generation::feature::configured_features::{
+    CONFIGURED_FEATURES, ConfiguredFeature, with_configured_feature,
+};
+use crate::generation::feature::features::{
+    coral::coral_claw::CoralClawFeature, ice_spike::IceSpikeFeature,
+    tree::decorator::shelf_mushroom::ShelfMushroomTreeDecorator,
+};
+use crate::generation::feature::placed_features::with_placed_configured_feature;
 use crate::generation::get_world_gen;
 use crate::generation::proto_chunk::GenerationCache;
 use crate::generation::proto_chunk_test::stage_parity::TestBlockRegistry;
+use crate::generation::surface::NOISE_THRESHOLD_3D;
 
 const MIN_Y: i8 = -64;
 const HEIGHT: u16 = 384;
@@ -38,6 +53,12 @@ fn new_chunk_of_world(seed: u64) -> ProtoChunk {
 }
 
 fn fill(chunk: &mut ProtoChunk, ys: std::ops::RangeInclusive<i32>, block: &Block) {
+    fill_layers(chunk, ys, block);
+    // Features such as ores read the worldgen heightmaps.
+    chunk.snapshot_wg_heightmaps();
+}
+
+fn fill_layers(chunk: &mut ProtoChunk, ys: std::ops::RangeInclusive<i32>, block: &Block) {
     for y in ys {
         for x in 0..16 {
             for z in 0..16 {
@@ -49,8 +70,6 @@ fn fill(chunk: &mut ProtoChunk, ys: std::ops::RangeInclusive<i32>, block: &Block
             }
         }
     }
-    // Features such as ores read the worldgen heightmaps.
-    chunk.snapshot_wg_heightmaps();
 }
 
 fn blocks(chunk: &ProtoChunk) -> Vec<BlockStateId> {
@@ -178,6 +197,16 @@ fn multiface_growth_covers_the_allowed_ground() {
         .count();
     assert_eq!(spread, 1);
     assert_eq!(count(&chunk, &Block::GLOW_LICHEN), 2);
+    // Both are marked to take their shape when the chunk is promoted.
+    let mut lichen: Vec<i64> = [(8, 8), (7, 8), (9, 8), (8, 7), (8, 9)]
+        .into_iter()
+        .filter(|&(x, z)| state_at(&chunk, x, 64, z) == on_floor)
+        .map(|(x, z)| BlockPos::new(x, 64, z).as_long())
+        .collect();
+    lichen.sort_unstable();
+    let mut marked = chunk.post_processing.clone();
+    marked.sort_unstable();
+    assert_eq!(marked, lichen);
 }
 
 /// One distribution point three blocks along each axis from the origin, without noise.
@@ -273,17 +302,18 @@ fn geode_crack_ticks_the_fluids_beside_it() {
 /// Codegen gives the built-in geode no distribution point, so seeding its noise differently
 /// cannot change vanilla terrain: it places nothing either way.
 #[test]
-fn built_in_amethyst_geode_places_nothing() {
-    let mut chunk = new_chunk();
-    fill(&mut chunk, 0..=63, &Block::STONE);
-    let before = blocks(&chunk);
-    generate(
-        &CONFIGURED_FEATURES[&ConfiguredFeatureKey::AmethystGeode],
-        &mut chunk,
-        BlockPos::new(4, 30, 4),
-    );
-    assert_eq!(blocks(&chunk), before);
-    assert!(chunk.fluid_ticks.is_empty());
+fn built_in_geode_reads_its_block_tags() {
+    let geode = &CONFIGURED_FEATURES[&ConfiguredFeatureKey::AmethystGeode];
+    let grown = |ground: &Block| {
+        let mut chunk = new_chunk();
+        fill(&mut chunk, 0..=63, ground);
+        generate(geode, &mut chunk, BlockPos::new(4, 30, 4));
+        chunk
+    };
+    assert!(count(&grown(&Block::STONE), &Block::AMETHYST_BLOCK) > 0);
+    // `geode_invalid_blocks` has water, `features_cannot_replace` has bedrock.
+    assert_eq!(count(&grown(&Block::WATER), &Block::AMETHYST_BLOCK), 0);
+    assert_eq!(count(&grown(&Block::BEDROCK), &Block::BEDROCK), 64 * 256);
 }
 
 #[test]
@@ -308,6 +338,8 @@ fn fallen_tree_lays_a_stump_and_a_log() {
         }}
     }));
     assert!(generate(&feature, &mut chunk, BlockPos::new(8, 64, 8)));
+    // Only what is above a log when it is placed gets marked, here the stone over the stump.
+    assert_eq!(chunk.post_processing, [BlockPos::new(8, 65, 8).as_long()]);
     let log =
         |axis: &str| state(&json!({"id": "minecraft:birch_log", "properties": {"axis": axis}}));
     assert_eq!(state_at(&chunk, 8, 64, 8), log("y"));
@@ -654,66 +686,395 @@ fn every_vanilla_feature_decodes() {
     assert!(failures.is_empty(), "{}", failures.join("\n"));
 }
 
+type Scaffold = (BlockPos, &'static [(i32, i32, &'static Block)]);
+
+/// Grounds for placing any vanilla feature: solid layers from a bottom to a top y, and an origin.
+const SCAFFOLDS: [Scaffold; 9] = [
+    (
+        BlockPos::new(8, 64, 8),
+        &[
+            (40, 61, &Block::DIRT),
+            (62, 62, &Block::GRASS_BLOCK),
+            (63, 63, &Block::SNOW_BLOCK),
+        ],
+    ),
+    (
+        BlockPos::new(8, 64, 8),
+        &[(40, 62, &Block::DIRT), (63, 63, &Block::MYCELIUM)],
+    ),
+    (
+        BlockPos::new(8, 64, 8),
+        &[(40, 62, &Block::DIRT), (63, 63, &Block::GRASS_BLOCK)],
+    ),
+    (BlockPos::new(8, 64, 8), &[(40, 63, &Block::SAND)]),
+    (
+        BlockPos::new(8, 41, 8),
+        &[(30, 40, &Block::SAND), (41, 63, &Block::WATER)],
+    ),
+    (
+        BlockPos::new(8, 30, 8),
+        &[(10, 29, &Block::STONE), (41, 60, &Block::STONE)],
+    ),
+    (
+        BlockPos::new(8, 30, 8),
+        &[(10, 29, &Block::NETHERRACK), (41, 60, &Block::NETHERRACK)],
+    ),
+    (BlockPos::new(8, 30, 8), &[(10, 50, &Block::PACKED_ICE)]),
+    (BlockPos::new(8, 30, 8), &[(10, 50, &Block::STONE)]),
+];
+
+fn layer_blocks(chunk: &ProtoChunk) -> Vec<BlockStateId> {
+    let mut states = Vec::with_capacity(96 * 256);
+    for y in 0..96 {
+        for x in 0..16 {
+            for z in 0..16 {
+                let pos = BlockPos::new(x, y, z);
+                states.push(GenerationCache::get_block_state(chunk, &pos.0));
+            }
+        }
+    }
+    states
+}
+
+/// What a feature did on a scaffold: its result, the blocks, the marks and the next random draw.
+fn outcome(
+    feature: &ConfiguredFeature,
+    world_gen: &crate::generation::generator::WorldGenerator,
+    (origin, layers): Scaffold,
+) -> (bool, Vec<BlockStateId>, Vec<i64>, i32) {
+    let mut chunk = ProtoChunk::new(0, 0, world_gen);
+    for &(bottom, top, block) in layers {
+        fill_layers(&mut chunk, bottom..=top, block);
+    }
+    chunk.snapshot_wg_heightmaps();
+    let mut random = RandomGenerator::Xoroshiro(Xoroshiro::from_seed(1234));
+    let placed = feature.generate(
+        &mut chunk,
+        &TestBlockRegistry,
+        MIN_Y,
+        HEIGHT,
+        PlacedFeatureKey::Acacia,
+        &mut random,
+        origin,
+    );
+    let blocks = layer_blocks(&chunk);
+    (
+        placed,
+        blocks,
+        chunk.post_processing.clone(),
+        random.next_bounded_i32(1 << 30),
+    )
+}
+
+/// The generated tables and the runtime decoder read the same files, so they must agree.
 #[test]
-fn decoded_vanilla_features_match_the_generated_ones() {
-    let vanilla = vanilla_worldgen("feature");
-    let cases: [(&str, ConfiguredFeatureKey, &Block, BlockPos); 4] = [
-        (
-            "minecraft:oak",
-            ConfiguredFeatureKey::Oak,
-            &Block::GRASS_BLOCK,
-            BlockPos::new(8, 64, 8),
-        ),
-        (
-            "minecraft:ore_iron",
-            ConfiguredFeatureKey::OreIron,
-            &Block::STONE,
-            BlockPos::new(8, 30, 8),
-        ),
-        (
-            "minecraft:disk_sand",
-            ConfiguredFeatureKey::DiskSand,
-            &Block::DIRT,
-            BlockPos::new(8, 63, 8),
-        ),
-        (
-            "minecraft:moss_patch",
-            ConfiguredFeatureKey::MossPatch,
-            &Block::STONE,
-            BlockPos::new(8, 64, 8),
-        ),
-    ];
-    for (id, key, ground, pos) in cases {
-        let (_, json) = vanilla.iter().find(|(name, _)| name == id).unwrap();
-        let mut base = new_chunk();
-        fill(&mut base, 0..=63, ground);
-        let before = blocks(&base);
-
-        let mut decoded = new_chunk();
-        fill(&mut decoded, 0..=63, ground);
-        let decoded_result = generate(&decode(json), &mut decoded, pos);
-
-        let mut generated = new_chunk();
-        fill(&mut generated, 0..=63, ground);
-        let generated_result = generate(&CONFIGURED_FEATURES[&key], &mut generated, pos);
-
-        assert_eq!(decoded_result, generated_result, "{id}");
-        assert!(blocks(&generated) != before, "{id} placed nothing");
-        assert!(blocks(&decoded) == blocks(&generated), "{id} differs");
+fn every_built_in_feature_places_what_its_definition_says() {
+    let world_gen = get_world_gen(
+        Seed(1),
+        Dimension::OVERWORLD,
+        false,
+        Vec::new(),
+        String::new(),
+    );
+    let empty: Vec<_> = SCAFFOLDS
+        .iter()
+        .map(|&(_, layers)| {
+            let mut chunk = ProtoChunk::new(0, 0, &world_gen);
+            for &(bottom, top, block) in layers {
+                fill_layers(&mut chunk, bottom..=top, block);
+            }
+            layer_blocks(&chunk)
+        })
+        .collect();
+    let mut differing = Vec::new();
+    let mut placing = std::collections::HashSet::new();
+    for (id, json) in vanilla_worldgen("feature") {
+        let key = ConfiguredFeatureKey::from_name(&id).unwrap();
+        let generated = &CONFIGURED_FEATURES[&key];
+        let decoded = decode(&json);
+        for (index, scaffold) in SCAFFOLDS.into_iter().enumerate() {
+            let built_in = outcome(generated, &world_gen, scaffold);
+            if built_in.1 != empty[index] {
+                placing.insert(id.clone());
+            }
+            if built_in != outcome(&decoded, &world_gen, scaffold) {
+                differing.push(format!("{id} on scaffold {index}"));
+            }
+        }
+    }
+    assert!(differing.is_empty(), "{}", differing.join("\n"));
+    // Each of these placed nothing, or not all of its blocks, when codegen misread it.
+    for id in [
+        "amethyst_geode",
+        "desert_well",
+        "ice_cave_ore_iron",
+        "sulfur_spring",
+        "warm_ocean_vegetation",
+    ] {
+        assert!(placing.contains(&format!("minecraft:{id}")), "{id}");
     }
 }
 
-/// The generated amethyst geode cannot be the reference: codegen gives it zero distribution points
-/// where the JSON leaves the default, so it places nothing.
+fn legacy_random(seed: u64) -> RandomGenerator {
+    RandomGenerator::Legacy(LegacyRand::from_seed(seed))
+}
+
+/// Expected values come from `SpikeFeature.place` run on `java.util.Random`.
 #[test]
-fn decoded_amethyst_geode_uses_the_vanilla_defaults() {
-    let vanilla = vanilla_worldgen("feature");
-    let (_, json) = vanilla
-        .iter()
-        .find(|(name, _)| name == "minecraft:amethyst_geode")
-        .unwrap();
+fn ice_spike_draws_for_the_edge_only_inside_the_circle() {
+    for (seed, blocks, next) in [(1, 14, 998_473), (2, 134, 992_256)] {
+        let mut chunk = new_chunk();
+        fill(&mut chunk, 0..=40, &Block::SNOW_BLOCK);
+        let mut random = legacy_random(seed);
+        assert!(IceSpikeFeature::generate(
+            &mut chunk,
+            MIN_Y,
+            HEIGHT,
+            PlacedFeatureKey::IceSpike,
+            &mut random,
+            BlockPos::new(8, 41, 8),
+        ));
+        let above = (41..96)
+            .flat_map(|y| (0..256).map(move |column| (column % 16, y, column / 16)))
+            .filter(|&(x, y, z)| block_at(&chunk, x, y, z) == &Block::PACKED_ICE)
+            .count();
+        assert_eq!(
+            (above, random.next_bounded_i32(1_000_000)),
+            (blocks, next),
+            "{seed}"
+        );
+    }
+}
+
+/// Expected values come from `CoralClawFeature.place` run on `java.util.Random`.
+#[test]
+fn coral_claw_picks_the_side_direction_like_java() {
     let mut chunk = new_chunk();
-    fill(&mut chunk, 0..=63, &Block::STONE);
-    assert!(generate(&decode(json), &mut chunk, BlockPos::new(4, 30, 4)));
-    assert!(count(&chunk, &Block::AMETHYST_BLOCK) > 0);
+    let mut random = legacy_random(3);
+    let mut pieces = Vec::new();
+    CoralClawFeature::grow(
+        &mut chunk,
+        &mut random,
+        BlockPos::new(8, 64, 8),
+        |_, _, p| {
+            pieces.push((p.0.x, p.0.y, p.0.z));
+            true
+        },
+    );
+    assert_eq!(
+        pieces,
+        [
+            (8, 64, 8),
+            (9, 65, 8),
+            (9, 66, 9),
+            (9, 66, 10),
+            (9, 67, 11),
+            (7, 65, 8),
+            (6, 65, 8),
+            (6, 66, 9),
+            (6, 67, 10),
+            (6, 68, 11),
+            (6, 68, 12),
+            (6, 68, 13),
+            (8, 64, 9),
+            (8, 64, 10),
+            (8, 65, 11),
+            (8, 66, 12),
+            (8, 66, 13),
+        ]
+    );
+    assert_eq!(random.next_bounded_i32(1_000_000), 264_795);
+}
+
+#[test]
+fn root_system_wants_level_ground_and_grows_through_cave_air() {
+    let feature = decode(&json!({
+        "type": "minecraft:root_system",
+        "feature": {"feature": {"type": "minecraft:simple_block",
+            "to_place": "minecraft:gold_block"}, "placement": []},
+        "required_vertical_space_for_tree": 1, "level_test_distance": 3,
+        "max_level_deviation": 1, "root_radius": 1, "root_replaceable": [],
+        "root_state_provider": "minecraft:dirt", "root_placement_attempts": 1,
+        "root_column_max_height": 30, "hanging_root_radius": 1,
+        "hanging_roots_vertical_span": 1, "hanging_root_state_provider": "minecraft:dirt",
+        "hanging_root_placement_attempts": 1, "allowed_vertical_water_for_tree": 1,
+        "allowed_tree_position": {"type": "minecraft:matching_blocks", "blocks": "minecraft:air"}
+    }));
+    let grown = |pit: bool| {
+        let mut chunk = new_chunk();
+        fill(&mut chunk, 0..=63, &Block::STONE);
+        let mut set = |x, y, block: &Block| {
+            let pos = BlockPos::new(x, y, 8);
+            GenerationCache::set_block_state(&mut chunk, &pos.0, block.default_state);
+        };
+        set(8, 60, &Block::AIR);
+        set(8, 65, &Block::CAVE_AIR);
+        if pit {
+            set(11, 63, &Block::AIR);
+        }
+        chunk.snapshot_wg_heightmaps();
+        generate(&feature, &mut chunk, BlockPos::new(8, 60, 8));
+        count(&chunk, &Block::GOLD_BLOCK)
+    };
+    assert_eq!(grown(false), 1);
+    assert_eq!(grown(true), 0);
+}
+
+#[test]
+fn shelf_mushrooms_follow_the_log() {
+    let decorator = ShelfMushroomTreeDecorator { probability: 1.0 };
+    let decorate = |logs: &[BlockPos], seed| {
+        let mut chunk = new_chunk();
+        let mut decorations = Vec::new();
+        decorator.generate(&mut chunk, &mut legacy_random(seed), logs, &mut decorations);
+        assert_eq!(count(&chunk, &Block::SHELF_MUSHROOM), decorations.len());
+        decorations
+    };
+    let fallen: Vec<_> = (4..=11).map(|x| BlockPos::new(x, 64, 8)).collect();
+    let standing: Vec<_> = (64..=72).map(|y| BlockPos::new(8, y, 8)).collect();
+    let (mut on_fallen, mut on_standing) = (0, 0);
+    for seed in 0..20 {
+        let mushrooms = decorate(&fallen, seed);
+        on_fallen += mushrooms.len();
+        assert!(mushrooms.iter().all(|p| p.0.z == 7 || p.0.z == 9));
+        assert!(mushrooms.iter().all(|a| {
+            mushrooms
+                .iter()
+                .all(|b| (a.0.x - b.0.x).abs() + (a.0.z - b.0.z).abs() != 1)
+        }));
+        let mushrooms = decorate(&standing, seed);
+        on_standing += mushrooms.len();
+        assert!(mushrooms.iter().all(|p| (65..=68).contains(&p.0.y)));
+        assert!(mushrooms.iter().all(|p| !mushrooms.contains(&p.down())));
+    }
+    assert!(on_fallen > 0 && on_standing > 0);
+}
+
+#[test]
+fn matching_biomes_tests_the_biome_at_the_block() {
+    let placed_block = |biomes: Value| {
+        let mut chunk = new_chunk();
+        let feature = decode(&json!({"type": "minecraft:simple_block", "to_place": {
+            "type": "minecraft:rule_based_state_provider",
+            "fallback": "minecraft:stone",
+            "rules": [{
+                "if_true": {"type": "minecraft:matching_biomes", "biomes": biomes},
+                "then": "minecraft:gold_block"
+            }]
+        }}));
+        assert!(generate(&feature, &mut chunk, BlockPos::new(8, 64, 8)));
+        block_at(&chunk, 8, 64, 8)
+    };
+    let here = GenerationCache::get_biome_id_for_terrain_gen(&new_chunk(), 8, 64, 8);
+    let here = Biome::from_id(here).unwrap().registry_id;
+    let elsewhere = if here == "desert" { "plains" } else { "desert" };
+    assert_eq!(placed_block(json!(here)), &Block::GOLD_BLOCK);
+    assert_eq!(placed_block(json!([elsewhere])), &Block::STONE);
+}
+
+#[test]
+fn copy_properties_keeps_what_the_new_block_takes() {
+    let replaced = |existing: Value, source: &str| {
+        let mut chunk = new_chunk();
+        let pos = BlockPos::new(8, 64, 8);
+        let existing = BlockState::from_id(state(&existing));
+        GenerationCache::set_block_state(&mut chunk, &pos.0, existing);
+        let feature = decode(&json!({"type": "minecraft:simple_block", "to_place":
+            {"type": "minecraft:copy_properties", "source": source}}));
+        assert!(generate(&feature, &mut chunk, pos));
+        state_at(&chunk, 8, 64, 8)
+    };
+    assert_eq!(
+        replaced(
+            json!({"id": "minecraft:oak_log", "properties": {"axis": "x"}}),
+            "minecraft:spruce_log"
+        ),
+        state(&json!({"id": "minecraft:spruce_log", "properties": {"axis": "x"}}))
+    );
+    // A furnace cannot face up, so it keeps its own facing.
+    assert_eq!(
+        replaced(
+            json!({"id": "minecraft:end_rod", "properties": {"facing": "up"}}),
+            "minecraft:furnace"
+        ),
+        Block::FURNACE.default_state.id
+    );
+}
+
+#[test]
+fn end_spike_aims_its_crystal() {
+    let feature = decode(&json!({
+        "type": "minecraft:end_spike", "crystal_beam_target": [1, 2, 3],
+        "spikes": [{"centerX": 8, "centerZ": 8, "radius": 2, "height": 70}]
+    }));
+    let mut chunk = new_chunk();
+    generate(&feature, &mut chunk, BlockPos::new(8, 64, 8));
+    let entities = chunk.take_pending_structure_entities();
+    assert_eq!(
+        entities[0].get_int_array("beam_target"),
+        Some([1, 2, 3].as_slice())
+    );
+}
+
+#[test]
+fn pack_override_reaches_code_outside_generation() {
+    let mut snapshot = DatapackWorldgenSnapshot::default();
+    snapshot.configured_features.insert(
+        "minecraft:oak".to_owned(),
+        json!({"type": "minecraft:simple_block", "to_place": "minecraft:gold_block"}),
+    );
+    set_datapack_worldgen(snapshot);
+    let mut chunk = new_chunk();
+    let mut place =
+        |feature: &ConfiguredFeature, x| generate(feature, &mut chunk, BlockPos::new(x, 64, 8));
+    assert_eq!(
+        with_configured_feature(ConfiguredFeatureKey::Oak, |f| place(f, 4)),
+        Some(true)
+    );
+    assert_eq!(
+        with_placed_configured_feature(PlacedFeatureKey::Oak, |f| place(f, 12)),
+        Some(true)
+    );
+    assert_eq!(count(&chunk, &Block::GOLD_BLOCK), 2);
+}
+
+fn noise_thresholds(rule: &MaterialRule, ids: &mut Vec<usize>) {
+    fn condition(test: &MaterialCondition, ids: &mut Vec<usize>) {
+        match test {
+            MaterialCondition::NoiseThreshold(threshold) => ids.push(threshold.noise.id),
+            MaterialCondition::Not(not) => condition(not.invert, ids),
+            _ => {}
+        }
+    }
+    match rule {
+        MaterialRule::Sequence(rules) => {
+            rules.sequence.iter().for_each(|r| noise_thresholds(r, ids));
+        }
+        MaterialRule::Condition(rule) => {
+            condition(&rule.if_true, ids);
+            noise_thresholds(rule.then_run, ids);
+        }
+        _ => {}
+    }
+}
+
+#[test]
+fn generated_cave_band_noises_vary_with_height() {
+    let mut ids = Vec::new();
+    for rule in [&OVERWORLD, &OVERWORLD_CAVES, &OVERWORLD_FLOATING_ISLANDS] {
+        noise_thresholds(rule, &mut ids);
+    }
+    let bands = [
+        DoublePerlinNoiseParameters::ICE_CAVE_GRADIENT.id,
+        DoublePerlinNoiseParameters::SULFUR_CAVE_GRADIENT.id,
+    ];
+    for band in bands {
+        assert!(ids.contains(&(band | NOISE_THRESHOLD_3D)));
+        assert!(!ids.contains(&band));
+    }
+    assert!(
+        ids.iter()
+            .filter(|&id| id & NOISE_THRESHOLD_3D != 0)
+            .all(|id| bands.contains(&(id & !NOISE_THRESHOLD_3D)))
+    );
 }

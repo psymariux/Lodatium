@@ -2,7 +2,7 @@ use lodatium_data::configured_feature::ConfiguredFeature as FeatureKey;
 use lodatium_data::placed_feature::PlacedFeature;
 use lodatium_data::{Block, BlockId};
 use lodatium_util::random::{RandomGenerator, xoroshiro128::Xoroshiro};
-use lodatium_world::generation::feature::configured_features::CONFIGURED_FEATURES;
+use lodatium_world::generation::feature::configured_features::with_configured_feature;
 use lodatium_world::generation::height_limit::HeightLimitView;
 
 use crate::block::{BlockBehaviour, BlockMetadata, BonemealArgs};
@@ -36,9 +36,6 @@ impl BlockBehaviour for BonemealableFeaturePlacerBlock {
                 PlacedFeature::LushCavesVegetation,
             )
         };
-        let Some(feature) = CONFIGURED_FEATURES.get(&key) else {
-            return;
-        };
         let portal = args.world.level.world_portal.load_full();
         let Some(portal) = portal.as_ref() else {
             return;
@@ -47,15 +44,17 @@ impl BlockBehaviour for BonemealableFeaturePlacerBlock {
         let mut cache = WorldGenerationCache::new(args.world.clone(), &origin);
         let mut random = RandomGenerator::Xoroshiro(Xoroshiro::from_seed(rand::random()));
         let (min_y, height) = (cache.bottom_y(), cache.height());
-        feature.generate(
-            &mut cache,
-            &**portal,
-            min_y,
-            height,
-            placed,
-            &mut random,
-            origin,
-        );
+        with_configured_feature(key, |feature| {
+            feature.generate(
+                &mut cache,
+                &**portal,
+                min_y,
+                height,
+                placed,
+                &mut random,
+                origin,
+            )
+        });
         cache.apply();
     }
 }

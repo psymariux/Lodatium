@@ -80,12 +80,27 @@ use super::features::{
     weighted_random_selector::WeightedRandomFeature,
 };
 use super::placed_features::PlacedFeature;
+use crate::generation::datapack_features::{self, Override};
+use crate::generation::datapack_worldgen::has_datapack_worldgen;
 use crate::generation::proto_chunk::GenerationCache;
 use crate::world::WorldPortalExt;
 
 pub static CONFIGURED_FEATURES: LazyLock<
     HashMap<lodatium_data::configured_feature::ConfiguredFeature, ConfiguredFeature>,
 > = LazyLock::new(build_configured_features);
+
+/// Runs `use_it` on the configured feature `key` names, as the loaded data packs define it.
+pub fn with_configured_feature<R>(
+    key: lodatium_data::configured_feature::ConfiguredFeature,
+    use_it: impl FnOnce(&ConfiguredFeature) -> R,
+) -> Option<R> {
+    let replacement = if has_datapack_worldgen() {
+        datapack_features::configured_override(key)
+    } else {
+        Override::Unchanged
+    };
+    replacement.apply(CONFIGURED_FEATURES.get(&key)).map(use_it)
+}
 
 pub static BONE_MEAL_FEATURES: LazyLock<
     HashSet<lodatium_data::configured_feature::ConfiguredFeature>,

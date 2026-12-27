@@ -103,11 +103,11 @@ fn grow<T: GenerationCache>(
                 let dz = zo.abs() as f32 - 0.25f32;
 
                 let in_sphere = (xo == 0 && zo == 0) || (dx * dx + dz * dz <= scale * scale);
-                let edge_ok =
-                    (xo != -new_width && xo != new_width && zo != -new_width && zo != new_width)
-                        || (random.next_f32() <= 0.75f32);
+                let edge =
+                    xo == -new_width || xo == new_width || zo == -new_width || zo == new_width;
 
-                if in_sphere && edge_ok {
+                // Only positions inside the circle draw for the edge.
+                if in_sphere && (!edge || random.next_f32() <= 0.75f32) {
                     // Grow upward
                     let place_pos = origin.add(&Vector3::new(xo, y_off, zo));
                     if is_air(GenerationCache::get_block_state(chunk, &place_pos))
