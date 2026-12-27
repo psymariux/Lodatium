@@ -1,5 +1,7 @@
 use std::mem::discriminant;
+use std::sync::{Arc, LazyLock};
 
+use dashmap::DashMap;
 use lodatium_data::{Block, BlockDirection, BlockState, BlockStateId};
 use lodatium_util::{
     DoublePerlinNoiseParametersCodec,
@@ -381,12 +383,7 @@ pub struct DualNoiseBlockStateProvider {
 impl DualNoiseBlockStateProvider {
     #[must_use]
     pub fn get(&self, pos: BlockPos) -> &'static BlockState {
-        let sampler = DoublePerlinNoiseSampler::new(
-            &mut RandomGenerator::Legacy(LegacyRand::from_seed(self.base.base.seed as u64)),
-            self.slow_noise.first_octave,
-            &self.slow_noise.amplitudes,
-            false,
-        );
+        let sampler = provider_noise(self.base.base.seed, &self.slow_noise);
         let slow_noise =
             self.get_slow_noise(pos.0.x as f64, pos.0.y as f64, pos.0.z as f64, &sampler);
         let mapped = clamped_map(
@@ -445,6 +442,32 @@ impl SimpleStateProvider {
     }
 }
 
+type NoiseKey = (i64, i32, Vec<u64>);
+
+/// The noise of a state provider. Java builds it once with the provider, and building it costs far
+/// more than sampling it.
+fn provider_noise(
+    seed: i64,
+    noise: &DoublePerlinNoiseParametersCodec,
+) -> Arc<DoublePerlinNoiseSampler> {
+    static NOISES: LazyLock<DashMap<NoiseKey, Arc<DoublePerlinNoiseSampler>>> =
+        LazyLock::new(DashMap::new);
+    let amplitudes = noise.amplitudes.iter().map(|value| value.to_bits());
+    let key = (seed, noise.first_octave, amplitudes.collect());
+    if let Some(sampler) = NOISES.get(&key) {
+        return sampler.clone();
+    }
+    let build = || {
+        Arc::new(DoublePerlinNoiseSampler::new(
+            &mut RandomGenerator::Legacy(LegacyRand::from_seed(seed as u64)),
+            noise.first_octave,
+            &noise.amplitudes,
+            false,
+        ))
+    };
+    NOISES.entry(key).or_insert_with(build).clone()
+}
+
 pub struct NoiseBlockStateProviderBase {
     pub seed: i64,
     pub noise: DoublePerlinNoiseParametersCodec,
@@ -454,12 +477,7 @@ pub struct NoiseBlockStateProviderBase {
 impl NoiseBlockStateProviderBase {
     #[must_use]
     pub fn get_noise(&self, pos: BlockPos) -> f64 {
-        let sampler = DoublePerlinNoiseSampler::new(
-            &mut RandomGenerator::Legacy(LegacyRand::from_seed(self.seed as u64)),
-            self.noise.first_octave,
-            &self.noise.amplitudes,
-            false,
-        );
+        let sampler = provider_noise(self.seed, &self.noise);
         f64::from(sampler.sample(
             pos.0.x as f64 * f64::from(self.scale),
             pos.0.y as f64 * f64::from(self.scale),
