@@ -1,3 +1,4 @@
+use std::collections::{HashMap, HashSet, VecDeque};
 use std::sync::Arc;
 
 use lodatium_data::BlockStateId;
@@ -272,6 +273,15 @@ impl BlockBehaviour for RedstoneWireBlock {
 }
 
 pub fn update_power_strength(world: &Arc<World>, pos: &BlockPos) {
+    if world
+        .server
+        .upgrade()
+        .is_some_and(|server| server.is_feature_enabled("minecraft:redstone_experiments"))
+    {
+        experimental_update_power_strength(world, pos);
+        return;
+    }
+
     let (block, state) = world.get_block_and_state(pos);
     if block != &Block::REDSTONE_WIRE {
         return;
@@ -294,6 +304,157 @@ pub fn update_power_strength(world: &Arc<World>, pos: &BlockPos) {
 
         for block_pos in to_update {
             update_neighbors_at(world, &block_pos, &Block::REDSTONE_WIRE);
+        }
+    }
+}
+
+/// Vanilla JE 26.4 `redstone_experiments` wire evaluator (`ExperimentalRedstoneWireEvaluator`):
+/// evaluates the entire connected redstone dust component iteratively using two-phase BFS +
+/// highest-power bucket propagation, writes only changed wire states, and emits deduplicated
+/// orientation-independent neighbor updates to non-wire blocks.
+fn experimental_update_power_strength(world: &Arc<World>, origin: &BlockPos) {
+    const MAX_NETWORK_WIRES: usize = 4096;
+
+    let mut seed_wires: Vec<BlockPos> = Vec::new();
+    if world.get_block(origin) == &Block::REDSTONE_WIRE {
+        seed_wires.push(*origin);
+    } else {
+        // Wire was removed or replaced: collect immediately connected neighbor wires.
+        collect_connected_wire_neighbors(world, origin, &mut seed_wires);
+    }
+    if seed_wires.is_empty() {
+        return;
+    }
+
+    // Phase 1: discover the connected component of redstone wires (bounded so pathological
+    // worlds cannot hang a tick) and snapshot each wire's current power and external block signal.
+    let mut visited: HashSet<BlockPos> = HashSet::new();
+    let mut queue: VecDeque<BlockPos> = VecDeque::new();
+    let mut old_power: HashMap<BlockPos, (RedstoneWireProperties, u8)> = HashMap::new();
+    let mut computed_power: HashMap<BlockPos, u8> = HashMap::new();
+    let mut adjacency: HashMap<BlockPos, Vec<BlockPos>> = HashMap::new();
+    let mut buckets: [Vec<BlockPos>; 16] = std::array::from_fn(|_| Vec::new());
+
+    for seed in seed_wires {
+        if visited.insert(seed) {
+            queue.push_back(seed);
+        }
+    }
+
+    let mut scratch_neighbors = Vec::with_capacity(8);
+    while let Some(pos) = queue.pop_front() {
+        let (block, state) = world.get_block_and_state(&pos);
+        if block != &Block::REDSTONE_WIRE {
+            continue;
+        }
+        let props = RedstoneWireProperties::from_state_id(state.id);
+        let ext_signal = get_block_signal(world, &pos).min(15);
+        old_power.insert(pos, (props, props.power));
+        computed_power.insert(pos, ext_signal);
+        if ext_signal > 0 {
+            buckets[usize::from(ext_signal)].push(pos);
+        }
+
+        scratch_neighbors.clear();
+        collect_connected_wire_neighbors(world, &pos, &mut scratch_neighbors);
+        if visited.len() < MAX_NETWORK_WIRES {
+            for &neighbor in &scratch_neighbors {
+                if visited.insert(neighbor) && visited.len() <= MAX_NETWORK_WIRES {
+                    queue.push_back(neighbor);
+                }
+            }
+        }
+        adjacency.insert(pos, scratch_neighbors.clone());
+    }
+
+    // Phase 2: highest-power-first bucketed Dijkstra propagation (orientation-independent).
+    for level in (2..=15).rev() {
+        let mut idx = 0;
+        while idx < buckets[level].len() {
+            let pos = buckets[level][idx];
+            idx += 1;
+            let current = computed_power.get(&pos).copied().unwrap_or(0);
+            if usize::from(current) != level {
+                continue;
+            }
+            let next_level = (level - 1) as u8;
+            if let Some(neighbors) = adjacency.get(&pos) {
+                for &neighbor in neighbors {
+                    let Some(entry) = computed_power.get_mut(&neighbor) else {
+                        continue;
+                    };
+                    if next_level > *entry {
+                        *entry = next_level;
+                        buckets[usize::from(next_level)].push(neighbor);
+                    }
+                }
+            }
+        }
+    }
+
+    // Phase 3: apply changed wire states in deterministic spatial order, then emit deduplicated
+    // neighbor updates to surrounding non-wire blocks (matching vanilla's canonical orientation
+    // update order without triggering cascading recursive wire re-evaluations).
+    let mut changed_wires: Vec<(BlockPos, RedstoneWireProperties)> = Vec::new();
+    for (pos, (mut props, prev_power)) in old_power {
+        let new_power = computed_power.get(&pos).copied().unwrap_or(0);
+        if new_power != prev_power {
+            props.power = new_power;
+            changed_wires.push((pos, props));
+        }
+    }
+    changed_wires.sort_unstable_by_key(|(p, _)| (p.0.x, p.0.y, p.0.z));
+
+    for &(pos, props) in &changed_wires {
+        world.set_block_state(
+            &pos,
+            props.to_state_id(&Block::REDSTONE_WIRE),
+            BlockFlags::NOTIFY_LISTENERS,
+        );
+    }
+
+    let mut notified: HashSet<BlockPos> = HashSet::new();
+    for &(wire_pos, _) in &changed_wires {
+        // Direct neighbors of the changed wire + indirect neighbors through solid blocks
+        // (strongly powered blocks adjacent to the wire).
+        for dir in BlockDirection::update_order() {
+            let neighbor = wire_pos.offset(dir.to_offset());
+            if world.get_block(&neighbor) != &Block::REDSTONE_WIRE && notified.insert(neighbor) {
+                world.update_neighbor(&neighbor, &Block::REDSTONE_WIRE);
+            }
+            for dir2 in BlockDirection::update_order() {
+                let indirect = neighbor.offset(dir2.to_offset());
+                if world.get_block(&indirect) != &Block::REDSTONE_WIRE && notified.insert(indirect)
+                {
+                    world.update_neighbor(&indirect, &Block::REDSTONE_WIRE);
+                }
+            }
+        }
+    }
+}
+
+fn collect_connected_wire_neighbors(world: &World, pos: &BlockPos, out: &mut Vec<BlockPos>) {
+    let up_pos = pos.up();
+    let is_up_conductor = world.get_block_state(&up_pos).is_solid_block();
+
+    for direction in BlockDirection::horizontal() {
+        let neighbor_pos = pos.offset(direction.to_offset());
+        let (neighbor_block, neighbor_state) = world.get_block_and_state(&neighbor_pos);
+
+        if neighbor_block == &Block::REDSTONE_WIRE {
+            out.push(neighbor_pos);
+        }
+
+        if !is_up_conductor && neighbor_state.is_solid_block() {
+            let neighbor_up = neighbor_pos.up();
+            if world.get_block(&neighbor_up) == &Block::REDSTONE_WIRE {
+                out.push(neighbor_up);
+            }
+        } else if !neighbor_state.is_solid_block() {
+            let neighbor_down = neighbor_pos.down();
+            if world.get_block(&neighbor_down) == &Block::REDSTONE_WIRE {
+                out.push(neighbor_down);
+            }
         }
     }
 }
