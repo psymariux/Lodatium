@@ -320,6 +320,9 @@ pub mod suspicious_effects;
 pub mod effect;
 
 #[cfg(feature = "structures")]
+mod blob;
+
+#[cfg(feature = "structures")]
 #[rustfmt::skip]
 #[path = "generated/structures.rs"]
 pub mod structures;
