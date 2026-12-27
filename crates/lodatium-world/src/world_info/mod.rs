@@ -264,9 +264,64 @@ impl GeneratorSettings {
     }
 }
 
+/// A vanilla `Climate.Parameter` value in JSON/NBT: either a single point or `[min, max]`.
+#[derive(Serialize, Deserialize, Debug, Clone, PartialEq)]
+#[serde(untagged)]
+pub enum ClimateParameterValue {
+    Point(f64),
+    Range([f64; 2]),
+}
+
+impl Eq for ClimateParameterValue {}
+
+impl ClimateParameterValue {
+    #[must_use]
+    #[allow(clippy::tuple_array_conversions)]
+    pub const fn bounds(&self) -> (f64, f64) {
+        match *self {
+            Self::Point(v) => (v, v),
+            Self::Range(pair) => (pair[0], pair[1]),
+        }
+    }
+}
+
+/// 7D climate parameter hypercube for a single entry in a `multi_noise` biome source.
+#[derive(Serialize, Deserialize, Debug, Clone, PartialEq)]
+pub struct MultiNoiseParameters {
+    pub temperature: ClimateParameterValue,
+    pub humidity: ClimateParameterValue,
+    pub continentalness: ClimateParameterValue,
+    pub erosion: ClimateParameterValue,
+    pub weirdness: ClimateParameterValue,
+    pub depth: ClimateParameterValue,
+    #[serde(default)]
+    pub offset: f64,
+}
+
+impl Eq for MultiNoiseParameters {}
+
+/// Single `(biome, parameters)` entry inside a `minecraft:multi_noise` explicit biome list.
+#[derive(Serialize, Deserialize, Debug, Clone, PartialEq, Eq)]
+pub struct MultiNoiseBiomeEntry {
+    pub biome: String,
+    pub parameters: MultiNoiseParameters,
+}
+
 #[derive(Serialize, Deserialize, Debug, Clone, PartialEq, Eq)]
 #[serde(untagged)]
 pub enum BiomeSource {
+    MultiNoiseBiomes {
+        biomes: Vec<MultiNoiseBiomeEntry>,
+        #[serde(rename = "type")]
+        biome_type: String,
+    },
+    Checkerboard {
+        biomes: serde_json::Value,
+        #[serde(default)]
+        scale: Option<i32>,
+        #[serde(rename = "type")]
+        biome_type: String,
+    },
     WithPreset {
         preset: String,
         #[serde(rename = "type")]

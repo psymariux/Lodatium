@@ -53,7 +53,10 @@ pub struct GlobalStructureCache {
 /// Memoized structure starts, keyed by (structure, start chunk x, start chunk z). Only valid
 /// for the terrain and biome source they were computed against.
 #[derive(Default)]
-pub struct StructureStartCache(OnceLock<DashMap<(StructureKeys, i32, i32), CachedStructureStart>>);
+pub struct StructureStartCache {
+    vanilla: OnceLock<DashMap<(StructureKeys, i32, i32), CachedStructureStart>>,
+    custom: OnceLock<DashMap<(String, i32, i32), CachedStructureStart>>,
+}
 
 #[derive(Clone, Copy)]
 pub(crate) struct StructureStartLookup<'a> {
@@ -98,7 +101,7 @@ impl StructureStartLookup<'_> {
         chunk_z: i32,
         compute: impl FnOnce() -> Option<StructurePosition>,
     ) -> Option<StructurePosition> {
-        let cache = self.cache.0.get_or_init(DashMap::new);
+        let cache = self.cache.vanilla.get_or_init(DashMap::new);
         let cache_key = (key, chunk_x, chunk_z);
         let start = cache.get(&cache_key).map_or_else(
             || cache.entry(cache_key).or_default().value().clone(),
@@ -106,6 +109,33 @@ impl StructureStartLookup<'_> {
         );
         // A failed worker query used a substitute sample. Only cache definitive answers,
         // including a genuine absence. Other starts may reuse samples within this context.
+        start
+            .get_or_try_init(|| {
+                let result = compute();
+                if self.failed.get() {
+                    Err(result)
+                } else {
+                    Ok(result)
+                }
+            })
+            .cloned()
+            .unwrap_or_else(std::convert::identity)
+    }
+
+    /// Returns the cached custom datapack structure start, running `compute` on the first request.
+    pub fn get_or_compute_custom(
+        &self,
+        structure_id: &str,
+        chunk_x: i32,
+        chunk_z: i32,
+        compute: impl FnOnce() -> Option<StructurePosition>,
+    ) -> Option<StructurePosition> {
+        let cache = self.cache.custom.get_or_init(DashMap::new);
+        let cache_key = (structure_id.to_owned(), chunk_x, chunk_z);
+        let start = cache.get(&cache_key).map_or_else(
+            || cache.entry(cache_key).or_default().value().clone(),
+            |cached| cached.value().clone(),
+        );
         start
             .get_or_try_init(|| {
                 let result = compute();
@@ -626,6 +656,115 @@ pub fn should_generate_structure(
             })
         })
     })
+}
+
+/// Evaluates whether a custom datapack `random_spread` structure set may place a start here.
+///
+/// Honors spacing, separation, salt, spread type, frequency reduction, and `exclusion_zone`
+/// against both vanilla and custom structure sets.
+#[must_use]
+#[allow(clippy::too_many_lines)]
+pub fn should_generate_custom_structure(
+    placement: &crate::generation::datapack_worldgen::CompiledRandomSpreadPlacement,
+    all_custom_sets: &[Arc<crate::generation::datapack_worldgen::CompiledDatapackStructureSet>],
+    calculator: &StructurePlacementCalculator,
+    chunk_x: i32,
+    chunk_z: i32,
+    global_cache: &GlobalStructureCache,
+    depth: u8,
+) -> bool {
+    let rs = RandomSpreadStructurePlacement {
+        spacing: placement.spacing,
+        separation: placement.separation,
+        spread_type: Some(placement.spread_type),
+    };
+    let region_x = floor_div(chunk_x, rs.spacing);
+    let region_z = floor_div(chunk_z, rs.spacing);
+    let (cand_x, cand_z) =
+        get_structure_chunk_in_region(&rs, calculator.seed, region_x, region_z, placement.salt);
+    if cand_x != chunk_x || cand_z != chunk_z {
+        return false;
+    }
+    if !apply_frequency_reduction(
+        placement.frequency_reduction_method,
+        calculator.seed,
+        chunk_x,
+        chunk_z,
+        placement.salt,
+        placement.frequency,
+    ) {
+        return false;
+    }
+    if depth >= 4 {
+        return true;
+    }
+    if let Some(zone) = &placement.exclusion_zone {
+        let count = zone.chunk_count.clamp(1, 16);
+        let stripped = zone
+            .other_set
+            .strip_prefix("minecraft:")
+            .unwrap_or(&zone.other_set);
+        if let Some(vanilla_set) = StructureSet::get(stripped) {
+            let blocked = (chunk_x - count..=chunk_x + count).any(|x| {
+                (chunk_z - count..=chunk_z + count).any(|z| {
+                    should_generate_structure(
+                        &vanilla_set.placement,
+                        calculator,
+                        x,
+                        z,
+                        global_cache,
+                    )
+                })
+            });
+            if blocked {
+                return false;
+            }
+        }
+        let target_norm = if zone.other_set.contains(':') {
+            zone.other_set.as_str()
+        } else {
+            stripped
+        };
+        if let Some(other) = all_custom_sets.iter().find(|s| {
+            s.id == target_norm || s.id.strip_prefix("minecraft:").unwrap_or(&s.id) == stripped
+        }) {
+            let other_rs = RandomSpreadStructurePlacement {
+                spacing: other.placement.spacing,
+                separation: other.placement.separation,
+                spread_type: Some(other.placement.spread_type),
+            };
+            let min_rx = floor_div(chunk_x - count, other_rs.spacing);
+            let max_rx = floor_div(chunk_x + count, other_rs.spacing);
+            let min_rz = floor_div(chunk_z - count, other_rs.spacing);
+            let max_rz = floor_div(chunk_z + count, other_rs.spacing);
+            for rx in min_rx..=max_rx {
+                for rz in min_rz..=max_rz {
+                    let (ox, oz) = get_structure_chunk_in_region(
+                        &other_rs,
+                        calculator.seed,
+                        rx,
+                        rz,
+                        other.placement.salt,
+                    );
+                    if (ox - chunk_x).abs() <= count
+                        && (oz - chunk_z).abs() <= count
+                        && should_generate_custom_structure(
+                            &other.placement,
+                            all_custom_sets,
+                            calculator,
+                            ox,
+                            oz,
+                            global_cache,
+                            depth + 1,
+                        )
+                    {
+                        return false;
+                    }
+                }
+            }
+        }
+    }
+    true
 }
 
 fn apply_frequency_reduction(

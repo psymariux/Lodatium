@@ -224,9 +224,30 @@ pub const DYNAMIC_REGISTRIES: &[(&str, &[&str])] = &[
     ),
 ];
 
-/// Converts a JSON `serde_json::Value` into an `NbtTag`.
+/// Converts a JSON `serde_json::Value` into an `NbtTag`, skipping `null` entries so binary
+/// NBT compounds are never truncated by `TAG_End`, and homogenizing mixed numeric lists.
 #[must_use]
 pub fn json_to_nbt_tag(v: &Value) -> NbtTag {
+    json_to_nbt_tag_typed(v, None)
+}
+
+fn is_float_field(registry_id: Option<&str>, key: &str) -> bool {
+    let reg = registry_id.map(|r| r.strip_prefix("minecraft:").unwrap_or(r));
+    matches!(
+        (reg, key),
+        (
+            Some("worldgen/biome"),
+            "temperature" | "downfall" | "probability" | "tick_delay_scale",
+        ) | (Some("dimension_type"), "ambient_light")
+            | (Some("jukebox_song"), "length_in_seconds")
+            | (Some("trim_material"), "item_model_index")
+            | (Some("damage_type"), "exhaustion")
+            | (Some("instrument"), "use_duration" | "range")
+            | (_, "volume" | "pitch" | "probability")
+    )
+}
+
+fn json_to_nbt_tag_typed(v: &Value, registry_id: Option<&str>) -> NbtTag {
     match v {
         Value::Null => NbtTag::End,
         Value::Bool(b) => NbtTag::Byte(i8::from(*b)),
@@ -241,11 +262,59 @@ pub fn json_to_nbt_tag(v: &Value) -> NbtTag {
             },
         ),
         Value::String(s) => NbtTag::String(s.clone().into()),
-        Value::Array(arr) => NbtTag::List(arr.iter().map(json_to_nbt_tag).collect()),
+        Value::Array(arr) => {
+            let mut tags: Vec<NbtTag> = arr
+                .iter()
+                .filter(|item| !item.is_null())
+                .map(|item| json_to_nbt_tag_typed(item, registry_id))
+                .collect();
+            // NBT lists must be homogeneous. If a JSON list mixes ints/longs and doubles,
+            // widen all numeric entries to Double so binary NBT serialization stays valid.
+            let has_float = tags
+                .iter()
+                .any(|t| matches!(t, NbtTag::Float(_) | NbtTag::Double(_)));
+            let all_numeric = tags.iter().all(|t| {
+                matches!(
+                    t,
+                    NbtTag::Byte(_)
+                        | NbtTag::Short(_)
+                        | NbtTag::Int(_)
+                        | NbtTag::Long(_)
+                        | NbtTag::Float(_)
+                        | NbtTag::Double(_)
+                )
+            });
+            if has_float && all_numeric {
+                for tag in &mut tags {
+                    let f = match *tag {
+                        NbtTag::Byte(x) => f64::from(x),
+                        NbtTag::Short(x) => f64::from(x),
+                        NbtTag::Int(x) => f64::from(x),
+                        NbtTag::Long(x) => x as f64,
+                        NbtTag::Float(x) => f64::from(x),
+                        NbtTag::Double(x) => x,
+                        _ => 0.0,
+                    };
+                    *tag = NbtTag::Double(f);
+                }
+            }
+            NbtTag::List(tags)
+        }
         Value::Object(obj) => {
             let mut compound = NbtCompound::new();
             for (k, val) in obj {
-                compound.put(k, json_to_nbt_tag(val));
+                if val.is_null() {
+                    // Never write NbtTag::End into a compound; TAG_End terminates the compound!
+                    continue;
+                }
+                let tag = if is_float_field(registry_id, k)
+                    && let Some(f) = val.as_f64()
+                {
+                    NbtTag::Float(f as f32)
+                } else {
+                    json_to_nbt_tag_typed(val, registry_id)
+                };
+                compound.put(k, tag);
             }
             NbtTag::Compound(compound)
         }
@@ -255,7 +324,14 @@ pub fn json_to_nbt_tag(v: &Value) -> NbtTag {
 /// Encodes a JSON definition into binary unnamed NBT bytes.
 #[must_use]
 pub fn json_to_registry_nbt_bytes(val: &Value) -> Box<[u8]> {
-    let nbt_tag = json_to_nbt_tag(val);
+    json_to_typed_registry_nbt_bytes(None, val)
+}
+
+/// Encodes a JSON registry definition into binary unnamed NBT bytes using registry-aware
+/// numeric field typing (e.g. `Float` vs `Double`) and safe null omission.
+#[must_use]
+pub fn json_to_typed_registry_nbt_bytes(registry_id: Option<&str>, val: &Value) -> Box<[u8]> {
+    let nbt_tag = json_to_nbt_tag_typed(val, registry_id);
     match nbt_tag {
         NbtTag::Compound(compound) => Nbt::from(compound)
             .write_unnamed()
@@ -306,6 +382,7 @@ fn load_registry_dir_recursive(
 }
 
 fn load_registry_dir<S: std::hash::BuildHasher>(
+    registry_id: &str,
     namespace: &str,
     dir: &Path,
     registry: &mut HashMap<String, RegistryEntryData, S>,
@@ -313,7 +390,7 @@ fn load_registry_dir<S: std::hash::BuildHasher>(
 ) -> usize {
     let before = registry.len();
     load_registry_dir_recursive(namespace, dir, dir, &mut |entry_id, json| {
-        let data = json_to_registry_nbt_bytes(&json);
+        let data = json_to_typed_registry_nbt_bytes(Some(registry_id), &json);
         if let Some(definitions) = dimension_definitions.as_deref_mut() {
             definitions.insert(entry_id.clone(), json);
         }
@@ -379,8 +456,13 @@ pub(crate) fn load_dynamic_registries_from_ns<
                 } else {
                     None
                 };
-                total_loaded +=
-                    load_registry_dir(namespace, &reg_dir, registry_map, dimension_definitions);
+                total_loaded += load_registry_dir(
+                    registry_id,
+                    namespace,
+                    &reg_dir,
+                    registry_map,
+                    dimension_definitions,
+                );
             }
         }
     }
@@ -404,16 +486,21 @@ pub(crate) fn load_dynamic_registries_from_ns<
                         let sub_name = sub_entry.file_name().to_string_lossy().to_string();
                         if sub_path.is_dir() && !visited_paths.contains(&sub_path) {
                             let reg_id = format!("{namespace}:worldgen/{sub_name}");
-                            let registry_map = registries.entry(reg_id).or_default();
-                            total_loaded +=
-                                load_registry_dir(namespace, &sub_path, registry_map, None);
+                            let registry_map = registries.entry(reg_id.clone()).or_default();
+                            total_loaded += load_registry_dir(
+                                &reg_id,
+                                namespace,
+                                &sub_path,
+                                registry_map,
+                                None,
+                            );
                         }
                     }
                 }
             } else {
                 let reg_id = format!("{namespace}:{name}");
-                let registry_map = registries.entry(reg_id).or_default();
-                total_loaded += load_registry_dir(namespace, &path, registry_map, None);
+                let registry_map = registries.entry(reg_id.clone()).or_default();
+                total_loaded += load_registry_dir(&reg_id, namespace, &path, registry_map, None);
             }
         }
     }

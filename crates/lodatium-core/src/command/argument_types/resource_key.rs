@@ -6,7 +6,7 @@ use crate::command::errors::command_syntax_error::CommandSyntaxError;
 use crate::command::errors::error_types::CommandErrorType;
 use crate::command::string_reader::StringReader;
 use crate::command::suggestion::suggestions::{Suggestions, SuggestionsBuilder};
-use lodatium_data::{Advancement, translation};
+use lodatium_data::translation;
 use lodatium_util::identifier::Identifier;
 use lodatium_util::resource::ResourceKey;
 use lodatium_util::text::TextComponent;
@@ -63,9 +63,11 @@ impl ArgumentType<CommandSource> for ResourceKeyArgument {
                 .filter_and_suggest_iter(advancements.iter().map(ToString::to_string))
                 .build()
         } else if self.0 == BIOME_REGISTRY {
-            let biomes = lodatium_data::biome::Biome::ALL
+            let mut biomes: Vec<String> = lodatium_data::biome::Biome::ALL
                 .iter()
-                .map(|biome| format!("minecraft:{}", biome.registry_id));
+                .map(|biome| format!("minecraft:{}", biome.registry_id))
+                .collect();
+            biomes.extend(crate::command::argument_types::resource_or_tag::custom_biome_names());
             suggestions_builder.filter_and_suggest_iter(biomes).build()
         } else {
             Suggestions::empty()
@@ -103,18 +105,25 @@ impl ResourceKeyArgument {
     pub fn get_advancement(
         context: &CommandContext,
         name: &str,
-    ) -> Result<&'static Advancement, CommandSyntaxError> {
+    ) -> Result<
+        std::sync::Arc<crate::data::datapack::advancement_loader::DynamicAdvancement>,
+        CommandSyntaxError,
+    > {
         let resource_key: &ResourceKey = Self::get_registry_key(
             context,
             name,
             ADVANCEMENT_REGISTRY,
             &ERROR_INVALID_ADVANCEMENT,
         )?;
-        Advancement::from_name(resource_key.identifier.path()).ok_or_else(|| {
-            ERROR_INVALID_ADVANCEMENT.create_without_context(TextComponent::text(
-                resource_key.identifier.path().to_string(),
-            ))
-        })
+        context
+            .server()
+            .advancement_manager
+            .get_advancement(&resource_key.identifier)
+            .ok_or_else(|| {
+                ERROR_INVALID_ADVANCEMENT.create_without_context(TextComponent::text(
+                    resource_key.identifier.to_string(),
+                ))
+            })
     }
 
     /// Returns a [`CommandContext`]'s parsed resource key argument as a [`Biome`](lodatium_data::biome::Biome).
@@ -129,6 +138,16 @@ impl ResourceKeyArgument {
             ERROR_INVALID_BIOME
                 .create_without_context(TextComponent::text(resource_key.identifier.to_string()))
         })
+    }
+
+    /// Returns a [`CommandContext`]'s parsed resource key argument as a raw biome `u8` ID,
+    /// supporting both vanilla and datapack custom biomes.
+    pub fn get_biome_id(context: &CommandContext, name: &str) -> Result<u8, CommandSyntaxError> {
+        let resource_key: &ResourceKey =
+            Self::get_registry_key(context, name, BIOME_REGISTRY, &ERROR_INVALID_BIOME)?;
+        let full = resource_key.identifier.to_string();
+        lodatium_world::biome::datapack::resolve_biome_id(&full)
+            .ok_or_else(|| ERROR_INVALID_BIOME.create_without_context(TextComponent::text(full)))
     }
 
     /// Returns a [`CommandContext`]'s parsed resource key argument in the form of a [`ResourceKey`].

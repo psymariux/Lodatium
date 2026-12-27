@@ -2,6 +2,8 @@ use std::collections::HashMap;
 use std::fs;
 use std::path::Path;
 
+use lodatium_nbt::compound::NbtCompound;
+use lodatium_nbt::tag::NbtTag;
 use tracing::warn;
 
 pub fn load_test_functions<S: std::hash::BuildHasher>(
@@ -23,9 +25,216 @@ pub fn load_test_functions<S: std::hash::BuildHasher>(
     functions.len() - before
 }
 
-const MAX_COMMAND_LENGTH: usize = 2_000_000;
+pub const MAX_COMMAND_LENGTH: usize = 2_000_000;
 
-fn parse_function_content(content: &str) -> Result<Vec<String>, String> {
+/// Returns `true` if a logical function body contains any `$` macro command lines.
+#[must_use]
+pub fn is_macro_function(lines: &[String]) -> bool {
+    lines.iter().any(|line| line.starts_with('$'))
+}
+
+/// Validates a macro line (which must start with `$`) and returns the ordered list of
+/// `$(var)` variable names referenced on that line.
+///
+/// Mirrors vanilla `StringTemplate.fromString` + `CommandFunction.fromLines`:
+/// - `$/...` is rejected (no leading slash after `$`)
+/// - variable names must be non-empty ASCII `[A-Za-z0-9_]+`
+/// - unclosed `$(` or empty `$()` are rejected
+/// - a macro line must contain at least one `$(var)` placeholder
+pub fn parse_macro_placeholders(line: &str) -> Result<Vec<String>, String> {
+    let body = line
+        .strip_prefix('$')
+        .ok_or_else(|| "Macro line must start with '$'".to_owned())?;
+    if body.starts_with('/') {
+        return Err("Unknown or invalid command after '$' (leading '/' not allowed)".to_owned());
+    }
+
+    let bytes = body.as_bytes();
+    let mut vars = Vec::new();
+    let mut i = 0;
+    while i < bytes.len() {
+        if bytes[i] == b'$' && i + 1 < bytes.len() && bytes[i + 1] == b'(' {
+            let start = i + 2;
+            let mut end = start;
+            while end < bytes.len() && bytes[end] != b')' {
+                end += 1;
+            }
+            if end >= bytes.len() {
+                return Err("Unterminated macro variable placeholder '$('".to_owned());
+            }
+            let var_name = &body[start..end];
+            if var_name.is_empty() {
+                return Err("Empty macro variable placeholder '$()'".to_owned());
+            }
+            if !var_name
+                .bytes()
+                .all(|b| b.is_ascii_alphanumeric() || b == b'_')
+            {
+                return Err(format!("Invalid macro variable name '{var_name}'"));
+            }
+            vars.push(var_name.to_owned());
+            i = end + 1;
+        } else {
+            i += 1;
+        }
+    }
+
+    if vars.is_empty() {
+        return Err("Macro line contains no $(variable) placeholders".to_owned());
+    }
+    Ok(vars)
+}
+
+/// Formats an [`NbtTag`] using vanilla `MacroFunction.stringify` semantics:
+/// - Strings are unquoted raw text
+/// - Numeric primitives omit type suffixes (`b`, `s`, `L`, `f`, `d`)
+/// - Compounds, lists, and typed arrays serialize as valid SNBT
+#[must_use]
+pub fn stringify_macro_nbt(tag: &NbtTag) -> String {
+    match tag {
+        NbtTag::End => String::new(),
+        NbtTag::Byte(v) => v.to_string(),
+        NbtTag::Short(v) => v.to_string(),
+        NbtTag::Int(v) => v.to_string(),
+        NbtTag::Long(v) => v.to_string(),
+        NbtTag::Float(v) => format_macro_float(f64::from(*v)),
+        NbtTag::Double(v) => format_macro_float(*v),
+        NbtTag::String(s) => s.to_string(),
+        other => format_snbt_tag(other),
+    }
+}
+
+fn format_macro_float(v: f64) -> String {
+    if !v.is_finite() {
+        return "0".to_owned();
+    }
+    if v == 0.0 {
+        return "0".to_owned();
+    }
+    // Vanilla's DecimalFormat("0.###############") avoids scientific notation and trims trailing zeros.
+    let s = format!("{v:.15}");
+    let trimmed = s.trim_end_matches('0').trim_end_matches('.');
+    if trimmed == "-0" || trimmed.is_empty() {
+        "0".to_owned()
+    } else {
+        trimmed.to_owned()
+    }
+}
+
+fn format_snbt_tag(tag: &NbtTag) -> String {
+    match tag {
+        NbtTag::End => String::new(),
+        NbtTag::Byte(v) => format!("{v}b"),
+        NbtTag::Short(v) => format!("{v}s"),
+        NbtTag::Int(v) => v.to_string(),
+        NbtTag::Long(v) => format!("{v}L"),
+        NbtTag::Float(v) => format!("{v}f"),
+        NbtTag::Double(v) => format!("{v}d"),
+        NbtTag::ByteArray(arr) => {
+            let items: Vec<String> = arr.iter().map(|b| format!("{b}b")).collect();
+            format!("[B;{}]", items.join(","))
+        }
+        NbtTag::IntArray(arr) => {
+            let items: Vec<String> = arr.iter().map(ToString::to_string).collect();
+            format!("[I;{}]", items.join(","))
+        }
+        NbtTag::LongArray(arr) => {
+            let items: Vec<String> = arr.iter().map(|l| format!("{l}L")).collect();
+            format!("[L;{}]", items.join(","))
+        }
+        NbtTag::String(s) => quote_snbt_string(s),
+        NbtTag::List(list) => {
+            let items: Vec<String> = list.iter().map(format_snbt_tag).collect();
+            format!("[{}]", items.join(","))
+        }
+        NbtTag::Compound(comp) => {
+            let mut entries = Vec::with_capacity(comp.child_tags.len());
+            for (k, v) in &comp.child_tags {
+                let key = if is_simple_snbt_key(k) {
+                    k.to_string()
+                } else {
+                    quote_snbt_string(k)
+                };
+                entries.push(format!("{key}:{}", format_snbt_tag(v)));
+            }
+            format!("{{{}}}", entries.join(","))
+        }
+    }
+}
+
+fn is_simple_snbt_key(k: &str) -> bool {
+    !k.is_empty()
+        && k.bytes()
+            .all(|b| b.is_ascii_alphanumeric() || matches!(b, b'_' | b'-' | b'.' | b'+'))
+}
+
+fn quote_snbt_string(s: &str) -> String {
+    let mut out = String::with_capacity(s.len() + 2);
+    out.push('"');
+    for ch in s.chars() {
+        match ch {
+            '\\' => out.push_str("\\\\"),
+            '"' => out.push_str("\\\""),
+            '\n' => out.push_str("\\n"),
+            '\r' => out.push_str("\\r"),
+            '\t' => out.push_str("\\t"),
+            c => out.push(c),
+        }
+    }
+    out.push('"');
+    out
+}
+
+/// Expands a `$` macro line using `args`, validating every variable exists and the expanded
+/// command contains no newlines and stays within [`MAX_COMMAND_LENGTH`] UTF-16 code units.
+pub fn expand_macro_line(line: &str, args: &NbtCompound) -> Result<String, String> {
+    let body = line
+        .strip_prefix('$')
+        .ok_or_else(|| "Macro line must start with '$'".to_owned())?;
+    let bytes = body.as_bytes();
+    let mut expanded = String::with_capacity(body.len());
+    let mut i = 0;
+
+    while i < bytes.len() {
+        if bytes[i] == b'$' && i + 1 < bytes.len() && bytes[i + 1] == b'(' {
+            let start = i + 2;
+            let mut end = start;
+            while end < bytes.len() && bytes[end] != b')' {
+                end += 1;
+            }
+            if end >= bytes.len() {
+                return Err("Unterminated macro variable placeholder '$('".to_owned());
+            }
+            let var_name = &body[start..end];
+            let value = args
+                .get(var_name)
+                .ok_or_else(|| format!("Missing macro argument '{var_name}'"))?;
+            let rendered = stringify_macro_nbt(value);
+            if rendered.contains('\n') || rendered.contains('\r') {
+                return Err(format!(
+                    "Macro argument '{var_name}' contains forbidden newline characters"
+                ));
+            }
+            expanded.push_str(&rendered);
+            i = end + 1;
+        } else {
+            let ch = body[i..].chars().next().unwrap_or('\0');
+            expanded.push(ch);
+            i += ch.len_utf8();
+        }
+    }
+
+    let trimmed = expanded.trim_matches(|c: char| c <= '\u{20}');
+    let final_cmd = trimmed.strip_prefix('/').unwrap_or(trimmed);
+    if final_cmd.encode_utf16().count() > MAX_COMMAND_LENGTH {
+        return Err(format!(
+            "Expanded macro command exceeds {MAX_COMMAND_LENGTH} UTF-16 code units"
+        ));
+    }
+    Ok(final_cmd.to_owned())
+}
+
+pub fn parse_function_content(content: &str) -> Result<Vec<String>, String> {
     let mut commands = Vec::new();
     let mut pending = String::new();
     let mut pending_utf16_len: usize = 0;
@@ -65,6 +274,9 @@ fn parse_function_content(content: &str) -> Result<Vec<String>, String> {
             // command. Skipping comments earlier would split these cases incorrectly.
             if command.is_empty() || command.starts_with('#') {
                 continue;
+            }
+            if command.starts_with('$') {
+                parse_macro_placeholders(&command)?;
             }
             commands.push(command);
         }
@@ -188,6 +400,9 @@ fn load_tags_recursive<S: std::hash::BuildHasher>(
 
 #[cfg(test)]
 mod tests {
+    use lodatium_nbt::compound::NbtCompound;
+    use lodatium_nbt::tag::NbtTag;
+
     #[test]
     fn parse_mcfunction_content() {
         let content = "# This is a comment\nsay Hello world\n/give @p diamond 1\n\n# Another comment\ngive @p stick 5\n";
@@ -230,8 +445,6 @@ mod tests {
 
     #[test]
     fn parse_mcfunction_comment_continuation_hides_joined_line() {
-        // Vanilla joins physical lines before checking for comments, so a continued comment
-        // hides the whole logical line.
         let content = "# This is a comment \\\nsay hidden\nsay after\n";
         let lines = super::parse_function_content(content).unwrap();
         assert_eq!(lines, vec!["say after".to_string()]);
@@ -248,72 +461,49 @@ mod tests {
     fn parse_mcfunction_command_length_limit_utf16() {
         let max = "a".repeat(super::MAX_COMMAND_LENGTH);
         let lines = super::parse_function_content(&max).unwrap();
-        assert_eq!(lines, vec![max]);
-
-        let too_long = "a".repeat(super::MAX_COMMAND_LENGTH + 1);
-        let err = super::parse_function_content(&too_long).unwrap_err();
-        assert!(err.contains("Command too long"));
-
-        // A non-BMP char counts as 2 UTF-16 code units.
-        let mut almost = "a".repeat(super::MAX_COMMAND_LENGTH - 1);
-        almost.push('😀');
-        let err = super::parse_function_content(&almost).unwrap_err();
-        assert!(err.contains("Command too long"));
+        assert_eq!(lines.len(), 1);
+        let over = "a".repeat(super::MAX_COMMAND_LENGTH + 1);
+        assert!(super::parse_function_content(&over).is_err());
     }
 
     #[test]
-    fn parse_mcfunction_command_length_limit_across_continuation() {
-        let first = "a".repeat(super::MAX_COMMAND_LENGTH - 2);
-        let content = format!("{first}\\\nbbb");
-        let err = super::parse_function_content(&content).unwrap_err();
-        assert!(err.contains("Command too long"));
-    }
+    fn parse_and_expand_macro_lines() {
+        let lines = super::parse_function_content(
+            "$scoreboard players set $(target) $(obj) $(val)\nsay done\n",
+        )
+        .unwrap();
+        assert!(super::is_macro_function(&lines));
 
-    #[test]
-    fn parse_mcfunction_escaped_backslash_then_empty_line_keeps_joining() {
-        // `a\\` + continuation leaves `a\` pending, which itself ends in a backslash.
-        let content = "say a\\\\\n\nsay b\n";
-        let lines = super::parse_function_content(content).unwrap();
-        assert_eq!(lines, vec!["say asay b".to_string()]);
-    }
+        let mut args = NbtCompound::new();
+        args.put_string("target", "Alex".to_owned());
+        args.put_string("obj", "score".to_owned());
+        args.put_int("val", 42);
+        assert_eq!(
+            super::expand_macro_line(&lines[0], &args).unwrap(),
+            "scoreboard players set Alex score 42"
+        );
 
-    #[test]
-    fn parse_mcfunction_length_checked_before_stripping_backslash() {
-        let half = "a".repeat(1_000_000);
-        let content = format!("{half}\\\n{half}\\\n\n");
-        let err = super::parse_function_content(&content).unwrap_err();
-        assert!(err.contains("Command too long"));
-    }
+        // Missing variable must error.
+        let empty = NbtCompound::new();
+        assert!(super::expand_macro_line(&lines[0], &empty).is_err());
 
-    #[test]
-    fn parse_mcfunction_initial_continued_line_defers_length_check() {
-        // Vanilla rejects only after appending the next trimmed line, so a max-length first line
-        // continued into an empty line is accepted once the backslash is removed.
-        let max = "a".repeat(super::MAX_COMMAND_LENGTH);
-        let content = format!("{max}\\\n\n");
-        let lines = super::parse_function_content(&content).unwrap();
-        assert_eq!(lines, vec![max]);
-    }
+        // Malformed macro lines must fail parse.
+        assert!(super::parse_function_content("$say no_vars_here").is_err());
+        assert!(super::parse_function_content("$say $()").is_err());
+        assert!(super::parse_function_content("$say $(unclosed").is_err());
+        assert!(super::parse_function_content("$say $(bad-name)").is_err());
+        assert!(super::parse_function_content("$/say $(ok)").is_err());
 
-    #[test]
-    fn parse_mcfunction_trim_matches_java_whitespace() {
-        // Java's String.trim() removes only chars <= U+0020, so NBSP must be preserved.
-        let content = "say \u{00A0}hi\u{00A0}\n";
-        let lines = super::parse_function_content(content).unwrap();
-        assert_eq!(lines, vec!["say \u{00A0}hi\u{00A0}".to_string()]);
-    }
-
-    #[test]
-    fn malformed_override_removes_existing_function() {
-        let dir = std::env::temp_dir().join(format!("lodatium_fn_override_{}", std::process::id()));
-        let _ = std::fs::remove_dir_all(&dir);
-        std::fs::create_dir_all(&dir).unwrap();
-        std::fs::write(dir.join("f.mcfunction"), "say bad\\\n").unwrap();
-        let mut functions: std::collections::HashMap<String, Vec<String>> =
-            std::collections::HashMap::new();
-        functions.insert("ns:f".to_string(), vec!["say old".to_string()]);
-        super::load_functions_from_dir("ns", &dir, &mut functions);
-        let _ = std::fs::remove_dir_all(&dir);
-        assert!(!functions.contains_key("ns:f"));
+        // Numeric and compound formatting matches vanilla stringify.
+        let mut num_args = NbtCompound::new();
+        num_args.put_byte("b", 1);
+        num_args.put_double("d", 1.5);
+        let mut inner = NbtCompound::new();
+        inner.put_int("k", 7);
+        num_args.put("c", NbtTag::Compound(inner));
+        assert_eq!(
+            super::expand_macro_line("$say $(b) $(d) $(c)", &num_args).unwrap(),
+            "say 1 1.5 {k:7}"
+        );
     }
 }

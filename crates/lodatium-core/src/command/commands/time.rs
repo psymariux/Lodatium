@@ -365,10 +365,31 @@ macro_rules! build_branches {
                 mode: QueryMode::DayTime,
                 has_clock: $has_clock,
             }))
-            .then(literal("day").executes(QueryExecutor {
-                mode: QueryMode::Day,
-                has_clock: $has_clock,
-            }));
+            .then(
+                literal("day")
+                    .executes(QueryExecutor {
+                        mode: QueryMode::Day,
+                        has_clock: $has_clock,
+                    })
+                    .then(literal("repetitions").executes(QueryExecutor {
+                        mode: QueryMode::Day,
+                        has_clock: $has_clock,
+                    })),
+            )
+            .then(
+                argument(
+                    "timeline",
+                    RegistryIdArgumentType::resource(Identifier::vanilla_static("timeline")),
+                )
+                .executes(QueryExecutor {
+                    mode: QueryMode::DayTime,
+                    has_clock: $has_clock,
+                })
+                .then(literal("repetitions").executes(QueryExecutor {
+                    mode: QueryMode::Day,
+                    has_clock: $has_clock,
+                })),
+            );
 
         $builder
             .then(set_node)

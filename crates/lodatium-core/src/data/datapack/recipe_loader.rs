@@ -56,11 +56,16 @@ fn normalize_id(id: &str) -> String {
 
 fn parse_ingredient(value: &Value) -> Option<OwnedRecipeIngredient> {
     match value {
-        Value::String(s) => Some(OwnedRecipeIngredient::Simple(normalize_id(s))),
+        Value::String(s) => Some(s.strip_prefix('#').map_or_else(
+            || OwnedRecipeIngredient::Simple(normalize_id(s)),
+            |tag| OwnedRecipeIngredient::Tagged(normalize_id(tag)),
+        )),
         Value::Object(map) => map
             .get("tag")
             .and_then(Value::as_str)
-            .map(|tag| OwnedRecipeIngredient::Tagged(normalize_id(tag)))
+            .map(|tag| {
+                OwnedRecipeIngredient::Tagged(normalize_id(tag.strip_prefix('#').unwrap_or(tag)))
+            })
             .or_else(|| {
                 map.get("item")
                     .and_then(Value::as_str)
@@ -70,13 +75,26 @@ fn parse_ingredient(value: &Value) -> Option<OwnedRecipeIngredient> {
             let mut ids = Vec::new();
             for item in arr {
                 if let Some(s) = item.as_str() {
-                    ids.push(normalize_id(s));
+                    if let Some(tag) = s.strip_prefix('#') {
+                        ids.push(format!("#{}", normalize_id(tag)));
+                    } else {
+                        ids.push(normalize_id(s));
+                    }
+                } else if let Some(tag) = item.get("tag").and_then(Value::as_str) {
+                    let clean = tag.strip_prefix('#').unwrap_or(tag);
+                    ids.push(format!("#{}", normalize_id(clean)));
                 } else if let Some(obj_item) = item.get("item").and_then(Value::as_str) {
                     ids.push(normalize_id(obj_item));
                 }
             }
             if ids.is_empty() {
                 None
+            } else if ids.len() == 1 {
+                let single = ids.swap_remove(0);
+                Some(single.strip_prefix('#').map_or_else(
+                    || OwnedRecipeIngredient::Simple(single.clone()),
+                    |tag| OwnedRecipeIngredient::Tagged(tag.to_owned()),
+                ))
             } else {
                 Some(OwnedRecipeIngredient::OneOf(ids))
             }
@@ -90,6 +108,7 @@ fn parse_result(value: &Value) -> Option<OwnedRecipeResult> {
         Value::String(s) => Some(OwnedRecipeResult {
             item_id: normalize_id(s),
             count: 1,
+            components: None,
         }),
         Value::Object(map) => {
             let id = map
@@ -101,9 +120,15 @@ fn parse_result(value: &Value) -> Option<OwnedRecipeResult> {
                 .and_then(Value::as_u64)
                 .unwrap_or(1)
                 .min(99) as u8;
+            let components = map
+                .get("components")
+                .and_then(Value::as_object)
+                .filter(|m| !m.is_empty())
+                .cloned();
             Some(OwnedRecipeResult {
                 item_id: normalize_id(id),
                 count,
+                components,
             })
         }
         _ => None,
@@ -293,6 +318,7 @@ fn parse_transmute(recipe_id: String, value: &Value) -> Option<OwnedCraftingReci
     let result = parse_result(value.get("result")?).unwrap_or(OwnedRecipeResult {
         item_id: "minecraft:filled_map".to_string(),
         count: 1,
+        components: None,
     });
     Some(OwnedCraftingRecipe::Shapeless {
         recipe_id: Some(recipe_id),

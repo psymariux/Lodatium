@@ -15,9 +15,11 @@ impl JavaClient {
         use crate::server::recipe::DynamicRecipe;
         use lodatium_data::recipes::{
             CookingRecipeType, CraftingRecipeTypes, RECIPES_COOKING, RECIPES_CRAFTING,
+            RECIPES_CRAFTING_IDS,
         };
         use lodatium_data::screen::WindowType;
         use lodatium_inventory::crafting::recipe_provider::RecipeProvider;
+        use lodatium_protocol::codec::recipe::OwnedCookingRecipeType;
 
         let target_id = packet.recipe_display_id.0 as usize;
         let use_max = packet.use_max_items;
@@ -32,19 +34,39 @@ impl JavaClient {
             return;
         }
 
-        // Count crafting display IDs.
-        let crafting_display_count = RECIPES_CRAFTING
+        let active_vanilla_crafting: Vec<&CraftingRecipeTypes> = RECIPES_CRAFTING
+            .iter()
+            .zip(RECIPES_CRAFTING_IDS.iter())
+            .filter(|(r, id)| {
+                !server.recipe_manager.is_vanilla_recipe_suppressed(id)
+                    && !matches!(
+                        r,
+                        CraftingRecipeTypes::CraftingSpecial(_)
+                            | CraftingRecipeTypes::CraftingDecoratedPot { .. }
+                    )
+            })
+            .map(|(r, _)| r)
+            .collect();
+        let active_vanilla_cooking: Vec<&CookingRecipeType> = RECIPES_COOKING
             .iter()
             .filter(|r| {
-                !matches!(
-                    r,
-                    CraftingRecipeTypes::CraftingSpecial(_)
-                        | CraftingRecipeTypes::CraftingDecoratedPot { .. }
-                )
+                let id = match r {
+                    CookingRecipeType::Smelting(c)
+                    | CookingRecipeType::Blasting(c)
+                    | CookingRecipeType::Smoking(c)
+                    | CookingRecipeType::CampfireCooking(c) => c.recipe_id,
+                };
+                !server.recipe_manager.is_vanilla_recipe_suppressed(id)
             })
-            .count();
-        let cooking_display_count = RECIPES_COOKING.len();
-        let dynamic_recipes = server.recipe_manager.get_dynamic_recipes();
+            .collect();
+        let crafting_display_count = active_vanilla_crafting.len();
+        let cooking_display_count = active_vanilla_cooking.len();
+        let dynamic_recipes: Vec<DynamicRecipe> = server
+            .recipe_manager
+            .get_dynamic_recipes()
+            .into_iter()
+            .filter(|r| matches!(r, DynamicRecipe::Crafting(_) | DynamicRecipe::Cooking(_)))
+            .collect();
 
         let (window_type, grid_width, crafting_inv) = {
             let screen_handler_arc = player
@@ -88,35 +110,38 @@ impl JavaClient {
         let mut ingredient_slots: Vec<Option<GenericIngredient<'_>>> = vec![None; grid_size];
 
         if is_cooking_window {
-            if target_id < crafting_display_count
-                || target_id >= crafting_display_count + cooking_display_count
+            if target_id >= crafting_display_count
+                && target_id < crafting_display_count + cooking_display_count
             {
+                let cooking_recipe = active_vanilla_cooking[target_id - crafting_display_count];
+                let ingredient = match (window_type, cooking_recipe) {
+                    (Some(WindowType::Furnace), CookingRecipeType::Smelting(r))
+                    | (Some(WindowType::BlastFurnace), CookingRecipeType::Blasting(r))
+                    | (Some(WindowType::Smoker), CookingRecipeType::Smoking(r)) => &r.ingredient,
+                    _ => return,
+                };
+                ingredient_slots[0] = Some(GenericIngredient::Vanilla(ingredient));
+            } else if target_id >= crafting_display_count + cooking_display_count {
+                let dynamic_id = target_id - crafting_display_count - cooking_display_count;
+                let Some(DynamicRecipe::Cooking(cooking)) = dynamic_recipes.get(dynamic_id) else {
+                    return;
+                };
+                let ingredient = match (window_type, cooking) {
+                    (Some(WindowType::Furnace), OwnedCookingRecipeType::Smelting(r))
+                    | (Some(WindowType::BlastFurnace), OwnedCookingRecipeType::Blasting(r))
+                    | (Some(WindowType::Smoker), OwnedCookingRecipeType::Smoking(r)) => {
+                        &r.ingredient
+                    }
+                    _ => return,
+                };
+                ingredient_slots[0] = Some(GenericIngredient::Dynamic(ingredient));
+            } else {
                 return;
             }
-            let cooking_recipe = &RECIPES_COOKING[target_id - crafting_display_count];
-            let ingredient = match (window_type, cooking_recipe) {
-                (Some(WindowType::Furnace), CookingRecipeType::Smelting(r))
-                | (Some(WindowType::BlastFurnace), CookingRecipeType::Blasting(r))
-                | (Some(WindowType::Smoker), CookingRecipeType::Smoking(r)) => &r.ingredient,
-                _ => return,
-            };
-            ingredient_slots[0] = Some(GenericIngredient::Vanilla(ingredient));
         } else if target_id < crafting_display_count {
-            // Crafting recipe
-            let mut counter = 0usize;
-            let recipe = RECIPES_CRAFTING.iter().find(|r| {
-                if matches!(
-                    r,
-                    CraftingRecipeTypes::CraftingSpecial(_)
-                        | CraftingRecipeTypes::CraftingDecoratedPot { .. }
-                ) {
-                    return false;
-                }
-                let found = counter == target_id;
-                counter += 1;
-                found
-            });
-            let Some(recipe) = recipe else { return };
+            let Some(&recipe) = active_vanilla_crafting.get(target_id) else {
+                return;
+            };
 
             match recipe {
                 CraftingRecipeTypes::CraftingShaped { pattern, key, .. } => {

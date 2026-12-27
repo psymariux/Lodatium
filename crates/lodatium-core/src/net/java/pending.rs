@@ -682,7 +682,9 @@ impl PendingConnection {
                         "Unexpected known packs response".into(),
                     ));
                 }
-                self.handle_known_packs(server).await;
+                let known_packs = SKnownPacks::read(&mut payload, &version)?;
+                self.handle_known_packs(server, &known_packs.known_packs)
+                    .await;
                 Ok(None)
             }
             id if id == SKeepAlive::to_id(version) => {

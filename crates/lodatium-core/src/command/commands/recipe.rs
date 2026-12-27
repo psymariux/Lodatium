@@ -8,8 +8,11 @@ use crate::command::node::{CommandExecutor, CommandExecutorResult};
 use crate::command::suggestion::provider::{SuggestionProvider, SuggestionProviderResult};
 use crate::command::suggestion::suggestions::SuggestionsBuilder;
 use crate::entity::EntityBase;
-use lodatium_data::recipes::{CraftingRecipeTypes, RECIPES_COOKING, RECIPES_CRAFTING};
+use lodatium_data::recipes::{
+    CookingRecipeType, CraftingRecipeTypes, RECIPES_COOKING, RECIPES_CRAFTING, RECIPES_CRAFTING_IDS,
+};
 use lodatium_data::translation;
+use lodatium_inventory::crafting::recipe_provider::RecipeProvider;
 use lodatium_protocol::codec::recipe::DynamicRecipe;
 use lodatium_protocol::codec::var_int::VarInt;
 use lodatium_protocol::java::client::play::{CRecipeBookAdd, CRecipeBookRemove};
@@ -148,16 +151,30 @@ impl CommandExecutor for RecipeTakeExecutor {
 
         let crafting_display_count = RECIPES_CRAFTING
             .iter()
+            .zip(RECIPES_CRAFTING_IDS.iter())
+            .filter(|(r, id)| {
+                !server.recipe_manager.is_vanilla_recipe_suppressed(id)
+                    && !matches!(
+                        r,
+                        CraftingRecipeTypes::CraftingSpecial(_)
+                            | CraftingRecipeTypes::CraftingDecoratedPot { .. }
+                    )
+            })
+            .count();
+        let cooking_display_count = RECIPES_COOKING
+            .iter()
             .filter(|r| {
-                !matches!(
-                    r,
-                    CraftingRecipeTypes::CraftingSpecial(_)
-                        | CraftingRecipeTypes::CraftingDecoratedPot { .. }
-                )
+                let id = match r {
+                    CookingRecipeType::Smelting(c)
+                    | CookingRecipeType::Blasting(c)
+                    | CookingRecipeType::Smoking(c)
+                    | CookingRecipeType::CampfireCooking(c) => c.recipe_id,
+                };
+                !server.recipe_manager.is_vanilla_recipe_suppressed(id)
             })
             .count();
 
-        let dynamic_recipe_offset = crafting_display_count + RECIPES_COOKING.len();
+        let dynamic_recipe_offset = crafting_display_count + cooking_display_count;
 
         let displayable_recipes: Vec<_> = all_recipes
             .iter()

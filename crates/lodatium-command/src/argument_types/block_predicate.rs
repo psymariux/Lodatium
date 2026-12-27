@@ -1,6 +1,7 @@
 use std::collections::HashMap;
 
-use lodatium_data::tag::{RegistryKey, get_tag_ids};
+use lodatium_data::tag::RegistryKey;
+use lodatium_data::tag_runtime::get_tag_ids_resolved;
 use lodatium_data::{Block, BlockStateId, Property, translation};
 use lodatium_nbt::compound::NbtCompound;
 use lodatium_nbt::tag::NbtTag;
@@ -192,8 +193,8 @@ fn parse_tag_predicate_inner(
     let normalized = id.to_string();
     let stripped = normalized.strip_prefix("minecraft:").unwrap_or(&normalized);
 
-    let tag_ids = get_tag_ids(RegistryKey::Block, &normalized)
-        .or_else(|| get_tag_ids(RegistryKey::Block, stripped));
+    let tag_ids = get_tag_ids_resolved(RegistryKey::Block, &normalized)
+        .or_else(|| get_tag_ids_resolved(RegistryKey::Block, stripped));
     let Some(ids) = tag_ids else {
         reader.set_cursor(tag_start);
         return Err(ERROR_UNKNOWN_TAG.create(reader, TextComponent::text(normalized)));
@@ -208,7 +209,7 @@ fn parse_tag_predicate_inner(
 
     Ok(BlockPredicate::Tag {
         tag_name: normalized,
-        block_ids: ids.to_vec(),
+        block_ids: ids,
         properties,
         nbt,
     })
@@ -331,5 +332,35 @@ mod test {
             .unwrap_err();
         assert!(err.is(&ERROR_UNKNOWN_TAG));
         assert_eq!(unknown.cursor(), 0);
+    }
+
+    #[test]
+    fn tag_predicate_resolves_custom_runtime_datapack_tags() {
+        use lodatium_data::tag::RegistryKey;
+        use lodatium_data::tag_runtime::{RuntimeTagData, RuntimeTagSnapshot, set_runtime_tags};
+        use std::collections::HashMap;
+        use std::sync::Arc;
+
+        let mut block_tags = HashMap::new();
+        block_tags.insert(
+            "custom:glow_blocks".to_owned(),
+            RuntimeTagData::new(
+                vec!["glowstone".to_owned()],
+                vec![Block::GLOWSTONE.id.as_u16()],
+            ),
+        );
+        let mut snap = RuntimeTagSnapshot::default();
+        snap.by_key.insert(RegistryKey::Block, block_tags);
+        set_runtime_tags(Some(Arc::new(snap)));
+
+        let mut reader = StringReader::new("#custom:glow_blocks");
+        let pred =
+            ArgumentType::<DummySource>::parse(&BlockPredicateArgumentType, &mut reader).unwrap();
+        let matched_glow = pred.test(Block::GLOWSTONE.default_state.id, || None);
+        let matched_stone = pred.test(Block::STONE.default_state.id, || None);
+        set_runtime_tags(None);
+
+        assert!(matched_glow);
+        assert!(!matched_stone);
     }
 }

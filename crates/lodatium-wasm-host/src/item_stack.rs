@@ -87,10 +87,11 @@ impl ItemStackInterfaceHost for PluginHostState {
     }
 
     fn get_items_in_tag(&mut self, tag: String) -> wasmtime::Result<Vec<String>> {
-        use lodatium_data::tag::Taggable;
-        Ok(lodatium_data::item::Item::get_tag_values(&tag)
-            .map(|vals| vals.iter().map(|s| (*s).to_string()).collect())
-            .unwrap_or_default())
+        Ok(lodatium_data::tag_runtime::get_tag_values_resolved(
+            lodatium_data::tag::RegistryKey::Item,
+            &tag,
+        )
+        .unwrap_or_default())
     }
 
     fn get_item_tags(&mut self, item_name: String) -> wasmtime::Result<Vec<String>> {
@@ -98,14 +99,10 @@ impl ItemStackInterfaceHost for PluginHostState {
         let Some(item) = lodatium_data::item::Item::from_registry_key(key) else {
             return Ok(Vec::new());
         };
-        let item_id = item.id;
-        Ok(
-            lodatium_data::tag::get_latest_map(lodatium_data::tag::RegistryKey::Item)
-                .entries()
-                .filter(|(_, tag)| tag.1.contains(&item_id))
-                .map(|(name, _)| (*name).to_string())
-                .collect(),
-        )
+        Ok(lodatium_data::tag_runtime::get_all_tags_for_id(
+            lodatium_data::tag::RegistryKey::Item,
+            item.id,
+        ))
     }
 }
 
@@ -379,14 +376,10 @@ impl HostItemStackWithStore<PluginHostState> for HasSelf<PluginHostState> {
     ) -> wasmtime::Result<Vec<String>> {
         let stack = accessor.get_res(&res)?;
         let stack = stack.lock().await;
-        let item_id = stack.item.id;
-        Ok(
-            lodatium_data::tag::get_latest_map(lodatium_data::tag::RegistryKey::Item)
-                .entries()
-                .filter(|(_, tag)| tag.1.contains(&item_id))
-                .map(|(name, _)| (*name).to_string())
-                .collect(),
-        )
+        Ok(lodatium_data::tag_runtime::get_all_tags_for_id(
+            lodatium_data::tag::RegistryKey::Item,
+            stack.item.id,
+        ))
     }
 
     async fn is_correct_for_drops(

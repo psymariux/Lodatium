@@ -98,6 +98,18 @@ pub static BONE_MEAL_FEATURES: LazyLock<
     .collect()
 });
 
+#[must_use]
+pub fn is_bonemeal_feature(key: lodatium_data::configured_feature::ConfiguredFeature) -> bool {
+    if !lodatium_data::tag_runtime::has_overrides() {
+        return BONE_MEAL_FEATURES.contains(&key);
+    }
+    lodatium_data::tag_runtime::contains_id(
+        lodatium_data::tag::RegistryKey::WorldgenConfiguredFeature,
+        "minecraft:can_spawn_from_bone_meal",
+        key as u16,
+    )
+}
+
 pub enum ConfiguredFeature {
     NoOp,
     Tree(Box<TreeFeature>),

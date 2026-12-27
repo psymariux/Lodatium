@@ -495,7 +495,7 @@ impl BlockId {
     #[inline]
     #[must_use]
     pub fn has_tag(self, tag: Tag) -> bool {
-        tag.1.contains(&self.0)
+        tag.contains_id(RegistryKey::Block, self.0)
     }
 }
 

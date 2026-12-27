@@ -13,11 +13,12 @@ use crate::command::string_reader::StringReader;
 use crate::entity::EntityBase;
 use crate::entity::player::Player;
 use crate::world::World;
-use lodatium_data::Advancement;
 use lodatium_data::entity::EntityType;
+use lodatium_data::tag::RegistryKey;
 use lodatium_nbt::compound::NbtCompound;
 use lodatium_nbt::tag::NbtTag;
 use lodatium_util::GameMode;
+use lodatium_util::identifier::Identifier;
 use lodatium_util::math::boundingbox::BoundingBox;
 use lodatium_util::math::bounds::{DoubleBounds, FloatDegreeBounds, IntBounds};
 use lodatium_util::math::vector3::Vector3;
@@ -445,6 +446,13 @@ impl Order {
     }
 }
 
+/// Condition inside `@a[advancements={...}]`: either overall completion or per-criterion checks.
+#[derive(Debug, Clone)]
+pub enum AdvancementCondition {
+    Done(bool),
+    Criteria(HashMap<String, bool>),
+}
+
 /// A predicate for an entity selector.
 #[derive(Debug, Clone)]
 pub enum EntitySelectorPredicate {
@@ -462,6 +470,8 @@ pub enum EntitySelectorPredicate {
     Distance(DoubleBounds, Vector3<f64>),
     /// A predicate to check the entity type. This check can also be inverted.
     EntityType(&'static EntityType, bool),
+    /// A predicate to check an entity type tag (`type=#namespace:tag`). Can be inverted.
+    EntityTypeTag(String, bool),
     /// A predicate to check the entity's name (custom or profile name).
     Name(String, bool),
     /// A predicate to check the entity's scoreboard tags.
@@ -470,8 +480,8 @@ pub enum EntitySelectorPredicate {
     Team(String, bool),
     /// A predicate to check the entity's scores.
     Scores(HashMap<String, IntBounds>),
-    /// A predicate to check the player's advancements.
-    Advancements(HashMap<String, bool>),
+    /// A predicate to check the player's advancements (vanilla and custom datapack).
+    Advancements(HashMap<String, AdvancementCondition>),
     /// A predicate to check the entity's raw NBT data.
     Nbt(NbtCompound, bool),
     /// A predicate to check loot table conditions / predicates.
@@ -589,6 +599,21 @@ impl EntitySelectorPredicate {
                 let actual_type = entity.get_entity().entity_type;
                 (actual_type.id == expected_type.id) ^ invert
             }
+            Self::EntityTypeTag(tag_id, invert) => {
+                let actual_id = entity.get_entity().entity_type.id;
+                let stripped = tag_id.strip_prefix("minecraft:").unwrap_or(tag_id);
+                let matched = lodatium_data::tag_runtime::contains_id(
+                    RegistryKey::EntityType,
+                    tag_id,
+                    actual_id,
+                ) || (stripped != tag_id
+                    && lodatium_data::tag_runtime::contains_id(
+                        RegistryKey::EntityType,
+                        stripped,
+                        actual_id,
+                    ));
+                matched ^ invert
+            }
             Self::Name(expected_name, invert) => {
                 let actual_name = entity_actual_name(entity);
                 (actual_name == *expected_name) ^ invert
@@ -623,14 +648,25 @@ impl EntitySelectorPredicate {
                 let Some(player) = entity.get_player() else {
                     return false;
                 };
-                for (adv_id, expected_done) in advancements_map {
-                    if let Some(advancement) = Advancement::from_name(adv_id) {
-                        let is_done = player.has_advancement(advancement);
-                        if is_done != *expected_done {
-                            return false;
-                        }
-                    } else {
+                for (adv_id, condition) in advancements_map {
+                    let Ok(parsed_id) = Identifier::parse(adv_id) else {
                         return false;
+                    };
+                    match condition {
+                        AdvancementCondition::Done(expected_done) => {
+                            if player.has_advancement_id(&parsed_id) != *expected_done {
+                                return false;
+                            }
+                        }
+                        AdvancementCondition::Criteria(criteria_map) => {
+                            for (crit, expected_done) in criteria_map {
+                                if player.has_advancement_criterion_id(&parsed_id, crit)
+                                    != *expected_done
+                                {
+                                    return false;
+                                }
+                            }
+                        }
                     }
                 }
                 true
@@ -653,5 +689,37 @@ impl EntitySelectorPredicate {
             }
             Self::AllOf(predicates) => predicates.iter().all(|predicate| predicate.test(entity)),
         }
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::command::argument_types::entity_selector::parser::EntitySelectorParser;
+    use crate::command::string_reader::StringReader;
+
+    #[test]
+    fn parses_entity_type_tag_and_namespaced_advancement_selectors() {
+        let mut reader = StringReader::new(
+            "@e[type=#incendium:piglins,type=!#minecraft:arrows,advancements={blazeandcave:nether/root=true,custom:quest={step1=true,step2=false}}]",
+        );
+        let selector = EntitySelectorParser::new(&mut reader, true)
+            .parse_and_consume()
+            .expect("selector with #entity_tag and namespaced advancements must parse");
+
+        assert!(selector.predicates.iter().any(|p| matches!(
+            p,
+            EntitySelectorPredicate::EntityTypeTag(tag, false) if tag == "incendium:piglins"
+        )));
+        assert!(selector.predicates.iter().any(|p| matches!(
+            p,
+            EntitySelectorPredicate::EntityTypeTag(tag, true) if tag == "minecraft:arrows"
+        )));
+        assert!(selector.predicates.iter().any(|p| matches!(
+            p,
+            EntitySelectorPredicate::Advancements(map)
+                if matches!(map.get("blazeandcave:nether/root"), Some(AdvancementCondition::Done(true)))
+                    && matches!(map.get("custom:quest"), Some(AdvancementCondition::Criteria(c)) if c.get("step1") == Some(&true) && c.get("step2") == Some(&false))
+        )));
     }
 }

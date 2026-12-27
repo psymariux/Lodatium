@@ -3140,11 +3140,19 @@ impl World {
         player: &Arc<Player>,
         server: &Arc<Server>,
     ) -> bool {
-        let dimensions: Vec<ResourceLocation> = server
-            .dimensions
+        let mut dimensions: Vec<ResourceLocation> = server
+            .worlds
+            .load()
             .iter()
-            .map(|d| ResourceLocation::from(d.minecraft_name))
+            .map(|w| ResourceLocation::from(w.dimension.minecraft_name))
             .collect();
+        if dimensions.is_empty() {
+            dimensions = server
+                .dimensions
+                .iter()
+                .map(|d| ResourceLocation::from(d.minecraft_name))
+                .collect();
+        }
 
         // This code follows the vanilla packet order
         let entity_id = player.entity_id();
@@ -3249,9 +3257,7 @@ impl World {
             let version = client.version.load();
             let mut tags = Vec::new();
             for &key in lodatium_data::tag::RegistryKey::NETWORK_KEYS {
-                if lodatium_data::tag::get_registry_key_tags(version, key)
-                    .is_some_and(|map| !map.is_empty())
-                {
+                if lodatium_data::tag_runtime::has_network_tags(version, key) {
                     tags.push(key);
                 }
             }
@@ -3504,11 +3510,24 @@ impl World {
             && server.advanced_config.recipe.send_recipes
             && java_client.version.load() >= JavaMinecraftVersion::V_1_21_2
         {
+            let dynamic_recipes = server.recipe_manager.get_dynamic_recipes();
+            let client_version = java_client.version.load();
+            if let Ok(payload) =
+                lodatium_protocol::java::client::play::CUpdateRecipes::build_payload(
+                    &dynamic_recipes,
+                    &client_version,
+                )
+            {
+                let update_packet =
+                    lodatium_protocol::java::client::play::CUpdateRecipes::new(&payload);
+                if let Ok(data) = java_client.serialize_packet(&update_packet) {
+                    java_client.send_packet_now(data).await;
+                }
+            }
             let settings_packet = CRecipeBookSettings::default_closed();
             if let Ok(data) = java_client.serialize_packet(&settings_packet) {
                 java_client.send_packet_now(data).await;
             }
-            let dynamic_recipes = server.recipe_manager.get_dynamic_recipes();
             let add_packet = CRecipeBookAdd::new(true, &dynamic_recipes);
             if let Ok(data) = java_client.serialize_packet(&add_packet) {
                 java_client.send_packet_now(data).await;
@@ -6014,6 +6033,13 @@ impl World {
 
     pub fn get_biome(&self, position: &BlockPos) -> &'static Biome {
         self.level.try_get_biome(position).unwrap_or(&Biome::PLAINS)
+    }
+
+    #[must_use]
+    pub fn get_biome_id(&self, position: &BlockPos) -> u8 {
+        self.level
+            .try_get_biome_id(position)
+            .unwrap_or(Biome::PLAINS.id)
     }
 
     pub fn schedule_block_tick(

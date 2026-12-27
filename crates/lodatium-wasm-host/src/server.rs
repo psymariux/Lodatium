@@ -368,16 +368,20 @@ impl lodatium::plugin::server::HostServer for PluginHostState {
         _rep: Resource<Server>,
         id: String,
     ) -> wasmtime::Result<Option<lodatium::plugin::advancement::AdvancementInfo>> {
-        let Some(advancement) = crate::advancement::find_advancement(&id) else {
+        let server = self.require_server()?;
+        let Some(advancement) = crate::advancement::find_advancement(server, &id) else {
             return Ok(None);
         };
-        crate::advancement::to_wasm_advancement_info(self, advancement).map(Some)
+        crate::advancement::to_wasm_advancement_info(self, &advancement).map(Some)
     }
 
     fn get_all_advancement_ids(&mut self, _rep: Resource<Server>) -> wasmtime::Result<Vec<String>> {
-        let ids = lodatium_data::Advancement::get_identifier_list()
-            .iter()
-            .map(ToString::to_string)
+        let server = self.require_server()?;
+        let ids = server
+            .advancement_manager
+            .get_advancements()
+            .into_iter()
+            .map(|id| id.to_string())
             .collect();
         Ok(ids)
     }

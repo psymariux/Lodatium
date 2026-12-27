@@ -1,3 +1,6 @@
+use std::collections::{HashMap, HashSet};
+use std::sync::{LazyLock, RwLock};
+
 use lodatium_data::effect::StatusEffect;
 use lodatium_data::structures::StructureKeys;
 use lodatium_data::tag::{self, RegistryKey};
@@ -17,6 +20,72 @@ pub static BIOME_REGISTRY: Identifier = Identifier::vanilla_static("worldgen/bio
 pub static STRUCTURE_REGISTRY: Identifier = Identifier::vanilla_static("worldgen/structure");
 pub static POI_REGISTRY: Identifier = Identifier::vanilla_static("point_of_interest_type");
 pub static MOB_EFFECT_REGISTRY: Identifier = Identifier::vanilla_static("mob_effect");
+
+static CUSTOM_BIOMES: LazyLock<RwLock<HashMap<Box<str>, u8>>> = LazyLock::new(RwLock::default);
+static CUSTOM_STRUCTURES: LazyLock<RwLock<HashSet<Box<str>>>> = LazyLock::new(RwLock::default);
+
+/// Replaces the runtime custom structure registry mirror used by `/locate structure` suggestions.
+pub fn replace_custom_structures<'a>(entries: impl Iterator<Item = &'a str>) {
+    let set: HashSet<Box<str>> = entries.map(Into::into).collect();
+    *CUSTOM_STRUCTURES
+        .write()
+        .unwrap_or_else(std::sync::PoisonError::into_inner) = set;
+}
+
+/// Returns all currently registered runtime custom structure IDs (sorted).
+#[must_use]
+pub fn custom_structure_names() -> Vec<String> {
+    let mut names: Vec<String> = CUSTOM_STRUCTURES
+        .read()
+        .unwrap_or_else(std::sync::PoisonError::into_inner)
+        .iter()
+        .map(std::string::ToString::to_string)
+        .collect();
+    names.sort_unstable();
+    names
+}
+
+/// Replaces the runtime custom biome registry mirror used by command parsers and suggestions.
+pub fn replace_custom_biomes<'a>(entries: impl Iterator<Item = (u8, &'a str)>) {
+    let mut map = HashMap::new();
+    for (id, name) in entries {
+        map.insert(name.into(), id);
+    }
+    *CUSTOM_BIOMES
+        .write()
+        .unwrap_or_else(std::sync::PoisonError::into_inner) = map;
+}
+
+/// Registers or updates a single runtime custom biome in the command parser mirror.
+pub fn register_custom_biome(id: u8, name: &str) {
+    CUSTOM_BIOMES
+        .write()
+        .unwrap_or_else(std::sync::PoisonError::into_inner)
+        .insert(name.into(), id);
+}
+
+/// Returns the raw biome ID of a runtime custom biome by full namespaced ID.
+#[must_use]
+pub fn custom_biome_id(name: &str) -> Option<u8> {
+    CUSTOM_BIOMES
+        .read()
+        .unwrap_or_else(std::sync::PoisonError::into_inner)
+        .get(name)
+        .copied()
+}
+
+/// Returns all currently registered runtime custom biome names (sorted).
+#[must_use]
+pub fn custom_biome_names() -> Vec<String> {
+    let mut names: Vec<String> = CUSTOM_BIOMES
+        .read()
+        .unwrap_or_else(std::sync::PoisonError::into_inner)
+        .keys()
+        .map(std::string::ToString::to_string)
+        .collect();
+    names.sort_unstable();
+    names
+}
 
 pub static ERROR_UNKNOWN_RESOURCE: CommandErrorType<2> = CommandErrorType::new(
     translation::java::ARGUMENT_RESOURCE_NOT_FOUND,
@@ -53,16 +122,38 @@ impl ResourceOrTag {
     pub fn biome_ids(&self) -> Vec<u8> {
         use lodatium_data::biome::Biome;
         match self {
-            Self::Resource(id) => Biome::from_name(id.path())
-                .map(|b| b.id)
-                .into_iter()
-                .collect(),
-            Self::Tag(id) => tag::get_tag_values(RegistryKey::WorldgenBiome, &id.to_string())
+            Self::Resource(id) => {
+                if id.is_vanilla()
+                    && let Some(b) = Biome::from_name(id.path())
+                {
+                    return vec![b.id];
+                }
+                custom_biome_id(&id.to_string()).into_iter().collect()
+            }
+            Self::Tag(id) => {
+                let tag_key = id.to_string();
+                let mut ids: Vec<u8> = lodatium_data::tag_runtime::get_tag_ids_resolved(
+                    RegistryKey::WorldgenBiome,
+                    &tag_key,
+                )
                 .into_iter()
                 .flatten()
-                .filter_map(|name| Biome::from_name(name))
-                .map(|b| b.id)
-                .collect(),
+                .filter_map(|raw_id| u8::try_from(raw_id).ok())
+                .collect();
+                if let Some(names) = lodatium_data::tag_runtime::get_tag_values_resolved(
+                    RegistryKey::WorldgenBiome,
+                    &tag_key,
+                ) {
+                    for name in &names {
+                        if let Some(cid) = custom_biome_id(name)
+                            && !ids.contains(&cid)
+                        {
+                            ids.push(cid);
+                        }
+                    }
+                }
+                ids
+            }
         }
     }
 
@@ -99,17 +190,21 @@ fn suggest_for_registry(registry: &Identifier, builder: SuggestionsBuilder) -> S
     let tags = |key: RegistryKey| tag::get_latest_map(key).keys().copied();
 
     if *registry == STRUCTURE_REGISTRY {
-        let structures = StructureKeys::all_names()
+        let mut structures: Vec<String> = StructureKeys::all_names()
             .iter()
-            .map(|&name| name.to_string());
+            .map(|&name| name.to_string())
+            .collect();
+        structures.extend(custom_structure_names());
         builder
             .filter_and_suggest_tags(tags(RegistryKey::WorldgenStructure))
             .filter_and_suggest_iter(structures)
             .build()
     } else if *registry == BIOME_REGISTRY {
-        let biomes = lodatium_data::biome::Biome::ALL
+        let mut biomes: Vec<String> = lodatium_data::biome::Biome::ALL
             .iter()
-            .map(|biome| format!("minecraft:{}", biome.registry_id));
+            .map(|biome| format!("minecraft:{}", biome.registry_id))
+            .collect();
+        biomes.extend(custom_biome_names());
         builder
             .filter_and_suggest_tags(tags(RegistryKey::WorldgenBiome))
             .filter_and_suggest_iter(biomes)
@@ -204,7 +299,8 @@ impl<S: crate::source::CommandSource> ArgumentType<S> for ResourceOrTagArgument 
         match &value {
             ResourceOrTag::Resource(id) => {
                 let known = if self.0 == BIOME_REGISTRY {
-                    id.is_vanilla() && lodatium_data::biome::Biome::from_name(id.path()).is_some()
+                    (id.is_vanilla() && lodatium_data::biome::Biome::from_name(id.path()).is_some())
+                        || custom_biome_id(&id.to_string()).is_some()
                 } else if self.0 == MOB_EFFECT_REGISTRY {
                     find_mob_effect(id).is_some()
                 } else {
@@ -234,7 +330,8 @@ impl<S: crate::source::CommandSource> ArgumentType<S> for ResourceOrTagArgument 
                 };
 
                 if let Some(key) = registry_key
-                    && tag::get_tag_values(key, &id.to_string()).is_none()
+                    && lodatium_data::tag_runtime::get_tag_values_resolved(key, &id.to_string())
+                        .is_none()
                 {
                     return Err(ERROR_UNKNOWN_TAG.create_without_context(
                         TextComponent::text(id.to_string()),

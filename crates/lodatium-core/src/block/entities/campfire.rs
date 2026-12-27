@@ -114,9 +114,33 @@ impl BlockEntity for CampfireBlockEntity {
                 continue;
             }
 
-            let Some(recipe) =
-                get_cooking_recipe_with_ingredient(stack.item, CookingRecipeKind::CampfireCooking)
-            else {
+            let Some(recipe) = world.server.upgrade().map_or_else(
+                || {
+                    get_cooking_recipe_with_ingredient(
+                        stack.item,
+                        CookingRecipeKind::CampfireCooking,
+                    )
+                    .and_then(|r| {
+                        let key = r
+                            .result
+                            .id
+                            .strip_prefix("minecraft:")
+                            .unwrap_or(r.result.id);
+                        let item = Item::from_registry_key(key)?;
+                        Some(crate::server::recipe::ResolvedCookingRecipe {
+                            recipe_id: r.recipe_id.to_owned(),
+                            result_stack: ItemStack::new(r.result.count, item),
+                            cooking_time: r.cookingtime,
+                            experience: r.experience,
+                        })
+                    })
+                },
+                |server| {
+                    server
+                        .recipe_manager
+                        .find_cooking_recipe(stack.item, CookingRecipeKind::CampfireCooking)
+                },
+            ) else {
                 continue;
             };
 
@@ -124,7 +148,7 @@ impl BlockEntity for CampfireBlockEntity {
                 .lock()
                 .unwrap_or_else(std::sync::PoisonError::into_inner);
             if total <= 0 {
-                total = recipe.cookingtime;
+                total = recipe.cooking_time;
                 if let Some(server) = world.server.upgrade() {
                     let mut event =
                         crate::plugin::api::events::block::campfire_start::CampfireStartEvent::new(
@@ -165,16 +189,15 @@ impl BlockEntity for CampfireBlockEntity {
                 continue;
             }
 
-            let Some(result_item) = Item::from_registry_key(recipe.result.id) else {
+            let mut result = recipe.result_stack;
+            if result.is_empty() {
                 continue;
-            };
-
-            let mut result = ItemStack::new(recipe.result.count, result_item);
+            }
             if let Some(server) = world.server.upgrade() {
                 let mut event = crate::plugin::api::events::block::block_cook::BlockCookEvent::new(
                     self.position,
                     world.clone(),
-                    stack.clone(),
+                    stack,
                     result.clone(),
                 );
                 event = server.plugin_manager.fire_blocking(&server, event);

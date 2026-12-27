@@ -589,6 +589,49 @@ pub fn write_world_gen_settings(
         if let Some(bs) = &dim.generator.biome_source {
             let mut bs_comp = NbtCompound::new();
             match bs {
+                crate::world_info::BiomeSource::MultiNoiseBiomes { biomes, biome_type } => {
+                    bs_comp.put_string("type", biome_type.clone());
+                    let param_tag = |p: &crate::world_info::ClimateParameterValue| match *p {
+                        crate::world_info::ClimateParameterValue::Point(v) => {
+                            NbtTag::Float(v as f32)
+                        }
+                        crate::world_info::ClimateParameterValue::Range([min, max]) => {
+                            NbtTag::List(vec![NbtTag::Float(min as f32), NbtTag::Float(max as f32)])
+                        }
+                    };
+                    let entries = biomes
+                        .iter()
+                        .map(|entry| {
+                            let mut entry_comp = NbtCompound::new();
+                            entry_comp.put_string("biome", entry.biome.clone());
+                            let mut params = NbtCompound::new();
+                            params.put("temperature", param_tag(&entry.parameters.temperature));
+                            params.put("humidity", param_tag(&entry.parameters.humidity));
+                            params.put(
+                                "continentalness",
+                                param_tag(&entry.parameters.continentalness),
+                            );
+                            params.put("erosion", param_tag(&entry.parameters.erosion));
+                            params.put("weirdness", param_tag(&entry.parameters.weirdness));
+                            params.put("depth", param_tag(&entry.parameters.depth));
+                            params.put_float("offset", entry.parameters.offset as f32);
+                            entry_comp.put_compound("parameters", params);
+                            NbtTag::Compound(entry_comp)
+                        })
+                        .collect();
+                    bs_comp.put("biomes", NbtTag::List(entries));
+                }
+                crate::world_info::BiomeSource::Checkerboard {
+                    biomes,
+                    scale,
+                    biome_type,
+                } => {
+                    bs_comp.put_string("type", biome_type.clone());
+                    bs_comp.put("biomes", json_to_nbt_tag(biomes));
+                    if let Some(scale) = scale {
+                        bs_comp.put_int("scale", *scale);
+                    }
+                }
                 crate::world_info::BiomeSource::WithPreset { preset, biome_type } => {
                     bs_comp.put_string("preset", preset.clone());
                     bs_comp.put_string("type", biome_type.clone());

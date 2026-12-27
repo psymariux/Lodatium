@@ -157,6 +157,156 @@ pub fn find_nearest_structure_start_in_sets(
     search_structure_starts(origin, searches, max_search_radius, generator, true)
 }
 
+/// Finds the nearest custom datapack Jigsaw structure start among `target_ids` in this dimension.
+#[must_use]
+#[expect(clippy::too_many_lines)]
+pub fn find_nearest_custom_structure_start(
+    origin: BlockPos,
+    target_ids: &[String],
+    max_search_radius: i32,
+    generator: &WorldGenerator,
+) -> Option<(BlockPos, String)> {
+    use crate::generation::{
+        datapack_worldgen::{
+            CompiledDatapackStructureSet, datapack_worldgen, has_datapack_worldgen,
+            weighted_custom_structure_order,
+        },
+        structure::placement::should_generate_custom_structure,
+    };
+    if target_ids.is_empty() || !has_datapack_worldgen() {
+        return None;
+    }
+    let snap = datapack_worldgen();
+    if snap.compiled_structure_sets.is_empty() {
+        return None;
+    }
+
+    generator
+        .with_structure_context(|mut ctx| {
+            let noise_generator = ctx.generator;
+            let matching_sets: Vec<&std::sync::Arc<CompiledDatapackStructureSet>> = snap
+                .compiled_structure_sets
+                .iter()
+                .filter(|set| {
+                    set.allowed_biomes
+                        .iter()
+                        .any(|b| noise_generator.possible_biomes.contains(&u16::from(*b)))
+                        && set
+                            .structures
+                            .iter()
+                            .any(|e| target_ids.iter().any(|t| t == &e.structure_id))
+                })
+                .collect();
+            if matching_sets.is_empty() {
+                return None;
+            }
+
+            let mut biome_sampler = None;
+            let chunk_origin_x = origin.0.x >> 4;
+            let chunk_origin_z = origin.0.z >> 4;
+            let world_seed = noise_generator.random_config.seed as i64;
+            let global_cache = &noise_generator.global_structure_cache;
+            let first_in_each_placement = matching_sets.len() > 1;
+
+            for radius in 0..=max_search_radius {
+                let mut nearest: Option<(FoundStructure, String)> = None;
+                'placement: for set in &matching_sets {
+                    let spread = RandomSpreadStructurePlacement {
+                        spacing: set.placement.spacing,
+                        separation: set.placement.separation,
+                        spread_type: Some(set.placement.spread_type),
+                    };
+                    let region_origin_x = floor_div(chunk_origin_x, spread.spacing);
+                    let region_origin_z = floor_div(chunk_origin_z, spread.spacing);
+                    for region_x_offset in -radius..=radius {
+                        for region_z_offset in -radius..=radius {
+                            if region_x_offset.abs() != radius && region_z_offset.abs() != radius {
+                                continue;
+                            }
+                            let (chunk_x, chunk_z) = get_structure_chunk_in_region(
+                                &spread,
+                                world_seed,
+                                region_origin_x + region_x_offset,
+                                region_origin_z + region_z_offset,
+                                set.placement.salt,
+                            );
+                            if !should_generate_custom_structure(
+                                &set.placement,
+                                &snap.compiled_structure_sets,
+                                &noise_generator.structure_calculator,
+                                chunk_x,
+                                chunk_z,
+                                global_cache,
+                                0,
+                            ) {
+                                continue;
+                            }
+
+                            let mut has_custom = |id: &str| -> bool {
+                                let Some(compiled) = snap.compiled_structures.get(id) else {
+                                    return false;
+                                };
+                                ctx.has_custom_start(compiled, chunk_x, chunk_z, &mut biome_sampler)
+                            };
+
+                            if !set.structures.iter().any(|e| {
+                                target_ids.iter().any(|t| t == &e.structure_id)
+                                    && has_custom(&e.structure_id)
+                            }) {
+                                continue;
+                            }
+
+                            let ordered = if set.structures.len() == 1 {
+                                set.structures.clone()
+                            } else {
+                                weighted_custom_structure_order(
+                                    &set.structures,
+                                    noise_generator.random_config.seed,
+                                    chunk_x,
+                                    chunk_z,
+                                )
+                            };
+                            let Some(winning_id) = ordered
+                                .into_iter()
+                                .map(|e| e.structure_id)
+                                .find(|id| has_custom(id))
+                                .filter(|id| target_ids.iter().any(|t| t == id))
+                            else {
+                                continue;
+                            };
+
+                            let position = BlockPos::new(
+                                (chunk_x << 4) + set.placement.locate_offset[0],
+                                set.placement.locate_offset[1],
+                                (chunk_z << 4) + set.placement.locate_offset[2],
+                            );
+                            let dx = f64::from(position.0.x - origin.0.x);
+                            let dz = f64::from(position.0.z - origin.0.z);
+                            let found = FoundStructure {
+                                pos: position,
+                                distance_sq: dx * dx + dz * dz,
+                            };
+                            if nearest
+                                .as_ref()
+                                .is_none_or(|(cur, _)| found.distance_sq < cur.distance_sq)
+                            {
+                                nearest = Some((found, winning_id));
+                            }
+                            if first_in_each_placement {
+                                continue 'placement;
+                            }
+                        }
+                    }
+                }
+                if let Some((found, id)) = nearest {
+                    return Some((found.pos, id));
+                }
+            }
+            None
+        })
+        .flatten()
+}
+
 fn search_structure_starts(
     origin: BlockPos,
     searches: &[(&StructureSet, &[StructureKeys])],
@@ -224,6 +374,51 @@ impl<'a> super::StructureContext<'a> {
                     self.biome_supplier,
                     biome_sampler,
                 )
+            })
+            .is_some()
+    }
+
+    fn has_custom_start(
+        &mut self,
+        compiled: &crate::generation::datapack_worldgen::CompiledDatapackStructure,
+        chunk_x: i32,
+        chunk_z: i32,
+        biome_sampler: &mut Option<
+            crate::generation::noise::router::multi_noise_sampler::MultiNoiseSampler<'a>,
+        >,
+    ) -> bool {
+        use crate::generation::{
+            noise::router::multi_noise_sampler::MultiNoiseSampler,
+            structure::structures::{StructureGeneratorContext, create_chunk_random},
+        };
+        let noise_generator = self.generator;
+        let world_seed = noise_generator.random_config.seed as i64;
+        let biome_supplier = self.biome_supplier;
+        self.starts
+            .get_or_compute_custom(&compiled.id, chunk_x, chunk_z, || {
+                let settings = noise_generator.settings;
+                let mns = biome_sampler.get_or_insert_with(|| {
+                    MultiNoiseSampler::generate(&noise_generator.base_router.multi_noise)
+                });
+                let context = StructureGeneratorContext {
+                    seed: world_seed,
+                    chunk_x,
+                    chunk_z,
+                    random: create_chunk_random(world_seed, chunk_x, chunk_z),
+                    sea_level: settings.sea_level,
+                    min_y: (settings.shape.min_y as i32).max(noise_generator.dimension.min_y),
+                    height: settings
+                        .shape
+                        .height
+                        .min(noise_generator.dimension.height as u16),
+                    height_sampler: Some(&mut *self.height_sampler),
+                    structure_key: None,
+                };
+                compiled.generate_position(context, |pos| {
+                    let biome_id =
+                        biome_supplier.biome_id(pos.0.x >> 2, pos.0.y >> 2, pos.0.z >> 2, mns);
+                    compiled.biomes.contains(&biome_id)
+                })
             })
             .is_some()
     }

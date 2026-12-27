@@ -209,42 +209,15 @@ impl BrewingStandBlockEntity {
                     .get_data_component::<lodatium_data::data_component_impl::PotionContentsImpl>()
                     .and_then(|pc| pc.potion_id);
 
-                // 1. Try data-driven BREWING_RECIPES
+                // 1. Try dynamic brewing recipes from loaded datapacks first (allow overrides)
                 let mut item_brewed = false;
-                for recipe in &BREWING_RECIPES {
-                    if slot_item_id == recipe.from_item().id
-                        && recipe.ingredient().id == ingredient_id
-                        && potion_id == Some(recipe.from_potion().id as i32)
-                    {
-                        let mut new_slot = ItemStack::new(1, recipe.to_item());
-                        let mut pc = slot
-                            .get_data_component::<lodatium_data::data_component_impl::PotionContentsImpl>()
-                            .cloned()
-                            .unwrap_or_else(|| lodatium_data::data_component_impl::PotionContentsImpl {
-                                potion_id: None,
-                                custom_color: None,
-                                custom_effects: Vec::new(),
-                                custom_name: None,
-                            });
-                        pc.potion_id = Some(recipe.to_potion().id as i32);
-                        new_slot.set_data_component(pc);
-                        *slot = new_slot;
-                        item_brewed = true;
-                        ingredient_used = true;
-                        break;
-                    }
-                }
-
-                if item_brewed {
-                    continue;
-                }
-
-                // 2. Try dynamic brewing recipes from loaded datapacks
+                let mut vanilla_disabled = false;
                 if let Some(server) = world.server.upgrade() {
-                    let dynamic_recipes = server.recipe_manager.get_dynamic_recipes_internal();
+                    let snapshot = server.recipe_manager.load_snapshot();
+                    vanilla_disabled = snapshot.vanilla_disabled;
                     let slot_key = format!("minecraft:{}", slot.get_item().registry_key);
                     let ing_key = format!("minecraft:{}", ingredient.get_item().registry_key);
-                    for dyn_recipe in &dynamic_recipes {
+                    for dyn_recipe in &snapshot.dynamic_recipes {
                         if let DynamicRecipe::Brewing(r) = dyn_recipe
                             && r.input_item == slot_key
                             && r.reagent == ing_key
@@ -283,10 +256,39 @@ impl BrewingStandBlockEntity {
                                 }
                                 new_slot.set_data_component(pc);
                                 *slot = new_slot;
+                                item_brewed = true;
                                 ingredient_used = true;
                                 break;
                             }
                         }
+                    }
+                }
+
+                if item_brewed || vanilla_disabled {
+                    continue;
+                }
+
+                // 2. Fall back to data-driven vanilla BREWING_RECIPES
+                for recipe in &BREWING_RECIPES {
+                    if slot_item_id == recipe.from_item().id
+                        && recipe.ingredient().id == ingredient_id
+                        && potion_id == Some(recipe.from_potion().id as i32)
+                    {
+                        let mut new_slot = ItemStack::new(1, recipe.to_item());
+                        let mut pc = slot
+                            .get_data_component::<lodatium_data::data_component_impl::PotionContentsImpl>()
+                            .cloned()
+                            .unwrap_or_else(|| lodatium_data::data_component_impl::PotionContentsImpl {
+                                potion_id: None,
+                                custom_color: None,
+                                custom_effects: Vec::new(),
+                                custom_name: None,
+                            });
+                        pc.potion_id = Some(recipe.to_potion().id as i32);
+                        new_slot.set_data_component(pc);
+                        *slot = new_slot;
+                        ingredient_used = true;
+                        break;
                     }
                 }
             }

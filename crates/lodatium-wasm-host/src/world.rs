@@ -168,23 +168,20 @@ fn search_origin(origin: WitBlockPos) -> Option<BlockPos> {
 
 /// The biome ids named by a biome id or a `#tag`.
 fn biome_ids(searched: &str) -> FxHashSet<u8> {
-    let tag_biomes = searched.strip_prefix('#').map(|tag| {
-        let tag = if tag.contains(':') {
-            tag.to_string()
-        } else {
-            format!("minecraft:{tag}")
-        };
-        lodatium_data::tag::get_tag_values(lodatium_data::tag::RegistryKey::WorldgenBiome, &tag)
-            .map(<[_]>::to_vec)
-            .unwrap_or_default()
-    });
-    tag_biomes
-        .unwrap_or_else(|| vec![searched])
+    if let Some(tag) = searched.strip_prefix('#') {
+        return lodatium_data::tag_runtime::get_tag_ids_resolved(
+            lodatium_data::tag::RegistryKey::WorldgenBiome,
+            tag,
+        )
         .into_iter()
-        .filter_map(|name| {
-            let name = name.strip_prefix("minecraft:").unwrap_or(name);
-            lodatium_data::biome::Biome::from_name(name).map(|biome| biome.id)
-        })
+        .flatten()
+        .filter_map(|id| u8::try_from(id).ok())
+        .collect();
+    }
+    let name = searched.strip_prefix("minecraft:").unwrap_or(searched);
+    lodatium_data::biome::Biome::from_name(name)
+        .map(|biome| biome.id)
+        .into_iter()
         .collect()
 }
 
@@ -653,43 +650,29 @@ impl lodatium::plugin::world::Host for PluginHostState {
     }
 
     fn get_blocks_in_tag(&mut self, tag: String) -> wasmtime::Result<Vec<String>> {
-        use lodatium_data::tag::Taggable;
-        Ok(lodatium_data::Block::get_tag_values(&tag)
-            .map(|vals| vals.iter().map(|s| (*s).to_string()).collect())
-            .unwrap_or_default())
+        Ok(lodatium_data::tag_runtime::get_tag_values_resolved(
+            lodatium_data::tag::RegistryKey::Block,
+            &tag,
+        )
+        .unwrap_or_default())
     }
 
     fn get_block_ids_in_tag(&mut self, tag: String) -> wasmtime::Result<Vec<u16>> {
-        let tag = tag.strip_prefix('#').unwrap_or(&tag);
-        let ids = lodatium_data::tag::get_tag_ids(lodatium_data::tag::RegistryKey::Block, tag)
-            .or_else(|| {
-                if !tag.contains(':') {
-                    let full = format!("minecraft:{tag}");
-                    lodatium_data::tag::get_tag_ids(lodatium_data::tag::RegistryKey::Block, &full)
-                } else if let Some(stripped) = tag.strip_prefix("minecraft:") {
-                    lodatium_data::tag::get_tag_ids(
-                        lodatium_data::tag::RegistryKey::Block,
-                        stripped,
-                    )
-                } else {
-                    None
-                }
-            });
-        Ok(ids.map(<[u16]>::to_vec).unwrap_or_default())
+        Ok(lodatium_data::tag_runtime::get_tag_ids_resolved(
+            lodatium_data::tag::RegistryKey::Block,
+            &tag,
+        )
+        .unwrap_or_default())
     }
 
     fn get_block_tags(&mut self, block_name: String) -> wasmtime::Result<Vec<String>> {
         let Some(block) = lodatium_data::Block::from_name(&block_name) else {
             return Ok(Vec::new());
         };
-        let block_id = block.id.as_u16();
-        Ok(
-            lodatium_data::tag::get_latest_map(lodatium_data::tag::RegistryKey::Block)
-                .entries()
-                .filter(|(_, tag)| tag.1.contains(&block_id))
-                .map(|(name, _)| (*name).to_string())
-                .collect(),
-        )
+        Ok(lodatium_data::tag_runtime::get_all_tags_for_id(
+            lodatium_data::tag::RegistryKey::Block,
+            block.id.as_u16(),
+        ))
     }
 
     fn is_entity_type_in_tag(
@@ -708,10 +691,11 @@ impl lodatium::plugin::world::Host for PluginHostState {
     }
 
     fn get_entity_types_in_tag(&mut self, tag: String) -> wasmtime::Result<Vec<String>> {
-        use lodatium_data::tag::Taggable;
-        Ok(lodatium_data::entity::EntityType::get_tag_values(&tag)
-            .map(|vals| vals.iter().map(|s| (*s).to_string()).collect())
-            .unwrap_or_default())
+        Ok(lodatium_data::tag_runtime::get_tag_values_resolved(
+            lodatium_data::tag::RegistryKey::EntityType,
+            &tag,
+        )
+        .unwrap_or_default())
     }
 
     fn get_entity_type_tags(&mut self, entity_type_name: String) -> wasmtime::Result<Vec<String>> {
@@ -721,14 +705,10 @@ impl lodatium::plugin::world::Host for PluginHostState {
         let Some(entity_type) = lodatium_data::entity::EntityType::from_name(name) else {
             return Ok(Vec::new());
         };
-        let entity_id = entity_type.id;
-        Ok(
-            lodatium_data::tag::get_latest_map(lodatium_data::tag::RegistryKey::EntityType)
-                .entries()
-                .filter(|(_, tag)| tag.1.contains(&entity_id))
-                .map(|(tag_name, _)| (*tag_name).to_string())
-                .collect(),
-        )
+        Ok(lodatium_data::tag_runtime::get_all_tags_for_id(
+            lodatium_data::tag::RegistryKey::EntityType,
+            entity_type.id,
+        ))
     }
 }
 impl lodatium::plugin::particles::Host for PluginHostState {}

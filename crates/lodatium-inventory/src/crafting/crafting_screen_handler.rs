@@ -40,7 +40,8 @@ use lodatium_data::dye_color::DyeColor;
 use lodatium_data::item::Item;
 use lodatium_data::item_stack::ItemStack;
 use lodatium_data::recipes::{
-    CraftingRecipeTypes, RECIPES_CRAFTING, RecipeResultStruct, SpecialCraftingRecipe,
+    CraftingRecipeTypes, RECIPES_CRAFTING, RECIPES_CRAFTING_IDS, RecipeResultStruct,
+    SpecialCraftingRecipe,
 };
 use lodatium_data::screen::WindowType;
 use lodatium_data::statistic::StatisticCategory;
@@ -941,34 +942,39 @@ fn recipe_matches(
             }
             let x_offset = top_x;
             let y_offset = top_y;
-            let mut matched = true;
-            'outer: for (y, row_str) in pattern.iter().enumerate() {
-                for (x, current_key) in row_str.chars().enumerate() {
-                    let slot = inventory
-                        .get_stack((y + y_offset) * inventory.get_width() + (x + x_offset));
-                    if current_key == ' ' {
-                        if !slot.is_empty() {
-                            matched = false;
-                            break 'outer;
+            let matches_pattern = |mirrored: bool| -> bool {
+                for (y, row_str) in pattern.iter().enumerate() {
+                    let row_chars: Vec<char> = row_str.chars().collect();
+                    let row_len = row_chars.len();
+                    for (x, &current_key) in row_chars.iter().enumerate() {
+                        let grid_x = if mirrored { row_len - 1 - x } else { x };
+                        let slot = inventory.get_stack(
+                            (y + y_offset) * inventory.get_width() + (grid_x + x_offset),
+                        );
+                        if current_key == ' ' {
+                            if !slot.is_empty() {
+                                return false;
+                            }
+                            continue;
                         }
-                        continue;
-                    }
-                    let Some(ingredient) =
-                        key.iter().find(|(k, _)| *k == current_key).map(|(_, v)| v)
-                    else {
-                        matched = false;
-                        break 'outer;
-                    };
-                    if !ingredient.match_item(slot.item) {
-                        matched = false;
-                        break 'outer;
+                        let Some(ingredient) =
+                            key.iter().find(|(k, _)| *k == current_key).map(|(_, v)| v)
+                        else {
+                            return false;
+                        };
+                        if !ingredient.match_item(slot.item) {
+                            return false;
+                        }
                     }
                 }
+                true
+            };
+            if !matches_pattern(false) && !matches_pattern(true) {
+                return None;
             }
-            matched.then_some(RecipeResult::simple(
-                result.item_id.clone(),
-                result.count,
-                &[],
+            Some(result.to_item_stack().map_or_else(
+                || RecipeResult::simple(result.item_id.clone(), result.count, &[]),
+                |stack| RecipeResult::from_stack(stack, None),
             ))
         }
         GenericRecipe::Dynamic(OwnedCraftingRecipe::Shapeless {
@@ -993,10 +999,9 @@ fn recipe_matches(
                 }
                 return None;
             }
-            Some(RecipeResult::simple(
-                result.item_id.clone(),
-                result.count,
-                &[],
+            Some(result.to_item_stack().map_or_else(
+                || RecipeResult::simple(result.item_id.clone(), result.count, &[]),
+                |stack| RecipeResult::from_stack(stack, None),
             ))
         }
     }
@@ -1031,20 +1036,7 @@ pub fn match_crafting_recipe(
     let input_width = bottom_x + 1 - top_x;
     let input_height = bottom_y + 1 - top_y;
 
-    for recipe in RECIPES_CRAFTING {
-        if let Some(result) = recipe_matches(
-            GenericRecipe::Vanilla(recipe),
-            input_height,
-            input_width,
-            top_x,
-            top_y,
-            count,
-            inventory,
-        ) {
-            return Some(result);
-        }
-    }
-
+    // Dynamic datapack recipes take precedence over built-in vanilla recipes.
     if let Some(provider) = provider {
         let dynamic = provider.get_dynamic_recipes();
         for recipe in &dynamic {
@@ -1059,6 +1051,25 @@ pub fn match_crafting_recipe(
                     inventory,
                 )
             {
+                return Some(result);
+            }
+        }
+    }
+
+    if !provider.is_some_and(RecipeProvider::is_vanilla_disabled) {
+        for (recipe, recipe_id) in RECIPES_CRAFTING.iter().zip(RECIPES_CRAFTING_IDS.iter()) {
+            if provider.is_some_and(|p| p.is_vanilla_recipe_suppressed(recipe_id)) {
+                continue;
+            }
+            if let Some(result) = recipe_matches(
+                GenericRecipe::Vanilla(recipe),
+                input_height,
+                input_width,
+                top_x,
+                top_y,
+                count,
+                inventory,
+            ) {
                 return Some(result);
             }
         }

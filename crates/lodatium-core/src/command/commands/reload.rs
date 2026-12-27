@@ -27,9 +27,16 @@ impl CommandExecutor for ReloadExecutor {
         );
 
         let server = context.server().clone();
-        server.reload_datapacks(&server);
+        if let Err(_err) = server.reload_datapacks(&server) {
+            context.source.send_error(TextComponent::translate_cross(
+                translation::java::COMMANDS_RELOAD_FAILURE,
+                translation::java::COMMANDS_RELOAD_FAILURE,
+                [],
+            ));
+            return Ok(0);
+        }
 
-        Ok(0)
+        Ok(1)
     }
 }
 

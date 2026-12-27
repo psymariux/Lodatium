@@ -3,7 +3,7 @@ use lodatium_data::{Block, BlockId, BlockState, BlockStateId};
 use lodatium_util::math::position::BlockPos;
 use lodatium_util::random::{RandomGenerator, RandomImpl, xoroshiro128::Xoroshiro};
 use lodatium_world::generation::feature::{
-    configured_features::{BONE_MEAL_FEATURES, CONFIGURED_FEATURES, ConfiguredFeature},
+    configured_features::{CONFIGURED_FEATURES, ConfiguredFeature, is_bonemeal_feature},
     placed_features::{Feature, PLACED_FEATURES},
 };
 use lodatium_world::tick::TickPriority;
@@ -173,7 +173,7 @@ fn biome_bonemeal_state(
         .flat_map(|step| step.iter())
         .filter_map(|key| PLACED_FEATURES.get(key))
         .filter_map(|feature| match &feature.feature {
-            Feature::Named(key) if BONE_MEAL_FEATURES.contains(key) => Some(*key),
+            Feature::Named(key) if is_bonemeal_feature(*key) => Some(*key),
             Feature::Named(_) | Feature::Inlined(_) => None,
         })
         .collect();

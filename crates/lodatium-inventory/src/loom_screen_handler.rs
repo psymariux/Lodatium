@@ -20,7 +20,7 @@ use lodatium_data::item::Item;
 use lodatium_data::item_stack::ItemStack;
 use lodatium_data::screen::WindowType;
 use lodatium_data::sound::Sound;
-use lodatium_data::tag::{self, BannerPattern, RegistryKey, Taggable, get_tag_values};
+use lodatium_data::tag::{self, BannerPattern, RegistryKey, Taggable};
 use lodatium_protocol::java::server::play::SlotActionType;
 
 pub const NO_ITEM_REQUIRED_PATTERNS: &[&str] = BannerPattern::MINECRAFT_NO_ITEM_REQUIRED.0;
@@ -69,18 +69,19 @@ pub fn get_selectable_patterns(pattern_stack: &ItemStack) -> Vec<String> {
         return Vec::new();
     };
     let tag_name = provides.key.strip_prefix('#').unwrap_or(&provides.key);
-    get_tag_values(RegistryKey::BannerPattern, tag_name).map_or_else(Vec::new, |values| {
-        values
-            .iter()
-            .map(|s| {
-                if s.contains(':') {
-                    (*s).to_string()
-                } else {
-                    format!("minecraft:{s}")
-                }
-            })
-            .collect()
-    })
+    lodatium_data::tag_runtime::get_tag_values_resolved(RegistryKey::BannerPattern, tag_name)
+        .map_or_else(Vec::new, |values| {
+            values
+                .into_iter()
+                .map(|s| {
+                    if s.contains(':') {
+                        s
+                    } else {
+                        format!("minecraft:{s}")
+                    }
+                })
+                .collect()
+        })
 }
 
 pub struct LoomPropertyDelegate(Arc<AtomicI32>);

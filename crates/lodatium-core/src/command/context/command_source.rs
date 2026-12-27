@@ -473,6 +473,7 @@ impl lodatium_command::source::CommandSource for CommandSource {
     }
 
     fn call_result(&self, result: ReturnValue) -> Result<(), CommandSyntaxError> {
+        let result = crate::data::datapack::take_override_call_result().unwrap_or(result);
         if result.success_value()
             && let crate::command::CommandSender::CommandBlock(block_entity, ..) = &self.output
         {

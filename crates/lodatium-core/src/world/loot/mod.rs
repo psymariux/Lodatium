@@ -15,7 +15,13 @@ pub use lodatium_util::loot_table::{
 use lodatium_util::random::{RandomImpl, xoroshiro128::Xoroshiro};
 
 mod generation;
+pub mod item_modifier;
 mod predicates;
+
+pub use item_modifier::{
+    apply_item_modifier_by_id, apply_item_modifier_json, resolve_slot_source_by_id,
+    resolve_slot_source_json,
+};
 
 #[derive(Default, Clone)]
 pub struct LootContextParameters<'a> {
@@ -97,7 +103,32 @@ fn direct_attacker_weapon_has_enchantment(params: &LootContextParameters, tag: &
         })
 }
 
-fn smelt(item: &'static Item, count: i32) -> (&'static Item, i32) {
+#[allow(clippy::type_complexity)]
+pub(super) fn smelt(
+    item: &'static Item,
+    count: i32,
+    world: Option<&World>,
+) -> (
+    &'static Item,
+    i32,
+    Vec<(
+        lodatium_data::data_component::DataComponent,
+        Option<Box<dyn lodatium_data::data_component_impl::DataComponentImpl>>,
+    )>,
+) {
+    if let Some(server) = world.and_then(|w| w.server.upgrade()) {
+        if let Some(resolved) = server
+            .recipe_manager
+            .find_cooking_recipe(item, CookingRecipeKind::Smelting)
+        {
+            return (
+                resolved.result_stack.item,
+                count.saturating_mul(i32::from(resolved.result_stack.item_count)),
+                resolved.result_stack.patch,
+            );
+        }
+        return (item, count, Vec::new());
+    }
     let result =
         get_cooking_recipe_with_ingredient(item, CookingRecipeKind::Smelting).and_then(|recipe| {
             let id = recipe
@@ -112,9 +143,13 @@ fn smelt(item: &'static Item, count: i32) -> (&'static Item, i32) {
             "Couldn't smelt {} because there is no smelting recipe",
             item.registry_key
         );
-        return (item, count);
+        return (item, count, Vec::new());
     };
-    (result, count.saturating_mul(i32::from(multiplier)))
+    (
+        result,
+        count.saturating_mul(i32::from(multiplier)),
+        Vec::new(),
+    )
 }
 
 fn weather_matches(
@@ -503,7 +538,13 @@ pub fn evaluate_predicate_value(
     value: &serde_json::Value,
     params: &LootContextParameters<'_>,
 ) -> bool {
+    let server = params.world.and_then(|w| w.server.upgrade());
     lodatium_util::loot_table::parser::parse_condition_with_predicates(value, &|name| {
+        if let Some(ref srv) = server
+            && let Some(pred) = srv.datapack_manager.get_predicate(name)
+        {
+            return Some(pred);
+        }
         lodatium_data::loot_table::get_loot_predicate(name).cloned()
     })
     .map_or_else(

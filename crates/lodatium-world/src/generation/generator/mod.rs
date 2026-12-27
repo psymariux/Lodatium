@@ -257,7 +257,7 @@ impl StructureContext<'_> {
     /// Whether a piece of one of the `wanted` structures covers `pos`.
     #[must_use]
     pub fn has_structure_piece_at(
-        self,
+        mut self,
         pos: lodatium_util::math::position::BlockPos,
         wanted: &[StructureKeys],
     ) -> bool {
@@ -271,7 +271,7 @@ impl StructureContext<'_> {
         let min_y = i32::from(shape.min_y.max(bottom_y));
         let height = shape.height.min(dimension.height as u16);
         ProtoChunk::structure_references_in_chunk(
-            self,
+            &mut self,
             pos.0.x >> 4,
             pos.0.z >> 4,
             min_y,
@@ -746,7 +746,6 @@ impl WorldGenerator {
         width: usize,
         out: &mut [u8],
     ) {
-        use crate::biome::BiomeSupplier;
         use lodatium_data::chunk::Biome;
 
         let fill_vanilla = |noise_gen: &VanillaGenerator, out: &mut [u8]| {
@@ -759,10 +758,10 @@ impl WorldGenerator {
                 let biome_z = ((start_z + z as i32) * step) >> 2;
                 for x in 0..width {
                     let biome_x = ((start_x + x as i32) * step) >> 2;
-                    out[z * width + x] = noise_gen
-                        .biome_supplier
-                        .biome(biome_x, biome_y, biome_z, &mut sampler)
-                        .id;
+                    out[z * width + x] =
+                        noise_gen
+                            .biome_supplier
+                            .biome_id(biome_x, biome_y, biome_z, &mut sampler);
                 }
             }
         };
@@ -777,11 +776,8 @@ impl WorldGenerator {
                 }
             }
             Self::Flat(flat_gen) => {
-                let name = flat_gen
-                    .biome
-                    .strip_prefix("minecraft:")
-                    .unwrap_or(&flat_gen.biome);
-                let id = Biome::from_name(name).map_or(Biome::PLAINS.id, |b| b.id);
+                let id = crate::biome::datapack::resolve_biome_id(&flat_gen.biome)
+                    .unwrap_or(Biome::PLAINS.id);
                 out.fill(id);
             }
             Self::Custom(_) => out.fill(Biome::PLAINS.id),
@@ -919,15 +915,12 @@ impl VanillaGenerator {
 
     #[must_use]
     pub fn sample_biome_id(&self, block_x: i32, block_y: i32, block_z: i32) -> u8 {
-        use crate::biome::BiomeSupplier;
-
         let mut sampler =
             crate::generation::noise::router::multi_noise_sampler::MultiNoiseSampler::generate(
                 &self.base_router.multi_noise,
             );
         self.biome_supplier
-            .biome(block_x >> 2, block_y >> 2, block_z >> 2, &mut sampler)
-            .id
+            .biome_id(block_x >> 2, block_y >> 2, block_z >> 2, &mut sampler)
     }
 
     /// Vanilla's surface height estimate at `(block_x, block_z)`. `cache` keeps the estimates
@@ -990,6 +983,25 @@ impl VanillaGenerator {
         biome_source: Option<&crate::world_info::BiomeSource>,
         structure_overrides: Option<&[String]>,
     ) -> Self {
+        Self::new_with_datapack_climate(
+            seed,
+            dimension,
+            settings_name,
+            biome_source,
+            structure_overrides,
+            None,
+        )
+    }
+
+    #[must_use]
+    pub fn new_with_datapack_climate(
+        seed: Seed,
+        dimension: Dimension,
+        settings_name: Option<&str>,
+        biome_source: Option<&crate::world_info::BiomeSource>,
+        structure_overrides: Option<&[String]>,
+        climate_router: Option<Arc<crate::generation::datapack_worldgen::CompiledClimateRouter>>,
+    ) -> Self {
         let settings = settings_name
             .and_then(NoiseSettings::from_name)
             .unwrap_or_else(|| NoiseSettings::from_dimension(&dimension));
@@ -997,7 +1009,8 @@ impl VanillaGenerator {
             .and_then(MaterialRule::from_name)
             .unwrap_or_else(|| MaterialRule::from_dimension(&dimension));
         let biome_supplier =
-            crate::biome::ActiveBiomeSupplier::from_biome_source(biome_source, &dimension);
+            crate::biome::ActiveBiomeSupplier::from_biome_source(biome_source, &dimension)
+                .with_climate_router(climate_router);
         let random_config = GlobalRandomConfig::new(seed.0, settings.legacy_random_source);
 
         let base = settings_name

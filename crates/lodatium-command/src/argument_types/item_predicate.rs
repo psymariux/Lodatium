@@ -1,6 +1,7 @@
 use lodatium_data::item::Item;
 use lodatium_data::item_stack::ItemStack;
-use lodatium_data::tag::{RegistryKey, get_tag_ids};
+use lodatium_data::tag::RegistryKey;
+use lodatium_data::tag_runtime::get_tag_ids_resolved;
 use lodatium_data::translation;
 use lodatium_util::text::TextComponent;
 
@@ -63,14 +64,11 @@ impl<S: crate::source::CommandSource> ArgumentType<S> for ItemPredicateArgumentT
             };
             let stripped = normalized.strip_prefix("minecraft:").unwrap_or(&normalized);
 
-            let tag_ids = get_tag_ids(RegistryKey::Item, &normalized)
-                .or_else(|| get_tag_ids(RegistryKey::Item, stripped));
+            let tag_ids = get_tag_ids_resolved(RegistryKey::Item, &normalized)
+                .or_else(|| get_tag_ids_resolved(RegistryKey::Item, stripped));
 
-            let items = match tag_ids {
-                Some(ids) => ids.to_vec(),
-                None => {
-                    return Err(ERROR_UNKNOWN_TAG.create(reader, TextComponent::text(normalized)));
-                }
+            let Some(items) = tag_ids else {
+                return Err(ERROR_UNKNOWN_TAG.create(reader, TextComponent::text(normalized)));
             };
 
             skip_components_and_nbt(reader);

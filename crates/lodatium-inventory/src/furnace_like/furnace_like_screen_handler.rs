@@ -7,7 +7,7 @@ use crate::{
 };
 use lodatium_data::data_component_impl::CookingFuelImpl;
 use lodatium_data::item_stack::ItemStack;
-use lodatium_data::recipes::{CookingRecipeKind, CookingRecipeType};
+use lodatium_data::recipes::CookingRecipeKind;
 use lodatium_data::screen::WindowType;
 
 use crate::{
@@ -26,16 +26,7 @@ pub fn can_smelt_item(item: &lodatium_data::item::Item, window_type: WindowType)
         _ => return false,
     };
 
-    lodatium_data::recipes::RECIPES_COOKING
-        .iter()
-        .any(|recipe| match (recipe, &kind) {
-            (CookingRecipeType::Smelting(r), CookingRecipeKind::Smelting)
-            | (CookingRecipeType::Blasting(r), CookingRecipeKind::Blasting)
-            | (CookingRecipeType::Smoking(r), CookingRecipeKind::Smoking) => {
-                r.ingredient.match_item(item)
-            }
-            _ => false,
-        })
+    lodatium_protocol::codec::recipe::can_cook_item_runtime(item, kind)
 }
 
 pub struct FurnaceLikeScreenHandler {

@@ -10,11 +10,11 @@ use crate::command::node::dispatcher::CommandDispatcher;
 use crate::command::node::{CommandExecutor, CommandExecutorResult};
 use crate::command::suggestion::provider::{SuggestionProvider, SuggestionProviderResult};
 use crate::command::suggestion::suggestions::SuggestionsBuilder;
+use crate::data::datapack::advancement_loader::DynamicAdvancement;
 use crate::entity::EntityBase;
 use crate::entity::player::Player;
 use crate::entity::player::advancement::{AdvancementAward, PlayerAdvancement};
-use lodatium_data::advancement_data::AdvancementNode;
-use lodatium_data::{ADVANCEMENT_TREE, Advancement, translation};
+use lodatium_data::translation;
 use lodatium_util::PermissionLvl;
 use lodatium_util::permission::{Permission, PermissionDefault, PermissionRegistry};
 use lodatium_util::text::TextComponent;
@@ -96,7 +96,7 @@ impl Action {
     fn perform_single_inner(
         self,
         guard: &mut PlayerAdvancement,
-        advancement: &'static Advancement,
+        advancement: &DynamicAdvancement,
     ) -> (bool, AdvancementAward) {
         let progress = guard.progress.get_mut_or_start_progress(advancement);
         match self {
@@ -124,7 +124,7 @@ impl Action {
         }
     }
 
-    fn perform_single(self, player: &Arc<Player>, advancement: &'static Advancement) -> bool {
+    fn perform_single(self, player: &Arc<Player>, advancement: &DynamicAdvancement) -> bool {
         let (performed, result) = {
             let mut guard = player
                 .advancements
@@ -139,26 +139,10 @@ impl Action {
         performed
     }
 
-    /// Performs the action (grant or revoke) on multiple advancements for a single player.
-    ///
-    /// This method applies the current action to each advancement in the provided slice for the
-    /// specified player. It locks the player's advancements and processes each advancement
-    /// sequentially, collecting the count of successful operations.
-    ///
-    /// # Arguments
-    ///
-    /// * `player` - The player whose advancements will be modified
-    /// * `advancements` - A slice of advancements to apply the action to
-    /// * `show_advancement` - A flag to control advancement notification display (currently unused)
-    ///
-    /// # Returns
-    ///
-    /// Returns the number of advancements successfully modified. An advancement is counted as
-    /// successful if [`perform_single_inner`] returns `true`
     fn perform(
         self,
         player: &Arc<Player>,
-        advancements: &[&'static Advancement],
+        advancements: &[Arc<DynamicAdvancement>],
         show_advancement: bool,
     ) -> i32 {
         if !show_advancement {
@@ -185,7 +169,7 @@ impl Action {
     fn perform_criterion(
         self,
         player: &Arc<Player>,
-        advancement: &'static Advancement,
+        advancement: &DynamicAdvancement,
         criterion: &str,
     ) -> bool {
         let (performed, result) = {
@@ -265,36 +249,16 @@ impl Mode {
 ///
 /// A vector of references to advancements matching the specified mode. If the target advancement
 /// is not found in the tree, a vector containing only the target is returned.
-fn get_advancements(target: &Advancement, mode: Mode) -> Vec<&Advancement> {
-    let tree = &ADVANCEMENT_TREE;
-    let target_node = tree.get_node_from_id(&target.id);
-    target_node.map_or_else(
-        || vec![target],
-        |target_node| {
-            let mut advancements = Vec::new();
-            if mode.parents() {
-                let mut parent = target_node.parent;
-                while let Some(parent_id) = parent {
-                    let current_node = &tree.nodes_vector[parent_id];
-                    advancements.push(current_node.value);
-                    parent = current_node.parent;
-                }
-            }
-            advancements.push(target);
-            if mode.children() {
-                add_children(target_node, &mut advancements);
-            }
-            advancements
-        },
+fn get_advancements(
+    context: &CommandContext,
+    target: &Arc<DynamicAdvancement>,
+    mode: Mode,
+) -> Vec<Arc<DynamicAdvancement>> {
+    context.server().advancement_manager.tree().collect_related(
+        target,
+        mode.parents(),
+        mode.children(),
     )
-}
-
-fn add_children(parent: &AdvancementNode, output: &mut Vec<&Advancement>) {
-    for child in &parent.children {
-        let node = &ADVANCEMENT_TREE.nodes_vector[*child];
-        output.push(node.value);
-        add_children(node, output);
-    }
 }
 
 #[inline]
@@ -302,40 +266,16 @@ fn perform_and_show(
     context: &CommandSource,
     players: &[Arc<Player>],
     action: Action,
-    advancements: &[&'static Advancement],
+    advancements: &[Arc<DynamicAdvancement>],
 ) -> Result<i32, CommandSyntaxError> {
     perform(context, players, action, advancements, true)
 }
 
-/// Performs a batch action (grant or revoke) on multiple advancements for multiple players.
-///
-/// This function iterates through each player and applies the specified action to all provided
-/// advancements. It automatically handles error messaging based on the number of players and
-/// advancements involved.
-///
-/// # Arguments
-///
-/// * `context` - The command source context for sending feedback
-/// * `targets` - The players to apply the action to
-/// * `action` - The action to perform on each advancement (Grant or Revoke)
-/// * `advancements` - A slice of advancements to apply the action to
-/// * `show_advancement` - Whether to show advancement notifications to players
-///
-/// # Returns
-///
-/// Returns `Ok(count)` with the total number of advancements successfully granted/revoked across
-/// all players.
-///
-/// Returns `Err` with an appropriate localized error message if no operations succeeded. The
-/// error message varies based on:
-/// - Whether one or many players were targeted
-/// - Whether one or many advancements were involved
-/// - The type of action (Grant or Revoke)
 fn perform(
     context: &CommandSource,
     targets: &[Arc<Player>],
     action: Action,
-    advancements: &[&'static Advancement],
+    advancements: &[Arc<DynamicAdvancement>],
     show_advancement: bool,
 ) -> Result<i32, CommandSyntaxError> {
     let mut advancement_count = 0;
@@ -348,7 +288,7 @@ fn perform(
         advancement_count += changed;
     }
     if advancement_count == 0 {
-        return if let [first_advancement] = advancements[..] {
+        return if let [first_advancement] = advancements {
             if let [first_player] = targets {
                 Err(match action {
                     Action::Grant => &ERROR_GRANT_ONE_TO_ONE,
@@ -388,7 +328,7 @@ fn perform(
             ]))
         };
     }
-    let translate = if let [first_advancement] = advancements[..] {
+    let translate = if let [first_advancement] = advancements {
         if let [first_player] = targets {
             TextComponent::translate(
                 format!("{}.one.to.one.success", action.get_key()),
@@ -448,10 +388,10 @@ pub fn perform_criterion(
     context: &CommandSource,
     targets: &[Arc<Player>],
     action: Action,
-    advancement: &'static Advancement,
+    advancement: &DynamicAdvancement,
     criterion: &str,
 ) -> Result<i32, CommandSyntaxError> {
-    if !advancement.criteria.contains(&criterion) {
+    if !advancement.criteria.iter().any(|c| c.as_ref() == criterion) {
         return Err(
             ERROR_CRITERION_NOT_FOUND.create_without_context_args_slice(&[
                 advancement.name(),
@@ -521,11 +461,12 @@ struct OnlyAdvancementCriterionExecutor {
 impl CommandExecutor for OnlyAdvancementCriterionExecutor {
     fn execute(&self, context: &CommandContext) -> CommandExecutorResult {
         let action = self.action;
+        let adv = ResourceKeyArgument::get_advancement(context, ARG_ADVANCEMENT)?;
         perform_criterion(
             &context.source,
             &EntityArgumentType::get_players(context, ARG_TARGETS)?,
             action,
-            ResourceKeyArgument::get_advancement(context, ARG_ADVANCEMENT)?,
+            &adv,
             StringArgumentType::get(context, ARG_CRITERION)?,
         )
     }
@@ -541,14 +482,12 @@ impl CommandExecutor for AdvancementExecutor {
     fn execute(&self, context: &CommandContext) -> CommandExecutorResult {
         let action = self.action;
         let mode = self.mode;
+        let adv = ResourceKeyArgument::get_advancement(context, ARG_ADVANCEMENT)?;
         perform_and_show(
             &context.source,
             &EntityArgumentType::get_players(context, ARG_TARGETS)?,
             action,
-            &get_advancements(
-                ResourceKeyArgument::get_advancement(context, ARG_ADVANCEMENT)?,
-                mode,
-            ),
+            &get_advancements(context, &adv, mode),
         )
     }
 }
@@ -562,12 +501,11 @@ impl SuggestionProvider for CriterionSuggestionProvider {
         context: &CommandContext,
         builder: SuggestionsBuilder,
     ) -> SuggestionProviderResult {
-        let suggestion = ResourceKeyArgument::get_advancement(context, ARG_ADVANCEMENT)
-            .ok()
-            .map(|adv| adv.criteria)
-            .into_iter()
-            .flatten()
-            .map(ToString::to_string);
+        let suggestion: Vec<String> =
+            ResourceKeyArgument::get_advancement(context, ARG_ADVANCEMENT)
+                .ok()
+                .map(|adv| adv.criteria.iter().map(ToString::to_string).collect())
+                .unwrap_or_default();
         builder.filter_and_suggest_iter(suggestion).build()
     }
 }
@@ -582,11 +520,16 @@ impl CommandExecutor for EveryAdvancementExecutor {
     fn execute(&self, context: &CommandContext) -> CommandExecutorResult {
         let action = self.action;
         let show_advancement = self.show_advancement;
+        let all = context
+            .server()
+            .advancement_manager
+            .tree()
+            .all_advancements();
         perform(
             &context.source,
             &EntityArgumentType::get_players(context, ARG_TARGETS)?,
             action,
-            &Advancement::get_advancements_list(),
+            &all,
             show_advancement,
         )
     }

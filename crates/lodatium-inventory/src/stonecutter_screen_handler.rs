@@ -16,7 +16,7 @@ use lodatium_data::data_component::DataComponent;
 use lodatium_data::data_component_impl::DataComponentImpl;
 use lodatium_data::item::Item;
 use lodatium_data::item_stack::ItemStack;
-use lodatium_data::recipes::RECIPES_STONECUTTING;
+use lodatium_data::recipes::{RECIPES_STONECUTTING, RECIPES_STONECUTTING_IDS};
 use lodatium_data::screen::WindowType;
 use lodatium_data::sound::Sound;
 use lodatium_data::statistic::StatisticCategory;
@@ -27,11 +27,15 @@ pub struct StonecutterRecipeChoice {
     pub result_id: String,
     pub count: u8,
     pub components: &'static [(DataComponent, &'static dyn DataComponentImpl)],
+    pub assembled_stack: Option<ItemStack>,
 }
 
 impl StonecutterRecipeChoice {
     #[must_use]
     pub fn assemble(&self) -> ItemStack {
+        if let Some(stack) = &self.assembled_stack {
+            return stack.clone();
+        }
         let key = self
             .result_id
             .strip_prefix("minecraft:")
@@ -57,24 +61,36 @@ pub fn get_stonecutter_recipes(
     }
     let item = input.item;
     let mut results = Vec::new();
-    for r in RECIPES_STONECUTTING {
-        if r.ingredient.match_item(item) {
-            results.push(StonecutterRecipeChoice {
-                result_id: r.result.id.to_string(),
-                count: r.result.count,
-                components: r.result.components,
-            });
-        }
-    }
+    // Dynamic recipes first (matching CUpdateRecipes stonecutter ordering).
     if let Some(provider) = provider {
         for dynamic in provider.get_dynamic_recipes() {
             if let DynamicRecipe::Stonecutting(r) = dynamic
                 && r.ingredient.match_item(item)
             {
+                let assembled_stack = r.result.to_item_stack();
                 results.push(StonecutterRecipeChoice {
                     result_id: r.result.item_id,
                     count: r.result.count,
                     components: &[],
+                    assembled_stack,
+                });
+            }
+        }
+    }
+    if !provider.is_some_and(RecipeProvider::is_vanilla_disabled) {
+        for (r, recipe_id) in RECIPES_STONECUTTING
+            .iter()
+            .zip(RECIPES_STONECUTTING_IDS.iter())
+        {
+            if provider.is_some_and(|p| p.is_vanilla_recipe_suppressed(recipe_id)) {
+                continue;
+            }
+            if r.ingredient.match_item(item) {
+                results.push(StonecutterRecipeChoice {
+                    result_id: r.result.id.to_string(),
+                    count: r.result.count,
+                    components: r.result.components,
+                    assembled_stack: None,
                 });
             }
         }

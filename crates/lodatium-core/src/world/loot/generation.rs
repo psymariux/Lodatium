@@ -4,8 +4,8 @@ use super::{
     DynamicLootCondition, DynamicLootEntry, DynamicLootEntryKind, DynamicLootFunction,
     DynamicLootPool, DynamicLootTable, Item, ItemStack, LootCondition, LootContextParameters,
     LootEntry, LootEntryKind, LootFunction, LootFunctionKind, LootNumberProvider, LootPool,
-    LootTable, LootTableHandle, RandomImpl, Taggable, Xoroshiro, add_stew_effect,
-    apply_bonus_formula, check_condition, check_dynamic_condition, get_loot_table, smelt,
+    LootTable, LootTableHandle, RandomImpl, Xoroshiro, add_stew_effect, apply_bonus_formula,
+    check_condition, check_dynamic_condition, get_loot_table, smelt,
 };
 use lodatium_data::data_component::DataComponent;
 use lodatium_data::data_component_impl::DataComponentImpl;
@@ -427,7 +427,12 @@ impl<R: RandomImpl> Generator<'_, '_, R> {
             return result;
         }
         if let Kind::Tag(name, true) = entry.kind() {
-            for name in Item::get_tag_values(name).unwrap_or_default() {
+            for name in lodatium_data::tag_runtime::get_tag_values_resolved(
+                lodatium_data::tag::RegistryKey::Item,
+                name,
+            )
+            .unwrap_or_default()
+            {
                 if let Some(item) = Item::from_registry_key(name.trim_start_matches("minecraft:")) {
                     output.push(Candidate {
                         entry,
@@ -445,6 +450,7 @@ impl<R: RandomImpl> Generator<'_, '_, R> {
         }
         true
     }
+    #[allow(clippy::too_many_lines)]
     fn create(
         &mut self,
         candidate: &Candidate<'_>,
@@ -512,7 +518,12 @@ impl<R: RandomImpl> Generator<'_, '_, R> {
                 }
             }
             Kind::Tag(name, _) => {
-                for name in Item::get_tag_values(name).unwrap_or_default() {
+                for name in lodatium_data::tag_runtime::get_tag_values_resolved(
+                    lodatium_data::tag::RegistryKey::Item,
+                    name,
+                )
+                .unwrap_or_default()
+                {
                     if let Some(item) =
                         Item::from_registry_key(name.trim_start_matches("minecraft:"))
                     {
@@ -622,9 +633,13 @@ impl<R: RandomImpl> Generator<'_, '_, R> {
                         if stack.count <= 0 {
                             continue;
                         }
-                        let (item, count) = smelt(stack.item, stack.count);
+                        let (item, count, patch) =
+                            smelt(stack.item, stack.count, self.params.world);
                         stack.item = item;
                         stack.count = count;
+                        if !patch.is_empty() {
+                            stack.patch = patch;
+                        }
                     }
                     LootFunctionKind::SetStewEffect(effects) => {
                         if stack.item != &Item::SUSPICIOUS_STEW || effects.is_empty() {
@@ -765,7 +780,7 @@ impl<R: RandomImpl> Generator<'_, '_, R> {
                         use lodatium_data::data_component_impl::{
                             DataComponentImpl, InstrumentImpl,
                         };
-                        use lodatium_data::tag::{self, RegistryKey};
+                        use lodatium_data::tag::RegistryKey;
 
                         let chosen = options.strip_prefix('#').map_or_else(
                             || Some(options.as_ref().to_string()),
@@ -775,18 +790,20 @@ impl<R: RandomImpl> Generator<'_, '_, R> {
                                 } else {
                                     format!("minecraft:{raw_tag}")
                                 };
-                                tag::get_tag_values(RegistryKey::Instrument, &tag_key)
-                                    .filter(|vals| !vals.is_empty())
-                                    .map(|vals| {
-                                        let idx =
-                                            self.rng.next_bounded_i32(vals.len() as i32) as usize;
-                                        let name = vals[idx];
-                                        if name.contains(':') {
-                                            name.to_string()
-                                        } else {
-                                            format!("minecraft:{name}")
-                                        }
-                                    })
+                                lodatium_data::tag_runtime::get_tag_values_resolved(
+                                    RegistryKey::Instrument,
+                                    &tag_key,
+                                )
+                                .filter(|vals| !vals.is_empty())
+                                .map(|vals| {
+                                    let idx = self.rng.next_bounded_i32(vals.len() as i32) as usize;
+                                    let name = &vals[idx];
+                                    if name.contains(':') {
+                                        name.clone()
+                                    } else {
+                                        format!("minecraft:{name}")
+                                    }
+                                })
                             },
                         );
                         if let Some(instrument) = chosen {
@@ -976,6 +993,32 @@ impl<R: RandomImpl> Generator<'_, '_, R> {
                             apply_loot_enchantment(&mut stack, enc, delta, add);
                         }
                     }
+                    LootFunctionKind::RawModifier(raw_val) => {
+                        if stack.count <= 0 {
+                            continue;
+                        }
+                        let mut item_stack =
+                            ItemStack::new(stack.count.clamp(1, 99) as u8, stack.item);
+                        item_stack.patch = std::mem::take(&mut stack.patch);
+                        if super::item_modifier::apply_item_modifier_with_rng(
+                            &mut item_stack,
+                            &raw_val,
+                            self.params,
+                            self.rng,
+                        )
+                        .is_ok()
+                        {
+                            if item_stack.is_empty() {
+                                stack.count = 0;
+                            } else {
+                                stack.item = item_stack.item;
+                                stack.count = i32::from(item_stack.item_count);
+                                stack.patch = item_stack.patch;
+                            }
+                        } else {
+                            stack.patch = item_stack.patch;
+                        }
+                    }
                 }
             }
         }
@@ -999,7 +1042,7 @@ fn resolve_enchantment_options(
     options: &[std::borrow::Cow<'static, str>],
 ) -> Vec<&'static lodatium_data::Enchantment> {
     use lodatium_data::Enchantment;
-    use lodatium_data::tag::{self, RegistryKey};
+    use lodatium_data::tag::RegistryKey;
 
     if options.is_empty() {
         return Enchantment::ALL.to_vec();
@@ -1012,8 +1055,11 @@ fn resolve_enchantment_options(
             } else {
                 format!("minecraft:{raw_tag}")
             };
-            if let Some(names) = tag::get_tag_values(RegistryKey::Enchantment, &tag_key) {
-                for name in names {
+            if let Some(names) = lodatium_data::tag_runtime::get_tag_values_resolved(
+                RegistryKey::Enchantment,
+                &tag_key,
+            ) {
+                for name in &names {
                     if let Some(enc) = Enchantment::from_name(name) {
                         result.push(enc);
                     }

@@ -83,7 +83,7 @@ fn refresh(zip_path: &Path, cache: &Path, folder: &Path) -> io::Result<()> {
         .modified()?
         .duration_since(UNIX_EPOCH)
         .unwrap_or_default();
-    let source = format!("{} {}", metadata.len(), modified.as_nanos());
+    let source = format!("v2 {} {}", metadata.len(), modified.as_nanos());
     if fs::read_to_string(folder.join(SOURCE_MARKER)).is_ok_and(|saved| saved == source) {
         return Ok(());
     }
@@ -110,12 +110,31 @@ fn refresh(zip_path: &Path, cache: &Path, folder: &Path) -> io::Result<()> {
     extracted
 }
 
-/// Writes the `pack.mcmeta` and `data/` of an untrusted zip into `folder`.
+/// Writes `pack.mcmeta`, `data/`, and any declared overlay `data/` directories of an untrusted zip into `folder`.
 fn extract(zip: fs::File, folder: &Path) -> io::Result<()> {
     let mut archive = ZipArchive::new(zip)?;
     if archive.len() > MAX_ZIP_PACK_ENTRIES {
         return Err(refused("too many files"));
     }
+
+    // Read `pack.mcmeta` first (bounded) so we know which overlay directories to extract.
+    let mut overlay_dirs: Vec<String> = Vec::new();
+    if let Ok(mcmeta_entry) = archive.by_name("pack.mcmeta")
+        && !mcmeta_entry.is_dir()
+        && !mcmeta_entry.is_symlink()
+    {
+        let mut raw = String::new();
+        let max_meta = super::pack_meta::MAX_PACK_MCMETA_BYTES;
+        if mcmeta_entry
+            .take(max_meta + 1)
+            .read_to_string(&mut raw)
+            .is_ok()
+            && (raw.len() as u64) <= max_meta
+        {
+            overlay_dirs = super::pack_meta::extract_overlay_dirs_from_mcmeta(&raw);
+        }
+    }
+
     let mut remaining = MAX_ZIP_PACK_BYTES;
     for index in 0..archive.len() {
         let mut entry = archive.by_index(index)?;
@@ -129,7 +148,13 @@ fn extract(zip: fs::File, folder: &Path) -> io::Result<()> {
         else {
             return Err(refused("unsafe path or symbolic link"));
         };
-        if entry.is_dir() || !(path.starts_with("data") || path.as_os_str() == "pack.mcmeta") {
+        let is_overlay_data = overlay_dirs.iter().any(|overlay| {
+            path.strip_prefix(overlay)
+                .is_ok_and(|rest| rest.starts_with("data"))
+        });
+        if entry.is_dir()
+            || !(path.starts_with("data") || path.as_os_str() == "pack.mcmeta" || is_overlay_data)
+        {
             continue;
         }
         let target = folder.join(path);

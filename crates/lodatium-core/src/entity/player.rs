@@ -9862,12 +9862,30 @@ impl Player {
         &self,
         advancement: &'static lodatium_data::advancement::Advancement,
     ) -> bool {
+        self.has_advancement_id(&advancement.id)
+    }
+
+    pub fn has_advancement_id(&self, id: &lodatium_util::identifier::Identifier) -> bool {
         self.advancements.try_lock().is_ok_and(|advancements| {
             advancements
                 .progress
                 .map
-                .get(advancement)
+                .get(id)
                 .is_some_and(crate::entity::player::advancement::AdvancementProgress::is_done)
+        })
+    }
+
+    pub fn has_advancement_criterion_id(
+        &self,
+        id: &lodatium_util::identifier::Identifier,
+        criterion: &str,
+    ) -> bool {
+        self.advancements.try_lock().is_ok_and(|advancements| {
+            advancements
+                .progress
+                .map
+                .get(id)
+                .is_some_and(|progress| progress.is_criterion_done(criterion))
         })
     }
 
@@ -9900,20 +9918,20 @@ impl Player {
         advancement: &'static lodatium_data::advancement::Advancement,
         criterion: &str,
     ) {
-        let Some((player, result)) =
+        let Some((player, dynamic_adv, result)) =
             self.advancements
                 .try_lock()
                 .ok()
                 .and_then(|mut advancements| {
                     let player = advancements.player.upgrade()?;
-                    let result = advancements.award(advancement, criterion);
-                    Some((player, result))
+                    let (dynamic_adv, result) = advancements.award_static(advancement, criterion);
+                    Some((player, dynamic_adv?, result))
                 })
         else {
             return;
         };
 
-        PlayerAdvancement::finish_award(&player, advancement, result);
+        PlayerAdvancement::finish_award(&player, &dynamic_adv, result);
     }
 
     pub fn check_inventory_advancements(&self) {

@@ -234,7 +234,11 @@ impl<R: Fn(&str) -> Option<Value>> Parser<'_, R> {
             return None;
         }
         if let Some(key) = value.as_str() {
-            return (self.predicates)(key).and_then(|value| self.condition(&value, depth + 1));
+            return Some(
+                (self.predicates)(key)
+                    .and_then(|value| self.condition(&value, depth + 1))
+                    .unwrap_or_else(|| Condition::Reference(key.to_owned())),
+            );
         }
         if let Some(conditions) = value.as_array() {
             return Some(all(conditions
@@ -606,7 +610,7 @@ impl<R: Fn(&str) -> Option<Value>> Parser<'_, R> {
                         if checks_map_id && discards_on_fail {
                             LootFunctionKind::DiscardWithoutMapId
                         } else {
-                            return None;
+                            LootFunctionKind::RawModifier(function.clone())
                         }
                     }
                     "set_potion" => {
@@ -703,6 +707,19 @@ impl<R: Fn(&str) -> Option<Value>> Parser<'_, R> {
                             add,
                         }
                     }
+                    "set_components"
+                    | "set_lore"
+                    | "set_custom_data"
+                    | "set_custom_model_data"
+                    | "copy_name"
+                    | "copy_components"
+                    | "copy_custom_data"
+                    | "toggle_tooltips"
+                    | "modify_contents"
+                    | "sequence"
+                    | "reference"
+                    | "discard"
+                    | "set_item" => LootFunctionKind::RawModifier(function.clone()),
                     _ => return None,
                 };
                 let enchantment = function

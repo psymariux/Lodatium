@@ -116,6 +116,7 @@ pub enum PoolElementKind {
 #[derive(Clone, Default)]
 pub enum ProcessorListRef {
     Named(String),
+    Inline(Arc<[StructureProcessor]>),
     #[default]
     Empty,
 }
@@ -203,8 +204,15 @@ impl RawPoolElement {
         let processors = match processors {
             RawProcessorList::Named(name) => ProcessorListRef::Named(name),
             RawProcessorList::Inline { processors } => {
-                debug_assert!(processors.is_empty());
-                ProcessorListRef::Empty
+                if processors.is_empty() {
+                    ProcessorListRef::Empty
+                } else {
+                    ProcessorListRef::Inline(
+                        crate::generation::structure::template::processor::parse_inline_processors(
+                            &processors,
+                        ),
+                    )
+                }
             }
         };
         let resolved_template = crate::generation::structure::template::get_template(&location);
@@ -488,6 +496,7 @@ impl PoolElement {
             ProcessorListRef::Named(name) => {
                 crate::generation::structure::template::processor::load_processor_list(name)
             }
+            ProcessorListRef::Inline(inline) => Arc::clone(inline),
             ProcessorListRef::Empty => Arc::from([]),
         };
         let projection_processors = self.projection.processors();

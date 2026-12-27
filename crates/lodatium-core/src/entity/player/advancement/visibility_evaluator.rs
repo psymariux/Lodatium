@@ -1,21 +1,24 @@
-use crate::entity::player::advancement::PlayerAdvancement;
-use lodatium_data::advancement_data::AdvancementNode;
-use lodatium_data::{ADVANCEMENT_TREE, Advancement};
 use std::cmp::PartialEq;
+
+use crate::data::advancement_data::{DynamicAdvancementNode, DynamicAdvancementTree};
+use crate::data::datapack::advancement_loader::DynamicAdvancement;
+use crate::entity::player::advancement::PlayerAdvancement;
 
 static VISIBILITY_DEPTH: usize = 3;
 
-fn evaluate_visibility_rule(advancement: &'static Advancement, is_done: bool) -> VisibilityRule {
-    let display = advancement.display;
-    display.map_or(VisibilityRule::Hide, |display| {
-        if is_done {
-            VisibilityRule::Show
-        } else if display.hidden {
-            VisibilityRule::Hide
-        } else {
-            VisibilityRule::NoChange
-        }
-    })
+fn evaluate_visibility_rule(advancement: &DynamicAdvancement, is_done: bool) -> VisibilityRule {
+    advancement
+        .display
+        .as_ref()
+        .map_or(VisibilityRule::Hide, |display| {
+            if is_done {
+                VisibilityRule::Show
+            } else if display.hidden {
+                VisibilityRule::Hide
+            } else {
+                VisibilityRule::NoChange
+            }
+        })
 }
 
 fn evaluate_visibility_for_unfinished_node(ascendants: &[VisibilityRule]) -> bool {
@@ -32,21 +35,23 @@ fn evaluate_visibility_for_unfinished_node(ascendants: &[VisibilityRule]) -> boo
 }
 
 pub fn evaluate_visibility_with_rules(
-    node: &AdvancementNode,
+    tree: &DynamicAdvancementTree,
+    node_idx: usize,
     player_advancement: &mut PlayerAdvancement,
     ascendants: &mut Vec<VisibilityRule>,
-    is_done_test: &mut impl FnMut(&mut PlayerAdvancement, &AdvancementNode) -> bool,
-    output: &mut impl FnMut(&mut PlayerAdvancement, &AdvancementNode, bool),
+    is_done_test: &mut impl FnMut(&mut PlayerAdvancement, &DynamicAdvancementNode) -> bool,
+    output: &mut impl FnMut(&mut PlayerAdvancement, &DynamicAdvancementNode, bool),
 ) -> bool {
-    let tree = &ADVANCEMENT_TREE.nodes_vector;
+    let node = &tree.nodes_vector[node_idx];
     let is_self_done = is_done_test(player_advancement, node);
-    let descendant_visibility = evaluate_visibility_rule(node.value, is_self_done);
+    let descendant_visibility = evaluate_visibility_rule(&node.value, is_self_done);
     let mut is_self_or_descendant_done = is_self_done;
     ascendants.push(descendant_visibility);
 
-    for child in &node.children {
+    for &child in &node.children {
         is_self_or_descendant_done |= evaluate_visibility_with_rules(
-            &tree[*child],
+            tree,
+            child,
             player_advancement,
             ascendants,
             is_done_test,
@@ -62,15 +67,17 @@ pub fn evaluate_visibility_with_rules(
 }
 
 pub fn evaluate_visibility(
-    node: &AdvancementNode,
+    tree: &DynamicAdvancementTree,
+    node_idx: usize,
     player_advancement: &mut PlayerAdvancement,
-    is_done: &mut impl FnMut(&mut PlayerAdvancement, &AdvancementNode) -> bool,
-    output: &mut impl FnMut(&mut PlayerAdvancement, &AdvancementNode, bool),
+    is_done: &mut impl FnMut(&mut PlayerAdvancement, &DynamicAdvancementNode) -> bool,
+    output: &mut impl FnMut(&mut PlayerAdvancement, &DynamicAdvancementNode, bool),
 ) -> bool {
-    let root = node.root();
+    let root_idx = tree.root_idx_of(node_idx);
     let mut visibility_stack: Vec<VisibilityRule> = Vec::new();
     evaluate_visibility_with_rules(
-        root,
+        tree,
+        root_idx,
         player_advancement,
         &mut visibility_stack,
         is_done,

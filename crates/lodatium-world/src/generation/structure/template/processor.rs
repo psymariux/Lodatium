@@ -60,11 +60,15 @@ pub enum StructureProcessor {
 pub enum BlockTagFilter {
     Static(&'static [u16]),
     Dynamic(String),
+    List(Vec<BlockId>),
 }
 
 impl BlockTagFilter {
     #[must_use]
     pub fn from_tag_str(tag: &str) -> Self {
+        if lodatium_data::tag_runtime::has_overrides() {
+            return Self::Dynamic(tag.to_string());
+        }
         let raw_tag = tag.strip_prefix('#').unwrap_or(tag);
         if let Some(ids) =
             lodatium_data::tag::get_tag_ids(lodatium_data::tag::RegistryKey::Block, raw_tag)
@@ -88,6 +92,7 @@ impl BlockTagFilter {
         match self {
             Self::Static(ids) => ids.binary_search(&block_id.as_u16()).is_ok(),
             Self::Dynamic(tag) => check_block_has_tag(block_id, tag),
+            Self::List(ids) => ids.contains(&block_id),
         }
     }
 }
@@ -345,6 +350,23 @@ impl BlockEntityModifier {
 #[must_use]
 pub fn check_block_has_tag(block_id: BlockId, tag: &str) -> bool {
     let raw_tag = tag.strip_prefix('#').unwrap_or(tag);
+    if lodatium_data::tag_runtime::contains_id(
+        lodatium_data::tag::RegistryKey::Block,
+        raw_tag,
+        block_id.as_u16(),
+    ) {
+        return true;
+    }
+    if !raw_tag.contains(':') {
+        let with_namespace = format!("minecraft:{raw_tag}");
+        if lodatium_data::tag_runtime::contains_id(
+            lodatium_data::tag::RegistryKey::Block,
+            &with_namespace,
+            block_id.as_u16(),
+        ) {
+            return true;
+        }
+    }
     let block = Block::from_id(block_id);
     if block.is_tagged_with(raw_tag).unwrap_or(false) {
         return true;
@@ -669,9 +691,16 @@ fn process_blackstone_replace(state: &'static BlockState) -> &'static BlockState
 
 #[derive(Deserialize, Debug)]
 #[serde(untagged)]
+enum RawProcessorEntry {
+    Known(RawProcessor),
+    Unknown(serde_json::Value),
+}
+
+#[derive(Deserialize, Debug)]
+#[serde(untagged)]
 enum RawProcessorListWrapper {
-    Object { processors: Vec<RawProcessor> },
-    Array(Vec<RawProcessor>),
+    Object { processors: Vec<RawProcessorEntry> },
+    Array(Vec<RawProcessorEntry>),
 }
 
 #[derive(Deserialize, Debug)]
@@ -697,7 +726,7 @@ enum RawProcessor {
         offset: i32,
     },
     #[serde(rename = "minecraft:protected_blocks", alias = "protected_blocks")]
-    ProtectedBlocks { value: String },
+    ProtectedBlocks { value: RawRottableBlocks },
     #[serde(rename = "minecraft:blackstone_replace", alias = "blackstone_replace")]
     BlackstoneReplace,
     #[serde(rename = "minecraft:jigsaw_replacement", alias = "jigsaw_replacement")]
@@ -711,7 +740,7 @@ enum RawProcessor {
     Capped {
         #[serde(alias = "value")]
         limit: IntProvider,
-        delegate: Box<Self>,
+        delegate: Box<RawProcessorEntry>,
     },
     #[serde(rename = "minecraft:nop", alias = "nop")]
     Nop,
@@ -738,10 +767,10 @@ enum RawBlockStateOrName {
 #[derive(Deserialize, Debug)]
 struct RawRule {
     #[serde(default)]
-    position_predicate: Option<RawPosRuleTest>,
-    input_predicate: RawRuleTest,
+    position_predicate: Option<RawPosRuleTestEntry>,
+    input_predicate: RawRuleTestEntry,
     #[serde(default)]
-    location_predicate: Option<RawRuleTest>,
+    location_predicate: Option<RawRuleTestEntry>,
     output_state: RawOutputState,
     #[serde(default)]
     block_entity_modifier: Option<RawBlockEntityModifier>,
@@ -784,6 +813,13 @@ impl From<RawOutputStateRepr> for RawOutputState {
 }
 
 #[derive(Deserialize, Debug)]
+#[serde(untagged)]
+enum RawRuleTestEntry {
+    Known(RawRuleTest),
+    Unknown(serde_json::Value),
+}
+
+#[derive(Deserialize, Debug)]
 #[serde(tag = "predicate_type")]
 enum RawRuleTest {
     #[serde(rename = "minecraft:always_true", alias = "always_true")]
@@ -812,6 +848,13 @@ enum RawRuleTest {
     },
     #[serde(rename = "minecraft:tag_match", alias = "tag_match")]
     TagMatch { tag: String },
+}
+
+#[derive(Deserialize, Debug)]
+#[serde(untagged)]
+enum RawPosRuleTestEntry {
+    Known(RawPosRuleTest),
+    Unknown(serde_json::Value),
 }
 
 #[derive(Deserialize, Debug)]
@@ -904,7 +947,11 @@ fn json_to_nbt(value: serde_json::Value) -> NbtTag {
     }
 }
 
-fn convert_raw_rule_test(raw: RawRuleTest) -> Option<RuleTest> {
+fn convert_raw_rule_test(raw: RawRuleTestEntry) -> Option<RuleTest> {
+    let raw = match raw {
+        RawRuleTestEntry::Known(known) => known,
+        RawRuleTestEntry::Unknown(_) => return Some(RuleTest::AlwaysTrue),
+    };
     match raw {
         RawRuleTest::AlwaysTrue => Some(RuleTest::AlwaysTrue),
         RawRuleTest::BlockMatch { block } => {
@@ -988,27 +1035,30 @@ fn convert_raw_rule_test(raw: RawRuleTest) -> Option<RuleTest> {
     }
 }
 
-fn convert_raw_pos_rule_test(raw: Option<RawPosRuleTest>) -> PosRuleTest {
+fn convert_raw_pos_rule_test(raw: Option<RawPosRuleTestEntry>) -> PosRuleTest {
+    let Some(RawPosRuleTestEntry::Known(raw)) = raw else {
+        return PosRuleTest::AlwaysTrue;
+    };
     match raw {
-        None | Some(RawPosRuleTest::AlwaysTrue) => PosRuleTest::AlwaysTrue,
-        Some(RawPosRuleTest::LinearPos {
+        RawPosRuleTest::AlwaysTrue => PosRuleTest::AlwaysTrue,
+        RawPosRuleTest::LinearPos {
             min_dist,
             max_dist,
             min_chance,
             max_chance,
-        }) => PosRuleTest::LinearPos {
+        } => PosRuleTest::LinearPos {
             min_dist,
             max_dist,
             min_chance,
             max_chance,
         },
-        Some(RawPosRuleTest::AxisAlignedLinearPos {
+        RawPosRuleTest::AxisAlignedLinearPos {
             axis,
             min_dist,
             max_dist,
             min_chance,
             max_chance,
-        }) => {
+        } => {
             let axis = match axis.to_lowercase().as_str() {
                 "x" => Axis::X,
                 "z" => Axis::Z,
@@ -1022,6 +1072,13 @@ fn convert_raw_pos_rule_test(raw: Option<RawPosRuleTest>) -> PosRuleTest {
                 max_chance,
             }
         }
+    }
+}
+
+fn convert_raw_processor_entry(entry: RawProcessorEntry) -> Option<StructureProcessor> {
+    match entry {
+        RawProcessorEntry::Known(known) => convert_raw_processor(known),
+        RawProcessorEntry::Unknown(_) => None,
     }
 }
 
@@ -1113,9 +1170,36 @@ fn convert_raw_processor(raw: RawProcessor) -> Option<StructureProcessor> {
             };
             Some(StructureProcessor::Gravity { heightmap, offset })
         }
-        RawProcessor::ProtectedBlocks { value } => Some(StructureProcessor::ProtectedBlocks(
-            BlockTagFilter::from_tag_str(&value),
-        )),
+        RawProcessor::ProtectedBlocks { value } => {
+            let filter = match value {
+                RawRottableBlocks::Single(s) => {
+                    if s.starts_with('#') {
+                        BlockTagFilter::from_tag_str(&s)
+                    } else {
+                        let name = s.strip_prefix("minecraft:").unwrap_or(&s);
+                        Block::from_name(name)
+                            .or_else(|| Block::from_registry_key(name))
+                            .map_or_else(
+                                || BlockTagFilter::from_tag_str(&s),
+                                |b| BlockTagFilter::List(vec![b.id]),
+                            )
+                    }
+                }
+                RawRottableBlocks::List(list) => {
+                    let ids = list
+                        .into_iter()
+                        .filter_map(|s| {
+                            let name = s.strip_prefix("minecraft:").unwrap_or(&s);
+                            Block::from_name(name)
+                                .or_else(|| Block::from_registry_key(name))
+                                .map(|b| b.id)
+                        })
+                        .collect();
+                    BlockTagFilter::List(ids)
+                }
+            };
+            Some(StructureProcessor::ProtectedBlocks(filter))
+        }
         RawProcessor::BlackstoneReplace => Some(StructureProcessor::BlackstoneReplace),
         RawProcessor::JigsawReplacement => Some(StructureProcessor::JigsawReplacement),
         RawProcessor::LavaSubmergedBlock => Some(StructureProcessor::LavaSubmergedBlock),
@@ -1159,7 +1243,7 @@ fn convert_raw_processor(raw: RawProcessor) -> Option<StructureProcessor> {
             Some(StructureProcessor::Rule(converted_rules))
         }
         RawProcessor::Capped { limit, delegate } => {
-            convert_raw_processor(*delegate).map(|proc| StructureProcessor::Capped {
+            convert_raw_processor_entry(*delegate).map(|proc| StructureProcessor::Capped {
                 limit,
                 delegate: Box::new(proc),
             })
@@ -1171,18 +1255,29 @@ fn convert_raw_processor(raw: RawProcessor) -> Option<StructureProcessor> {
 static DYNAMIC_PROCESSORS: LazyLock<dashmap::DashMap<String, Arc<[StructureProcessor]>>> =
     LazyLock::new(dashmap::DashMap::new);
 
+/// Parses an inline processor list JSON array into runtime `StructureProcessor`s.
+#[must_use]
+pub fn parse_inline_processors(raw_values: &[serde_json::Value]) -> Arc<[StructureProcessor]> {
+    raw_values
+        .iter()
+        .filter_map(|v| serde_json::from_value::<RawProcessorEntry>(v.clone()).ok())
+        .filter_map(convert_raw_processor_entry)
+        .collect::<Arc<[_]>>()
+}
+
 /// Registers a dynamically-loaded processor list from a runtime datapack.
 pub fn register_dynamic_processor_list(
     name: &str,
     json: &str,
 ) -> Result<Arc<[StructureProcessor]>, serde_json::Error> {
-    let raw_list: Vec<RawProcessor> = match serde_json::from_str::<RawProcessorListWrapper>(json)? {
-        RawProcessorListWrapper::Object { processors }
-        | RawProcessorListWrapper::Array(processors) => processors,
-    };
+    let raw_list: Vec<RawProcessorEntry> =
+        match serde_json::from_str::<RawProcessorListWrapper>(json)? {
+            RawProcessorListWrapper::Object { processors }
+            | RawProcessorListWrapper::Array(processors) => processors,
+        };
     let processors = raw_list
         .into_iter()
-        .filter_map(convert_raw_processor)
+        .filter_map(convert_raw_processor_entry)
         .collect::<Arc<[_]>>();
     let name_key = name.strip_prefix("minecraft:").unwrap_or(name);
     DYNAMIC_PROCESSORS.insert(name_key.to_string(), Arc::clone(&processors));
@@ -1425,6 +1520,27 @@ mod tests {
                 integrity,
                 rottable_blocks: None,
             }] if (*integrity - 0.05).abs() < f32::EPSILON
+        ));
+    }
+
+    #[test]
+    fn parses_je_26_4_protected_blocks_list_and_unknown_pos_predicates() {
+        let json_list = r#"[
+            {"processor_type": "minecraft:protected_blocks", "value": ["minecraft:netherrack", "minecraft:warped_nylium"]},
+            {"processor_type": "minecraft:rule", "rules": [
+                {
+                    "position_predicate": {"predicate_type": "custom:air_above"},
+                    "input_predicate": {"predicate_type": "minecraft:block_match", "block": "minecraft:cobblestone"},
+                    "output_state": {"id": "minecraft:basalt", "properties": {"axis": "y"}}
+                }
+            ]}
+        ]"#;
+        let procs = register_dynamic_processor_list("test:incendium_compat", json_list)
+            .expect("JE 26.4 processor list must parse");
+        assert_eq!(procs.len(), 2);
+        assert!(matches!(
+            &procs[0],
+            StructureProcessor::ProtectedBlocks(BlockTagFilter::List(ids)) if ids.len() == 2
         ));
     }
 }

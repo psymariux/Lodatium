@@ -145,7 +145,11 @@ impl MinecartInventory {
         let Some((loot_table, seed)) = loot_table else {
             return;
         };
-        let Some(table) = crate::world::loot::get_loot_table(&loot_table) else {
+        let Some(table) = params
+            .world
+            .and_then(|world| world.get_loot_table(&loot_table))
+            .or_else(|| crate::world::loot::get_loot_table(&loot_table))
+        else {
             *self
                 .loot_table
                 .lock()

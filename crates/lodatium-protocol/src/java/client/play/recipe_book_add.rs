@@ -2,8 +2,8 @@ use lodatium_data::item::Item;
 use lodatium_data::item_stack::ItemStack;
 use lodatium_data::packet::clientbound::play::RECIPE_BOOK_ADD;
 use lodatium_data::recipes::{
-    CookingRecipeType, CraftingRecipeTypes, RECIPES_COOKING, RECIPES_CRAFTING, RecipeCategoryTypes,
-    RecipeIngredientTypes, RecipeResultStruct,
+    CookingRecipeType, CraftingRecipeTypes, RECIPES_COOKING, RECIPES_CRAFTING,
+    RECIPES_CRAFTING_IDS, RecipeCategoryTypes, RecipeIngredientTypes, RecipeResultStruct,
 };
 use lodatium_macros::java_packet;
 use lodatium_util::version::JavaMinecraftVersion;
@@ -104,27 +104,15 @@ fn write_any_fuel_slot_display(
     Ok(())
 }
 
-fn resolve_item_tag(tag: &str, version: JavaMinecraftVersion) -> Option<Vec<&'static Item>> {
+fn resolve_item_tag(tag: &str, _version: JavaMinecraftVersion) -> Option<Vec<&'static Item>> {
     let tag = tag.strip_prefix('#').unwrap_or(tag);
-    let full_tag = if tag.contains(':') {
-        Cow::Borrowed(tag)
-    } else {
-        Cow::Owned(format!("minecraft:{tag}"))
-    };
-
-    let item_names =
-        lodatium_data::tag::get_registry_key_tags(version, lodatium_data::tag::RegistryKey::Item)
-            .and_then(|map| map.get(full_tag.as_ref()))
-            .map(|t| t.0)
-            .or_else(|| {
-                lodatium_data::tag::get_tag_values(
-                    lodatium_data::tag::RegistryKey::Item,
-                    full_tag.as_ref(),
-                )
-            })?;
+    let item_names = lodatium_data::tag_runtime::get_tag_values_resolved(
+        lodatium_data::tag::RegistryKey::Item,
+        tag,
+    )?;
 
     let mut items = Vec::new();
-    for name in item_names {
+    for name in &item_names {
         let key = name.strip_prefix("minecraft:").unwrap_or(name);
         if let Some(item) = Item::from_registry_key(key) {
             items.push(item);
@@ -497,15 +485,29 @@ impl ClientPacket for CRecipeBookAdd<'_> {
         let campfire = Item::from_registry_key("campfire")
             .ok_or_else(|| WritingError::Message("campfire item must exist".into()))?;
 
-        // First pass - count and skip CraftingSpecial and CraftingDecoratedPot entries.
+        // First pass - count and skip CraftingSpecial, CraftingDecoratedPot, and suppressed/disabled vanilla entries.
         let crafting_count: usize = RECIPES_CRAFTING
             .iter()
+            .zip(RECIPES_CRAFTING_IDS.iter())
+            .filter(|(r, id)| {
+                !crate::codec::recipe::is_vanilla_recipe_suppressed(id)
+                    && !matches!(
+                        r,
+                        CraftingRecipeTypes::CraftingSpecial(_)
+                            | CraftingRecipeTypes::CraftingDecoratedPot { .. }
+                    )
+            })
+            .count();
+        let cooking_count: usize = RECIPES_COOKING
+            .iter()
             .filter(|r| {
-                !matches!(
-                    r,
-                    CraftingRecipeTypes::CraftingSpecial(_)
-                        | CraftingRecipeTypes::CraftingDecoratedPot { .. }
-                )
+                let id = match r {
+                    CookingRecipeType::Smelting(c)
+                    | CookingRecipeType::Blasting(c)
+                    | CookingRecipeType::Smoking(c)
+                    | CookingRecipeType::CampfireCooking(c) => c.recipe_id,
+                };
+                !crate::codec::recipe::is_vanilla_recipe_suppressed(id)
             })
             .count();
         let dynamic_count = self
@@ -513,7 +515,7 @@ impl ClientPacket for CRecipeBookAdd<'_> {
             .iter()
             .filter(|r| matches!(r, DynamicRecipe::Crafting(_) | DynamicRecipe::Cooking(_)))
             .count();
-        let total = crafting_count + RECIPES_COOKING.len() + dynamic_count;
+        let total = crafting_count + cooking_count + dynamic_count;
 
         // Entry count (VarInt)
         write.write_var_int(&VarInt(total as i32))?;
@@ -524,7 +526,10 @@ impl ClientPacket for CRecipeBookAdd<'_> {
         let highlight = !self.replace;
 
         // Write crafting recipes
-        for recipe in RECIPES_CRAFTING {
+        for (recipe, recipe_id) in RECIPES_CRAFTING.iter().zip(RECIPES_CRAFTING_IDS.iter()) {
+            if crate::codec::recipe::is_vanilla_recipe_suppressed(recipe_id) {
+                continue;
+            }
             let (group, notification) = match recipe {
                 CraftingRecipeTypes::CraftingShaped {
                     group,
@@ -561,8 +566,9 @@ impl ClientPacket for CRecipeBookAdd<'_> {
 
         // Write cooking recipes
         for recipe in RECIPES_COOKING {
-            let (book_category, group) = match recipe {
+            let (recipe_id, book_category, group) = match recipe {
                 CookingRecipeType::Smelting(r) => (
+                    r.recipe_id,
                     match r.category {
                         RecipeCategoryTypes::Food => CATEGORY_FURNACE_FOOD,
                         RecipeCategoryTypes::Blocks => CATEGORY_FURNACE_BLOCKS,
@@ -571,15 +577,19 @@ impl ClientPacket for CRecipeBookAdd<'_> {
                     r.group,
                 ),
                 CookingRecipeType::Blasting(r) => (
+                    r.recipe_id,
                     match r.category {
                         RecipeCategoryTypes::Blocks => CATEGORY_BLAST_FURNACE_BLOCKS,
                         _ => CATEGORY_BLAST_FURNACE_MISC,
                     },
                     r.group,
                 ),
-                CookingRecipeType::Smoking(r) => (CATEGORY_SMOKER_FOOD, r.group),
-                CookingRecipeType::CampfireCooking(r) => (CATEGORY_CAMPFIRE, r.group),
+                CookingRecipeType::Smoking(r) => (r.recipe_id, CATEGORY_SMOKER_FOOD, r.group),
+                CookingRecipeType::CampfireCooking(r) => (r.recipe_id, CATEGORY_CAMPFIRE, r.group),
             };
+            if crate::codec::recipe::is_vanilla_recipe_suppressed(recipe_id) {
+                continue;
+            }
             let group_id = resolve_group_id_owned(
                 &mut group_ids,
                 &mut next_group_id,
@@ -744,14 +754,8 @@ fn write_dynamic_ingredient_slot_display(
                 write_empty_slot_display(write, version)?;
             }
         }
-        crate::codec::recipe::OwnedRecipeIngredient::OneOf(ids) => {
-            let items: Vec<&Item> = ids
-                .iter()
-                .filter_map(|id| {
-                    let key = id.strip_prefix("minecraft:").unwrap_or(id);
-                    Item::from_registry_key(key)
-                })
-                .collect();
+        crate::codec::recipe::OwnedRecipeIngredient::OneOf(_) => {
+            let items = ingredient.matching_items();
 
             if items.is_empty() {
                 write_empty_slot_display(write, version)?;
@@ -801,13 +805,11 @@ fn write_dynamic_ingredient_holderset(
                 write.write_string(&full_tag)?;
             }
         }
-        crate::codec::recipe::OwnedRecipeIngredient::OneOf(ids) => {
-            let items: Vec<i32> = ids
-                .iter()
-                .filter_map(|id| {
-                    let key = id.strip_prefix("minecraft:").unwrap_or(id);
-                    Item::from_registry_key(key).map(|item| item.id as i32)
-                })
+        crate::codec::recipe::OwnedRecipeIngredient::OneOf(_) => {
+            let items: Vec<i32> = ingredient
+                .matching_items()
+                .into_iter()
+                .map(|item| item.id as i32)
                 .collect();
             if items.is_empty() {
                 write.write_var_int(&VarInt(2))?;
@@ -828,12 +830,13 @@ fn write_dynamic_result_slot_display(
     result: &crate::codec::recipe::OwnedRecipeResult,
     version: JavaMinecraftVersion,
 ) -> Result<(), WritingError> {
-    let key = result
-        .item_id
-        .strip_prefix("minecraft:")
-        .unwrap_or(&result.item_id);
-    if let Some(item) = Item::from_registry_key(key) {
-        write_item_stack_slot_display(write, item, result.count, version)?;
+    if let Some(stack) = result.to_item_stack() {
+        if stack.is_empty() {
+            write_empty_slot_display(write, version)?;
+        } else {
+            write.write_var_int(&VarInt(SLOT_DISPLAY_ITEM_STACK as i32))?;
+            ItemStackTemplateSerializer::from(stack).write_with_version(write, &version)?;
+        }
     } else {
         write_empty_slot_display(write, version)?;
     }

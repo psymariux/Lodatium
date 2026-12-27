@@ -21,6 +21,8 @@ use crate::server::Server;
 
 const DESCRIPTION: &str = "Controls loaded data packs.";
 const PERMISSION: &str = "minecraft:command.datapack";
+const PERMISSION_CREATE: &str = "minecraft:command.datapack.create";
+const CREATE_DESCRIPTION: &str = "Creates a new empty data pack.";
 
 static ERROR_UNKNOWN_DATAPACK: CommandErrorType<1> = CommandErrorType::new(
     translation::java::COMMANDS_DATAPACK_UNKNOWN,
@@ -68,6 +70,10 @@ fn get_enabled_packs(server: &Server) -> Vec<String> {
 
 fn get_available_packs(server: &Server) -> Vec<String> {
     crate::data::datapack::DatapackManager::get_available_packs(server)
+}
+
+fn get_disabled_packs(server: &Server) -> Vec<String> {
+    crate::data::datapack::DatapackManager::get_disabled_packs(server)
 }
 
 fn find_pack_name(server: &Server, input: &str) -> Option<String> {
@@ -165,6 +171,7 @@ enum ListFilter {
     All,
     Available,
     Enabled,
+    Disabled,
 }
 
 struct DatapackListExecutor(ListFilter);
@@ -188,6 +195,11 @@ impl CommandExecutor for DatapackListExecutor {
             ListFilter::Available => {
                 send_available_list(context, &available);
                 Ok(available.len() as i32)
+            }
+            ListFilter::Disabled => {
+                let disabled = get_disabled_packs(server);
+                send_available_list(context, &disabled);
+                Ok(disabled.len() as i32)
             }
         }
     }
@@ -273,6 +285,7 @@ impl CommandExecutor for DatapackEnableExecutor {
         }
         check_flags(server, &resolved_name, true)?;
 
+        let previous_packs = server.level_info.load().data_packs.clone();
         let target = resolved_name.clone();
         let pos = self.0;
         server.level_info.rcu(|level_info| {
@@ -290,11 +303,21 @@ impl CommandExecutor for DatapackEnableExecutor {
             new_info
         });
 
+        if let Err(err) = server.reload_datapacks(server) {
+            error!("Reload failed after enabling datapack '{resolved_name}'; reverting: {err}");
+            server.level_info.rcu(|level_info| {
+                let mut restored = (**level_info).clone();
+                restored.data_packs = previous_packs.clone();
+                restored
+            });
+            return Err(
+                ERROR_ENABLE_FAILED.create_without_context(TextComponent::text(resolved_name))
+            );
+        }
+
         if let Err(err) = server.save_world_info() {
             error!("Failed to save world info: {err}");
         }
-
-        server.reload_datapacks(server);
 
         context.source.send_feedback(
             TextComponent::translate_cross(
@@ -348,6 +371,7 @@ impl CommandExecutor for DatapackEnableExistingExecutor {
         }
         check_flags(server, &existing_pack, false)?;
 
+        let previous_packs = server.level_info.load().data_packs.clone();
         let target = target_pack.clone();
         let existing = existing_pack;
         let before_or_after = self.0;
@@ -376,11 +400,21 @@ impl CommandExecutor for DatapackEnableExistingExecutor {
             new_info
         });
 
+        if let Err(err) = server.reload_datapacks(server) {
+            error!("Reload failed after enabling datapack '{target_pack}'; reverting: {err}");
+            server.level_info.rcu(|level_info| {
+                let mut restored = (**level_info).clone();
+                restored.data_packs = previous_packs.clone();
+                restored
+            });
+            return Err(
+                ERROR_ENABLE_FAILED.create_without_context(TextComponent::text(target_pack))
+            );
+        }
+
         if let Err(err) = server.save_world_info() {
             error!("Failed to save world info: {err}");
         }
-
-        server.reload_datapacks(server);
 
         context.source.send_feedback(
             TextComponent::translate_cross(
@@ -415,7 +449,7 @@ impl CommandExecutor for DatapackDisableExecutor {
                 .create_without_context(TextComponent::text(name_str.to_string())));
         }
 
-        // TODO vanilla lets `vanilla` be disabled; Lodatium always loads its embedded packs.
+        // Internal compile-time test packs cannot be disabled, whereas `vanilla` can.
         if crate::data::datapack::DatapackManager::is_embedded_pack(&target_pack) {
             return Err(
                 ERROR_DISABLE_FAILED.create_without_context(TextComponent::text(target_pack))
@@ -423,6 +457,7 @@ impl CommandExecutor for DatapackDisableExecutor {
         }
         check_flags(server, &target_pack, false)?;
 
+        let previous_packs = server.level_info.load().data_packs.clone();
         let target = target_pack.clone();
         server.level_info.rcu(|level_info| {
             let mut new_info = (**level_info).clone();
@@ -433,11 +468,21 @@ impl CommandExecutor for DatapackDisableExecutor {
             new_info
         });
 
+        if let Err(err) = server.reload_datapacks(server) {
+            error!("Reload failed after disabling datapack '{target_pack}'; reverting: {err}");
+            server.level_info.rcu(|level_info| {
+                let mut restored = (**level_info).clone();
+                restored.data_packs = previous_packs.clone();
+                restored
+            });
+            return Err(
+                ERROR_DISABLE_FAILED.create_without_context(TextComponent::text(target_pack))
+            );
+        }
+
         if let Err(err) = server.save_world_info() {
             error!("Failed to save world info: {err}");
         }
-
-        server.reload_datapacks(server);
 
         context.source.send_feedback(
             TextComponent::translate_cross(
@@ -491,9 +536,11 @@ impl CommandExecutor for DatapackCreateExecutor {
                 .create_without_context(TextComponent::text(name_str.to_string())));
         }
 
+        let format_major = lodatium_data::game_version::DATA_PACK_FORMAT_MAJOR;
         let mcmeta_content = serde_json::json!({
             "pack": {
-                "pack_format": 61,
+                "min_format": format_major,
+                "max_format": format_major,
                 "description": description
             }
         });
@@ -533,10 +580,16 @@ pub fn register(dispatcher: &mut CommandDispatcher, registry: &PermissionRegistr
         DESCRIPTION,
         PermissionDefault::Op(PermissionLvl::Two),
     ));
+    registry.register_permission_or_panic(Permission::new(
+        PERMISSION_CREATE,
+        CREATE_DESCRIPTION,
+        PermissionDefault::Op(PermissionLvl::Four),
+    ));
 
     let list_builder = literal("list")
         .then(literal("available").executes(DatapackListExecutor(ListFilter::Available)))
         .then(literal("enabled").executes(DatapackListExecutor(ListFilter::Enabled)))
+        .then(literal("disabled").executes(DatapackListExecutor(ListFilter::Disabled)))
         .executes(DatapackListExecutor(ListFilter::All));
 
     let enable_builder = literal("enable").then(
@@ -567,8 +620,8 @@ pub fn register(dispatcher: &mut CommandDispatcher, registry: &PermissionRegistr
             .executes(DatapackDisableExecutor),
     );
 
-    // TODO vanilla requires `LEVEL_OWNERS` for `create`, the rest only `LEVEL_GAMEMASTERS`.
-    let create_builder = literal("create").then(
+    // Vanilla requires `LEVEL_OWNERS` (level 4) for `create`, the rest `LEVEL_GAMEMASTERS` (level 2).
+    let create_builder = literal("create").requires(PERMISSION_CREATE).then(
         // `datapack create <id> <description>`: both required, as vanilla.
         argument("id", StringArgumentType::SingleWord)
             .then(argument("description", ComponentArgumentType).executes(DatapackCreateExecutor)),
@@ -609,14 +662,17 @@ mod tests {
 
     #[test]
     fn pack_mcmeta_json_structure() {
+        let format_major = lodatium_data::game_version::DATA_PACK_FORMAT_MAJOR;
         let mcmeta_content = serde_json::json!({
             "pack": {
-                "pack_format": 61,
+                "min_format": format_major,
+                "max_format": format_major,
                 "description": "Test description"
             }
         });
         let mcmeta_str = serde_json::to_string(&mcmeta_content).unwrap();
-        assert!(mcmeta_str.contains("\"pack_format\":61"));
+        assert!(mcmeta_str.contains(&format!("\"min_format\":{format_major}")));
+        assert!(mcmeta_str.contains(&format!("\"max_format\":{format_major}")));
         assert!(mcmeta_str.contains("\"description\":\"Test description\""));
     }
 }

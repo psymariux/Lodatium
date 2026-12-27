@@ -16,8 +16,8 @@ use lodatium_data::data_component_impl::{ProvidesTrimMaterialImpl, TrimImpl};
 use lodatium_data::item::Item;
 use lodatium_data::item_stack::ItemStack;
 use lodatium_data::recipes::{
-    RECIPES_SMITHING_TRANSFORM, RECIPES_SMITHING_TRIM, get_smithing_transform_recipe,
-    get_smithing_trim_recipe,
+    RECIPES_SMITHING_TRANSFORM, RECIPES_SMITHING_TRANSFORM_IDS, RECIPES_SMITHING_TRIM,
+    RECIPES_SMITHING_TRIM_IDS,
 };
 use lodatium_data::screen::WindowType;
 use lodatium_data::statistic::StatisticCategory;
@@ -35,53 +35,91 @@ pub enum SmithingInputSlotKind {
 
 #[must_use]
 pub fn is_smithing_template_item(item: &Item, provider: Option<&dyn RecipeProvider>) -> bool {
+    if provider.is_some_and(|p| {
+        p.get_dynamic_recipes().iter().any(|d| match d {
+            DynamicRecipe::SmithingTransform(r) => r.template.match_item(item),
+            DynamicRecipe::SmithingTrim(r) => r.template.match_item(item),
+            _ => false,
+        })
+    }) {
+        return true;
+    }
+    if provider.is_some_and(RecipeProvider::is_vanilla_disabled) {
+        return false;
+    }
     RECIPES_SMITHING_TRANSFORM
         .iter()
-        .any(|r| r.template.match_item(item))
+        .zip(RECIPES_SMITHING_TRANSFORM_IDS.iter())
+        .any(|(r, id)| {
+            !provider.is_some_and(|p| p.is_vanilla_recipe_suppressed(id))
+                && r.template.match_item(item)
+        })
         || RECIPES_SMITHING_TRIM
             .iter()
-            .any(|r| r.template.match_item(item))
-        || provider.is_some_and(|p| {
-            p.get_dynamic_recipes().iter().any(|d| match d {
-                DynamicRecipe::SmithingTransform(r) => r.template.match_item(item),
-                DynamicRecipe::SmithingTrim(r) => r.template.match_item(item),
-                _ => false,
+            .zip(RECIPES_SMITHING_TRIM_IDS.iter())
+            .any(|(r, id)| {
+                !provider.is_some_and(|p| p.is_vanilla_recipe_suppressed(id))
+                    && r.template.match_item(item)
             })
-        })
 }
 
 #[must_use]
 pub fn is_smithing_base_item(item: &Item, provider: Option<&dyn RecipeProvider>) -> bool {
+    if provider.is_some_and(|p| {
+        p.get_dynamic_recipes().iter().any(|d| match d {
+            DynamicRecipe::SmithingTransform(r) => r.base.match_item(item),
+            DynamicRecipe::SmithingTrim(r) => r.base.match_item(item),
+            _ => false,
+        })
+    }) {
+        return true;
+    }
+    if provider.is_some_and(RecipeProvider::is_vanilla_disabled) {
+        return false;
+    }
     RECIPES_SMITHING_TRANSFORM
         .iter()
-        .any(|r| r.base.match_item(item))
+        .zip(RECIPES_SMITHING_TRANSFORM_IDS.iter())
+        .any(|(r, id)| {
+            !provider.is_some_and(|p| p.is_vanilla_recipe_suppressed(id)) && r.base.match_item(item)
+        })
         || RECIPES_SMITHING_TRIM
             .iter()
-            .any(|r| r.base.match_item(item))
-        || provider.is_some_and(|p| {
-            p.get_dynamic_recipes().iter().any(|d| match d {
-                DynamicRecipe::SmithingTransform(r) => r.base.match_item(item),
-                DynamicRecipe::SmithingTrim(r) => r.base.match_item(item),
-                _ => false,
+            .zip(RECIPES_SMITHING_TRIM_IDS.iter())
+            .any(|(r, id)| {
+                !provider.is_some_and(|p| p.is_vanilla_recipe_suppressed(id))
+                    && r.base.match_item(item)
             })
-        })
 }
 
 #[must_use]
 pub fn is_smithing_addition_item(item: &Item, provider: Option<&dyn RecipeProvider>) -> bool {
+    if provider.is_some_and(|p| {
+        p.get_dynamic_recipes().iter().any(|d| match d {
+            DynamicRecipe::SmithingTransform(r) => r.addition.match_item(item),
+            DynamicRecipe::SmithingTrim(r) => r.addition.match_item(item),
+            _ => false,
+        })
+    }) {
+        return true;
+    }
+    if provider.is_some_and(RecipeProvider::is_vanilla_disabled) {
+        return false;
+    }
     RECIPES_SMITHING_TRANSFORM
         .iter()
-        .any(|r| r.addition.match_item(item))
+        .zip(RECIPES_SMITHING_TRANSFORM_IDS.iter())
+        .any(|(r, id)| {
+            !provider.is_some_and(|p| p.is_vanilla_recipe_suppressed(id))
+                && r.addition.match_item(item)
+        })
         || RECIPES_SMITHING_TRIM
             .iter()
-            .any(|r| r.addition.match_item(item))
-        || provider.is_some_and(|p| {
-            p.get_dynamic_recipes().iter().any(|d| match d {
-                DynamicRecipe::SmithingTransform(r) => r.addition.match_item(item),
-                DynamicRecipe::SmithingTrim(r) => r.addition.match_item(item),
-                _ => false,
+            .zip(RECIPES_SMITHING_TRIM_IDS.iter())
+            .any(|(r, id)| {
+                !provider.is_some_and(|p| p.is_vanilla_recipe_suppressed(id))
+                    && r.addition.match_item(item)
             })
-        })
 }
 
 pub struct SmithingErrorDelegate(Arc<AtomicI32>);
@@ -225,28 +263,8 @@ impl SmithingTableScreenHandler {
         base: &ItemStack,
         addition: &ItemStack,
     ) -> Option<ItemStack> {
-        if let Some(recipe) = get_smithing_transform_recipe(template.item, base.item, addition.item)
-        {
-            let res_key = recipe
-                .result
-                .id
-                .strip_prefix("minecraft:")
-                .unwrap_or(recipe.result.id);
-            if let Some(target_item) = Item::from_registry_key(res_key) {
-                let mut result = base.transmute_copy(target_item, recipe.result.count);
-                for (component, value) in recipe.result.components {
-                    let boxed = Some(value.clone_dyn());
-                    if let Some((_, c)) = result.patch.iter_mut().find(|(id, _)| id == component) {
-                        *c = boxed;
-                    } else {
-                        result.patch.push((*component, boxed));
-                    }
-                }
-                return Some(result);
-            }
-        }
-
-        if let Some(provider) = &self.recipe_provider {
+        let provider = self.recipe_provider.as_deref();
+        if let Some(provider) = provider {
             for dynamic in provider.get_dynamic_recipes() {
                 if let DynamicRecipe::SmithingTransform(recipe) = dynamic
                     && recipe.template.match_item(template.item)
@@ -259,11 +277,51 @@ impl SmithingTableScreenHandler {
                         .strip_prefix("minecraft:")
                         .unwrap_or(&recipe.result.item_id);
                     if let Some(target_item) = Item::from_registry_key(res_key) {
-                        return Some(base.transmute_copy(target_item, recipe.result.count));
+                        let mut result = base.transmute_copy(target_item, recipe.result.count);
+                        recipe.result.apply_components_to(&mut result);
+                        return Some(result);
                     }
                 }
             }
         }
+
+        if provider.is_some_and(RecipeProvider::is_vanilla_disabled) {
+            return None;
+        }
+
+        for (recipe, recipe_id) in RECIPES_SMITHING_TRANSFORM
+            .iter()
+            .zip(RECIPES_SMITHING_TRANSFORM_IDS.iter())
+        {
+            if provider.is_some_and(|p| p.is_vanilla_recipe_suppressed(recipe_id)) {
+                continue;
+            }
+            if recipe.template.match_item(template.item)
+                && recipe.base.match_item(base.item)
+                && recipe.addition.match_item(addition.item)
+            {
+                let res_key = recipe
+                    .result
+                    .id
+                    .strip_prefix("minecraft:")
+                    .unwrap_or(recipe.result.id);
+                if let Some(target_item) = Item::from_registry_key(res_key) {
+                    let mut result = base.transmute_copy(target_item, recipe.result.count);
+                    for (component, value) in recipe.result.components {
+                        let boxed = Some(value.clone_dyn());
+                        if let Some((_, c)) =
+                            result.patch.iter_mut().find(|(id, _)| id == component)
+                        {
+                            *c = boxed;
+                        } else {
+                            result.patch.push((*component, boxed));
+                        }
+                    }
+                    return Some(result);
+                }
+            }
+        }
+
         None
     }
 
@@ -273,26 +331,47 @@ impl SmithingTableScreenHandler {
         base: &ItemStack,
         addition: &ItemStack,
     ) -> Option<String> {
-        if let Some(recipe) = get_smithing_trim_recipe(template.item, base.item, addition.item) {
-            return Some(recipe.pattern.to_string());
+        let provider = self.recipe_provider.as_deref();
+        if let Some(provider) = provider
+            && let Some(pattern) = provider.get_dynamic_recipes().iter().find_map(|d| {
+                if let DynamicRecipe::SmithingTrim(recipe) = d
+                    && recipe.template.match_item(template.item)
+                    && recipe.base.match_item(base.item)
+                    && recipe.addition.match_item(addition.item)
+                {
+                    let pattern = recipe
+                        .pattern
+                        .strip_prefix("minecraft:")
+                        .unwrap_or(&recipe.pattern);
+                    Some(pattern.to_string())
+                } else {
+                    None
+                }
+            })
+        {
+            return Some(pattern);
         }
-        let provider = self.recipe_provider.as_ref()?;
-        provider.get_dynamic_recipes().iter().find_map(|d| {
-            if let DynamicRecipe::SmithingTrim(recipe) = d
-                && recipe.template.match_item(template.item)
+
+        if provider.is_some_and(RecipeProvider::is_vanilla_disabled) {
+            return None;
+        }
+
+        for (recipe, recipe_id) in RECIPES_SMITHING_TRIM
+            .iter()
+            .zip(RECIPES_SMITHING_TRIM_IDS.iter())
+        {
+            if provider.is_some_and(|p| p.is_vanilla_recipe_suppressed(recipe_id)) {
+                continue;
+            }
+            if recipe.template.match_item(template.item)
                 && recipe.base.match_item(base.item)
                 && recipe.addition.match_item(addition.item)
             {
-                let pattern = template
-                    .item
-                    .registry_key
-                    .strip_suffix("_armor_trim_smithing_template")
-                    .unwrap_or(template.item.registry_key);
-                Some(pattern.to_string())
-            } else {
-                None
+                return Some(recipe.pattern.to_string());
             }
-        })
+        }
+
+        None
     }
 
     fn can_move_into_input_slots(&self, stack: &ItemStack) -> bool {

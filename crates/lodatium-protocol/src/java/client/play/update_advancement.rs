@@ -1,20 +1,75 @@
 use crate::codec::item_stack_seralizer::ItemStackTemplateSerializer;
 use crate::codec::var_int::VarInt;
 use lodatium_data::Advancement;
-use lodatium_data::advancement_data::AdvancementProgressData;
+use lodatium_data::advancement_data::{AdvancementProgressData, FrameType};
+use lodatium_data::item_stack::ItemStack;
 use lodatium_data::packet::clientbound::play::UPDATE_ADVANCEMENTS;
 use lodatium_macros::java_packet;
 use lodatium_util::identifier::Identifier;
+use lodatium_util::text::TextComponent;
 
 use crate::ClientPacket;
 use crate::ser::NetworkWriteExt;
 use lodatium_util::version::JavaMinecraftVersion;
 
+/// Owned wire representation of an advancement's display metadata, supporting both vanilla
+/// static advancements and runtime datapack advancements.
+#[derive(Clone)]
+pub struct NetworkAdvancementDisplay {
+    pub title: TextComponent,
+    pub description: TextComponent,
+    pub item_icon: ItemStack,
+    pub frame_type: FrameType,
+    pub background_texture: Option<String>,
+    pub show_toast: bool,
+    pub hidden: bool,
+    pub x: f32,
+    pub y: f32,
+}
+
+/// Owned wire representation of an advancement sent in [`CUpdateAdvancements`].
+#[derive(Clone)]
+pub struct NetworkAdvancement {
+    pub id: Identifier,
+    pub parent: Option<Identifier>,
+    pub display: Option<NetworkAdvancementDisplay>,
+    pub criteria: Vec<String>,
+    pub requirements: Vec<Vec<String>>,
+    pub send_telemetry: bool,
+}
+
+impl From<&'static Advancement> for NetworkAdvancement {
+    fn from(adv: &'static Advancement) -> Self {
+        Self {
+            id: adv.id.clone(),
+            parent: adv.parent.clone(),
+            display: adv.display.as_ref().map(|d| NetworkAdvancementDisplay {
+                title: d.get_title(),
+                description: d.get_description(),
+                item_icon: d.item_icon.clone(),
+                frame_type: d.frame_type,
+                background_texture: d.background_texture.map(ToOwned::to_owned),
+                show_toast: d.show_toast,
+                hidden: d.hidden,
+                x: d.x,
+                y: d.y,
+            }),
+            criteria: adv.criteria.iter().map(|c| (*c).to_owned()).collect(),
+            requirements: adv
+                .requirements
+                .iter()
+                .map(|group| group.iter().map(|r| (*r).to_owned()).collect())
+                .collect(),
+            send_telemetry: adv.send_telemetry,
+        }
+    }
+}
+
 #[java_packet(UPDATE_ADVANCEMENTS)]
 #[allow(unused)]
 pub struct CUpdateAdvancements {
     pub reset: bool,
-    pub added: Vec<&'static Advancement>,
+    pub added: Vec<NetworkAdvancement>,
     pub removed: Vec<Identifier>,
     pub progress: Vec<AdvancementProgressData>,
     pub show_advancements: bool,
@@ -25,7 +80,7 @@ impl CUpdateAdvancements {
     #[allow(unused)]
     pub const fn new(
         reset: bool,
-        added: Vec<&'static Advancement>,
+        added: Vec<NetworkAdvancement>,
         progress: Vec<AdvancementProgressData>,
         removed: Vec<Identifier>,
         show_advancements: bool,
@@ -60,20 +115,20 @@ impl ClientPacket for CUpdateAdvancements {
 
             let has_display = adv.display.is_some();
             write.write_bool(has_display)?;
-            if let Some(display) = adv.display {
-                write.write_component(&display.get_title(), version)?;
-                write.write_component(&display.get_description(), version)?;
+            if let Some(ref display) = adv.display {
+                write.write_component(&display.title, version)?;
+                write.write_component(&display.description, version)?;
 
                 // Item icon
                 ItemStackTemplateSerializer::from(display.item_icon.clone())
                     .write_with_version(&mut write, version)?;
 
                 write.write_var_int(&VarInt(display.frame_type as i32))?;
-                let flags = (display.has_background() as i32)
-                    | ((display.show_toast as i32) << 1)
-                    | ((display.hidden as i32) << 2);
+                let flags = i32::from(display.background_texture.is_some())
+                    | (i32::from(display.show_toast) << 1)
+                    | (i32::from(display.hidden) << 2);
                 write.write_i32_be(flags)?;
-                if let Some(bg) = display.background_texture {
+                if let Some(ref bg) = display.background_texture {
                     write.write_string(bg)?;
                 }
                 if *version < JavaMinecraftVersion::V_26_3 {
@@ -84,15 +139,15 @@ impl ClientPacket for CUpdateAdvancements {
 
             if *version < JavaMinecraftVersion::V_1_20_2 {
                 write.write_var_int(&VarInt(adv.criteria.len() as i32))?;
-                for crit in adv.criteria {
+                for crit in &adv.criteria {
                     write.write_string(crit)?;
                 }
             }
 
             write.write_var_int(&VarInt(adv.requirements.len() as i32))?;
-            for req in adv.requirements {
+            for req in &adv.requirements {
                 write.write_var_int(&VarInt(req.len() as i32))?;
-                for r in *req {
+                for r in req {
                     write.write_string(r)?;
                 }
             }
@@ -104,7 +159,7 @@ impl ClientPacket for CUpdateAdvancements {
             // Since 26.3 the position in the advancement tree is sent per advancement instead of
             // being part of its display.
             if *version >= JavaMinecraftVersion::V_26_3 {
-                let (x, y) = adv.display.map_or((0.0, 0.0), |d| (d.x, d.y));
+                let (x, y) = adv.display.as_ref().map_or((0.0, 0.0), |d| (d.x, d.y));
                 write.write_f32_be(x)?;
                 write.write_f32_be(y)?;
             }

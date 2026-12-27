@@ -31,7 +31,6 @@ pub const ERROR_CANT_REMOVE: CommandErrorType<1> = CommandErrorType::new(
     translation::java::COMMANDS_SCHEDULE_CLEARED_FAILURE,
 );
 
-#[expect(dead_code)]
 pub const ERROR_MACRO: CommandErrorType<0> = CommandErrorType::new(
     translation::java::COMMANDS_SCHEDULE_MACRO,
     translation::java::COMMANDS_SCHEDULE_MACRO,
@@ -82,6 +81,10 @@ fn execute_schedule(context: &CommandContext, replace: bool) -> Result<i32, Comm
     let current_tick = server.tick_count.load(Ordering::Relaxed) as u64;
     let tick_time = current_tick + (time as u64);
     let is_tag = function_name.starts_with('#');
+
+    if !is_tag && server.datapack_manager.is_macro_function(&function_name) {
+        return Err(ERROR_MACRO.create_without_context());
+    }
 
     server.scheduled_functions.schedule(
         function_name.clone(),

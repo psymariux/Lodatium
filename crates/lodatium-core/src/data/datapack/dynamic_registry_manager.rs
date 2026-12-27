@@ -1,10 +1,13 @@
-use std::collections::HashMap;
+use std::collections::{HashMap, HashSet};
 use std::sync::RwLock;
 use std::sync::atomic::{AtomicBool, Ordering};
 
 use lodatium_data::packet::CURRENT_MC_VERSION;
 use lodatium_data::registry::{Registry, RegistryEntryData};
+use lodatium_protocol::KnownPack;
 use lodatium_util::version::JavaMinecraftVersion;
+
+use super::KnownPackData;
 
 /// Represents a single dynamic registry holding all its entries in canonical network order.
 #[derive(Clone, Debug, Default)]
@@ -107,6 +110,11 @@ pub struct DynamicRegistryManager {
     sent_to_client: AtomicBool,
     base_registries: HashMap<String, DynamicRegistry>,
     base_synced_order: Vec<String>,
+    /// Tracks `(normalized_registry_id, normalized_entry_id)` for entries that were added or
+    /// overridden by datapacks or runtime plugins, mapped to the `KnownPackData` identifiers
+    /// declared by the supplying pack (empty if unknown to clients, requiring full NBT payload).
+    /// Entries NOT in this map are unmodified vanilla `minecraft:core` entries.
+    custom_entry_provenance: RwLock<HashMap<(String, String), Vec<KnownPackData>>>,
 }
 
 /// Why [`DynamicRegistryManager::register_entry`] refused an entry.
@@ -149,15 +157,36 @@ impl DynamicRegistryManager {
             synced_order: RwLock::new(synced_order),
             has_runtime_entries: AtomicBool::new(false),
             sent_to_client: AtomicBool::new(false),
+            custom_entry_provenance: RwLock::new(HashMap::new()),
+        }
+    }
+
+    fn normalize_id(id: &str) -> String {
+        if id.contains(':') {
+            id.to_owned()
+        } else {
+            format!("minecraft:{id}")
         }
     }
 
     /// Merges custom datapack entries into the dynamic registries.
     /// Existing entries update in-place preserving their network ID;
     /// new entries are appended sequentially; new registries are registered.
+    #[cfg(test)]
     pub(super) fn apply_custom_registries(
         &self,
         custom_registries: HashMap<String, HashMap<String, RegistryEntryData>>,
+        publish: impl FnOnce(HashMap<String, HashMap<String, RegistryEntryData>>),
+    ) -> Result<(), RegisterEntryError> {
+        self.apply_custom_registries_with_provenance(custom_registries, &HashMap::new(), publish)
+    }
+
+    /// Same as [`Self::apply_custom_registries`], additionally recording per-entry known-pack
+    /// provenance for client/server `CKnownPacks` / `SKnownPacks` negotiation.
+    pub(super) fn apply_custom_registries_with_provenance(
+        &self,
+        custom_registries: HashMap<String, HashMap<String, RegistryEntryData>>,
+        entry_known_packs: &HashMap<(String, String), Vec<KnownPackData>>,
         publish: impl FnOnce(HashMap<String, HashMap<String, RegistryEntryData>>),
     ) -> Result<(), RegisterEntryError> {
         let mut reg_guard = self
@@ -177,13 +206,19 @@ impl DynamicRegistryManager {
 
         let mut merged_registries = self.base_registries.clone();
         let mut order = self.base_synced_order.clone();
+        let mut provenance: HashMap<(String, String), Vec<KnownPackData>> = HashMap::new();
 
         for (raw_reg_id, custom_entries) in &custom_registries {
-            let reg_id = if raw_reg_id.contains(':') {
-                raw_reg_id.clone()
-            } else {
-                format!("minecraft:{raw_reg_id}")
-            };
+            let reg_id = Self::normalize_id(raw_reg_id);
+            for entry_key in custom_entries.keys() {
+                let norm_entry = Self::normalize_id(entry_key);
+                let kp = entry_known_packs
+                    .get(&(reg_id.clone(), norm_entry.clone()))
+                    .or_else(|| entry_known_packs.get(&(raw_reg_id.clone(), entry_key.clone())))
+                    .cloned()
+                    .unwrap_or_default();
+                provenance.insert((reg_id.clone(), norm_entry), kp);
+            }
 
             if let Some(existing) = merged_registries.get_mut(&reg_id) {
                 let merged = super::dynamic_registry_loader::merge_dynamic_registry_entries(
@@ -210,17 +245,28 @@ impl DynamicRegistryManager {
             if biomes.len() > usize::from(u8::MAX) + 1 {
                 return Err(RegisterEntryError::RawIdLimit);
             }
-            lodatium_world::biome::custom::replace(biomes.entries.iter().enumerate().filter_map(
-                |(index, entry)| {
+            let custom_biomes: Vec<(u8, &str)> = biomes
+                .entries
+                .iter()
+                .enumerate()
+                .filter_map(|(index, entry)| {
                     let id = u8::try_from(index).ok()?;
                     lodatium_data::biome::Biome::from_id(id)
                         .is_none()
                         .then_some((id, entry.entry_id.as_str()))
-                },
-            ));
+                })
+                .collect();
+            lodatium_world::biome::custom::replace(custom_biomes.iter().copied());
+            lodatium_command::argument_types::resource_or_tag::replace_custom_biomes(
+                custom_biomes.into_iter(),
+            );
         }
         *reg_guard = merged_registries;
         *order_guard = order;
+        *self
+            .custom_entry_provenance
+            .write()
+            .unwrap_or_else(std::sync::PoisonError::into_inner) = provenance;
         publish(custom_registries);
         Ok(())
     }
@@ -275,7 +321,15 @@ impl DynamicRegistryManager {
             && let Ok(id) = u8::try_from(raw_id)
         {
             lodatium_world::biome::custom::register(id, &normalized_entry);
+            lodatium_command::argument_types::resource_or_tag::register_custom_biome(
+                id,
+                &normalized_entry,
+            );
         }
+        self.custom_entry_provenance
+            .write()
+            .unwrap_or_else(std::sync::PoisonError::into_inner)
+            .insert((reg_id, normalized_entry), Vec::new());
         self.has_runtime_entries.store(true, Ordering::Relaxed);
         Ok(raw_id)
     }
@@ -392,13 +446,99 @@ impl DynamicRegistryManager {
         })
     }
 
-    /// The synced registries as sent to a client. No entries can be registered after this.
+    /// The synced registries as sent to a client without known-pack elision.
+    /// No entries can be registered after this.
     #[must_use]
     pub fn get_synced_registries_for_client(&self) -> Vec<Registry> {
         // A registration that saw the flag unset still holds the write lock, so the snapshot
         // below waits for it and includes its entry.
         self.sent_to_client.store(true, Ordering::SeqCst);
         self.get_synced_registries()
+    }
+
+    /// The synced registries tailored to the client's `SKnownPacks` response.
+    ///
+    /// Entries whose supplying pack was confirmed by the client (matching exact
+    /// `(namespace, id, version)`) and that were not overridden by an unknown pack have their
+    /// NBT payload omitted (`data: None`), matching vanilla `RegistryDataLoader`.
+    /// Entries that are custom, overridden, or from unconfirmed/mismatched packs always include
+    /// their full NBT payload.
+    #[must_use]
+    pub fn get_synced_registries_for_client_with_known_packs(
+        &self,
+        client_known_packs: &[KnownPack<'_>],
+        server_version: &str,
+    ) -> Vec<Registry> {
+        self.sent_to_client.store(true, Ordering::SeqCst);
+        self.get_synced_registries_filtered(client_known_packs, server_version)
+    }
+
+    #[must_use]
+    pub fn get_synced_registries_filtered(
+        &self,
+        client_known_packs: &[KnownPack<'_>],
+        server_version: &str,
+    ) -> Vec<Registry> {
+        if client_known_packs.is_empty() {
+            return self.get_synced_registries();
+        }
+
+        let client_set: HashSet<(&str, &str, &str)> = client_known_packs
+            .iter()
+            .map(|kp| (kp.namespace, kp.id, kp.version))
+            .collect();
+        let client_has_vanilla_core = client_set.contains(&("minecraft", "core", server_version));
+
+        let reg_guard = self
+            .registries
+            .read()
+            .unwrap_or_else(std::sync::PoisonError::into_inner);
+        let order_guard = self
+            .synced_order
+            .read()
+            .unwrap_or_else(std::sync::PoisonError::into_inner);
+        let provenance_guard = self
+            .custom_entry_provenance
+            .read()
+            .unwrap_or_else(std::sync::PoisonError::into_inner);
+
+        let mut result = Vec::with_capacity(order_guard.len());
+        for id in order_guard.iter() {
+            if let Some(dyn_reg) = reg_guard.get(id) {
+                let norm_reg = Self::normalize_id(&dyn_reg.registry_id);
+                let entries = dyn_reg
+                    .entries
+                    .iter()
+                    .map(|entry| {
+                        let norm_entry = Self::normalize_id(&entry.entry_id);
+                        let client_already_has = provenance_guard
+                            .get(&(norm_reg.clone(), norm_entry))
+                            .map_or(client_has_vanilla_core, |pack_kps| {
+                                pack_kps.iter().any(|kp| {
+                                    client_set.contains(&(
+                                        kp.namespace.as_str(),
+                                        kp.id.as_str(),
+                                        kp.version.as_str(),
+                                    ))
+                                })
+                            });
+                        RegistryEntryData {
+                            entry_id: entry.entry_id.clone(),
+                            data: if client_already_has {
+                                None
+                            } else {
+                                entry.data.clone()
+                            },
+                        }
+                    })
+                    .collect();
+                result.push(Registry {
+                    registry_id: dyn_reg.registry_id.clone(),
+                    registry_entries: entries,
+                });
+            }
+        }
+        result
     }
 
     #[must_use]
@@ -609,5 +749,147 @@ mod tests {
 
         let synced = manager.get_synced_registries();
         assert!(synced.iter().any(|r| r.registry_id == "custom:spells"));
+    }
+
+    #[test]
+    #[allow(clippy::too_many_lines)]
+    fn known_packs_negotiation_omits_confirmed_and_sends_custom_or_overridden() {
+        let manager = DynamicRegistryManager::new(CURRENT_MC_VERSION);
+        let version_str = CURRENT_MC_VERSION.to_string();
+
+        let mut custom = HashMap::new();
+        let mut paintings = HashMap::new();
+        // Override vanilla `minecraft:alban` without a known pack -> must ALWAYS send full NBT.
+        paintings.insert(
+            "minecraft:alban".to_string(),
+            RegistryEntryData {
+                entry_id: "minecraft:alban".to_string(),
+                data: Some(vec![9, 9, 9].into_boxed_slice()),
+            },
+        );
+        // Add custom entry with declared known pack `example:art:1.0`.
+        paintings.insert(
+            "example:starry".to_string(),
+            RegistryEntryData {
+                entry_id: "example:starry".to_string(),
+                data: Some(vec![7, 7, 7].into_boxed_slice()),
+            },
+        );
+        // Add custom entry with NO known pack -> must always send full NBT.
+        paintings.insert(
+            "custom:local".to_string(),
+            RegistryEntryData {
+                entry_id: "custom:local".to_string(),
+                data: Some(vec![5, 5, 5].into_boxed_slice()),
+            },
+        );
+        custom.insert("minecraft:painting_variant".to_string(), paintings);
+
+        let mut provenance = HashMap::new();
+        provenance.insert(
+            (
+                "minecraft:painting_variant".to_string(),
+                "example:starry".to_string(),
+            ),
+            vec![KnownPackData {
+                namespace: "example".to_string(),
+                id: "art".to_string(),
+                version: "1.0".to_string(),
+            }],
+        );
+        assert_eq!(
+            manager.apply_custom_registries_with_provenance(custom, &provenance, |_| {}),
+            Ok(())
+        );
+
+        let find_painting = |regs: &[Registry], id: &str| -> Option<Box<[u8]>> {
+            regs.iter()
+                .find(|r| r.registry_id == "minecraft:painting_variant")
+                .unwrap()
+                .registry_entries
+                .iter()
+                .find(|e| e.entry_id == id)
+                .unwrap()
+                .data
+                .clone()
+        };
+
+        // 1. Client sends empty known packs -> EVERY entry has full NBT payload.
+        let empty = manager.get_synced_registries_filtered(&[], &version_str);
+        assert!(find_painting(&empty, "minecraft:aztec").is_some());
+        assert_eq!(
+            find_painting(&empty, "minecraft:alban").as_deref(),
+            Some(&[9, 9, 9][..])
+        );
+        assert_eq!(
+            find_painting(&empty, "example:starry").as_deref(),
+            Some(&[7, 7, 7][..])
+        );
+
+        // 2. Client confirms `minecraft:core:<current>` only (plus an unrelated/wrong-version entry).
+        let core_only = manager.get_synced_registries_filtered(
+            &[
+                KnownPack {
+                    namespace: "minecraft",
+                    id: "core",
+                    version: &version_str,
+                },
+                KnownPack {
+                    namespace: "example",
+                    id: "art",
+                    version: "0.9-wrong",
+                },
+                KnownPack {
+                    namespace: "unknown",
+                    id: "bogus",
+                    version: "999",
+                },
+            ],
+            &version_str,
+        );
+        // Untouched vanilla entry omitted!
+        assert!(find_painting(&core_only, "minecraft:aztec").is_none());
+        // Overridden vanilla entry still sends full NBT!
+        assert_eq!(
+            find_painting(&core_only, "minecraft:alban").as_deref(),
+            Some(&[9, 9, 9][..])
+        );
+        // Version-mismatched custom pack entry still sends full NBT!
+        assert_eq!(
+            find_painting(&core_only, "example:starry").as_deref(),
+            Some(&[7, 7, 7][..])
+        );
+        // Unknown custom entry sends full NBT!
+        assert_eq!(
+            find_painting(&core_only, "custom:local").as_deref(),
+            Some(&[5, 5, 5][..])
+        );
+
+        // 3. Client confirms BOTH `minecraft:core` AND exact `example:art:1.0`.
+        let both = manager.get_synced_registries_for_client_with_known_packs(
+            &[
+                KnownPack {
+                    namespace: "minecraft",
+                    id: "core",
+                    version: &version_str,
+                },
+                KnownPack {
+                    namespace: "example",
+                    id: "art",
+                    version: "1.0",
+                },
+            ],
+            &version_str,
+        );
+        assert!(find_painting(&both, "minecraft:aztec").is_none());
+        assert!(find_painting(&both, "example:starry").is_none());
+        assert_eq!(
+            find_painting(&both, "minecraft:alban").as_deref(),
+            Some(&[9, 9, 9][..])
+        );
+        assert_eq!(
+            find_painting(&both, "custom:local").as_deref(),
+            Some(&[5, 5, 5][..])
+        );
     }
 }

@@ -12,7 +12,7 @@ use crate::{
         },
         palette::has_random_ticking_fluid,
     },
-    generation::get_world_gen_with_all_settings,
+    generation::get_world_gen_with_datapack_settings,
     tick::{
         ChunkTickMerge, OrderedTick, ScheduledTick, TickPriority, order,
         scheduler::ChunkTickScheduler,
@@ -335,7 +335,7 @@ impl Level {
         let mut is_flat = false;
         let mut flat_layers = Vec::new();
         let mut flat_biome = "minecraft:plains".to_string();
-        let mut generator_settings_name: Option<String> = None;
+        let mut generator_settings: Option<crate::world_info::GeneratorSettings> = None;
         let mut biome_source: Option<crate::world_info::BiomeSource> = None;
         let mut structure_overrides: Option<Vec<String>> = None;
 
@@ -357,20 +357,18 @@ impl Level {
                     structure_overrides = flat_settings.structure_overrides_vec();
                     flat_biome = flat_settings.biome;
                 }
-            } else if let Some(crate::world_info::GeneratorSettings::Reference(s)) =
-                &generator.settings
-            {
-                generator_settings_name = Some(s.clone());
+            } else {
+                generator_settings.clone_from(&generator.settings);
             }
         }
 
-        Arc::from(get_world_gen_with_all_settings(
+        Arc::from(get_world_gen_with_datapack_settings(
             seed,
             dimension,
             is_flat,
             flat_layers,
             flat_biome,
-            generator_settings_name.as_deref(),
+            generator_settings.as_ref(),
             biome_source.as_ref(),
             structure_overrides.as_deref(),
         ))
@@ -1550,9 +1548,10 @@ impl Level {
         id.flatten()
     }
 
-    /// Resolves a block biome using the same quart cells as the chunk sent to the client.
+    /// Resolves a block biome raw `u8` ID using the same quart cells as the chunk sent to the
+    /// client, supporting both vanilla and custom datapack biomes.
     #[must_use]
-    pub fn try_get_biome(&self, position: &BlockPos) -> Option<&'static Biome> {
+    pub fn try_get_biome_id(&self, position: &BlockPos) -> Option<u8> {
         let origin = position.chunk_position();
         let chunk = self.read_chunk_sync(&origin, Arc::clone)?;
         let min_y = chunk.section.min_y;
@@ -1567,21 +1566,25 @@ impl Level {
         if target != origin
             && let Some(neighbor) = self.read_chunk_sync(&target, Arc::clone)
         {
-            return Biome::from_id(
-                neighbor
-                    .section
-                    .get_noise_biome_quart(quart.x, quart.y, quart.z)?,
-            );
+            return neighbor
+                .section
+                .get_noise_biome_quart(quart.x, quart.y, quart.z);
         }
 
         // CachedChunkBiomeResolver extends the nearest edge for unloaded neighbors.
         let x = origin.x << 2;
         let z = origin.y << 2;
-        Biome::from_id(chunk.section.get_noise_biome_quart(
+        chunk.section.get_noise_biome_quart(
             quart.x.clamp(x, x + 3),
             quart.y,
             quart.z.clamp(z, z + 3),
-        )?)
+        )
+    }
+
+    /// Resolves a block biome using the same quart cells as the chunk sent to the client.
+    #[must_use]
+    pub fn try_get_biome(&self, position: &BlockPos) -> Option<&'static Biome> {
+        self.try_get_biome_id(position).and_then(Biome::from_id)
     }
 
     /// Resolves the biome at `position` using vanilla's Voronoi `BiomeManager.getBiome` zoom,
@@ -1609,10 +1612,10 @@ impl Level {
         }
         let mut failed = false;
         let bounds = world_gen
-            .with_structure_context(|ctx| {
+            .with_structure_context(|mut ctx| {
                 let lookup = ctx.starts;
                 let references = crate::ProtoChunk::structure_references_in_chunk(
-                    ctx,
+                    &mut ctx,
                     chunk.x,
                     chunk.z,
                     chunk.section.min_y,

@@ -1,19 +1,18 @@
+use std::sync::Arc;
+
+use lodatium_core::data::datapack::advancement_loader::DynamicAdvancement;
+use lodatium_core::server::Server;
+use lodatium_data::advancement_data::FrameType;
+
 use crate::lodatium::plugin::advancement::{
     AdvancementDisplay as WitAdvancementDisplay, AdvancementInfo as WitAdvancementInfo,
     FrameType as WitFrameType,
 };
 use crate::state::PluginHostState;
-use lodatium_data::Advancement;
-use lodatium_data::advancement_data::FrameType;
 
 #[must_use]
-pub fn find_advancement(id: &str) -> Option<&'static Advancement> {
-    Advancement::from_name(id)
-        .or_else(|| Advancement::from_minecraft_name(id))
-        .or_else(|| {
-            id.strip_prefix("minecraft:")
-                .and_then(Advancement::from_name)
-        })
+pub fn find_advancement(server: &Server, id: &str) -> Option<Arc<DynamicAdvancement>> {
+    server.advancement_manager.get_advancement_by_str(id)
 }
 
 #[must_use]
@@ -27,11 +26,11 @@ pub const fn to_wasm_frame_type(frame: FrameType) -> WitFrameType {
 
 pub fn to_wasm_advancement_info(
     state: &mut PluginHostState,
-    advancement: &'static Advancement,
+    advancement: &DynamicAdvancement,
 ) -> wasmtime::Result<WitAdvancementInfo> {
-    let display = if let Some(disp) = advancement.display {
-        let title = state.add(disp.get_title())?;
-        let description = state.add(disp.get_description())?;
+    let display = if let Some(ref disp) = advancement.display {
+        let title = state.add(disp.title.clone())?;
+        let description = state.add(disp.description.clone())?;
         Some(WitAdvancementDisplay {
             title,
             description,
@@ -39,7 +38,7 @@ pub fn to_wasm_advancement_info(
             show_toast: disp.show_toast,
             hidden: disp.hidden,
             announce_to_chat: disp.announce_to_chat,
-            background: disp.background_texture.map(ToString::to_string),
+            background: disp.background_texture.clone(),
             x: disp.x,
             y: disp.y,
         })

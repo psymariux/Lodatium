@@ -114,4 +114,17 @@ impl BiomeSupplier for BaseBiomeSupplier<'_> {
             })
             .unwrap_or_else(|| self.vanilla.biome(x, y, z, noise))
     }
+
+    fn biome_id(&self, x: i32, y: i32, z: i32, noise: &mut MultiNoiseSampler<'_>) -> u8 {
+        self.base
+            .and_then(|base| {
+                base.structure_biome((x << 2) + 2, (y << 2) + 2, (z << 2) + 2)
+                    .unwrap_or_else(|_| {
+                        self.failed.set(true);
+                        None
+                    })
+                    .map(|biome| biome.id)
+            })
+            .unwrap_or_else(|| self.vanilla.biome_id(x, y, z, noise))
+    }
 }

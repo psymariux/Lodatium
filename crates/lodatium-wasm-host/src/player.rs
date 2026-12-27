@@ -2864,11 +2864,11 @@ impl lodatium::plugin::player::HostPlayer for PluginHostState {
         advancement_id: String,
     ) -> wasmtime::Result<Option<lodatium::plugin::advancement::AdvancementProgress>> {
         let player = self.get(&player)?;
-        let Some(advancement) = crate::advancement::find_advancement(&advancement_id) else {
+        let guard = player.advancements.lock_ignore_poison();
+        let Some(advancement) = guard.manager.get_advancement_by_str(&advancement_id) else {
             return Ok(None);
         };
-        let guard = player.advancements.lock_ignore_poison();
-        let progress = guard.progress.map.get(advancement).map_or_else(
+        let progress = guard.progress.map.get(&advancement.id).map_or_else(
             || lodatium::plugin::advancement::AdvancementProgress {
                 advancement_id: advancement.id.to_string(),
                 done: false,
@@ -2902,11 +2902,11 @@ impl lodatium::plugin::player::HostPlayer for PluginHostState {
         criterion: String,
     ) -> wasmtime::Result<bool> {
         let player = self.get(&player)?;
-        let Some(advancement) = crate::advancement::find_advancement(&advancement_id) else {
+        let mut guard = player.advancements.lock_ignore_poison();
+        let Some(advancement) = guard.manager.get_advancement_by_str(&advancement_id) else {
             return Ok(false);
         };
-        let mut guard = player.advancements.lock_ignore_poison();
-        let revoked = guard.revoke(advancement, &criterion);
+        let revoked = guard.revoke(&advancement, &criterion);
         if revoked {
             guard.flush_dirty(player, true);
         }
@@ -2919,18 +2919,18 @@ impl lodatium::plugin::player::HostPlayer for PluginHostState {
         advancement_id: String,
     ) -> wasmtime::Result<bool> {
         let player = self.get(&player)?;
-        let Some(advancement) = crate::advancement::find_advancement(&advancement_id) else {
+        let mut guard = player.advancements.lock_ignore_poison();
+        let Some(advancement) = guard.manager.get_advancement_by_str(&advancement_id) else {
             return Ok(false);
         };
-        let mut guard = player.advancements.lock_ignore_poison();
-        let progress = guard.progress.get_mut_or_start_progress(advancement);
+        let progress = guard.progress.get_mut_or_start_progress(&advancement);
         if !progress.has_progress() {
             return Ok(false);
         }
         let completed: Vec<Arc<str>> = progress.get_completed_criteria().collect();
         let mut any_revoked = false;
         for criterion in completed {
-            if guard.revoke(advancement, &criterion) {
+            if guard.revoke(&advancement, &criterion) {
                 any_revoked = true;
             }
         }
@@ -2946,12 +2946,12 @@ impl lodatium::plugin::player::HostPlayer for PluginHostState {
         advancement_id: String,
     ) -> wasmtime::Result<bool> {
         let player = self.get(&player)?;
-        let Some(advancement) = crate::advancement::find_advancement(&advancement_id) else {
+        let guard = player.advancements.lock_ignore_poison();
+        let Some(advancement) = guard.manager.get_advancement_by_str(&advancement_id) else {
             return Ok(false);
         };
-        let guard = player.advancements.lock_ignore_poison();
         let done =
-            guard.progress.map.get(advancement).is_some_and(
+            guard.progress.map.get(&advancement.id).is_some_and(
                 lodatium_core::entity::player::advancement::AdvancementProgress::is_done,
             );
         Ok(done)
@@ -2968,7 +2968,7 @@ impl lodatium::plugin::player::HostPlayer for PluginHostState {
             .map
             .iter()
             .filter(|(_, p)| p.is_done())
-            .map(|(adv, _)| adv.id.to_string())
+            .map(|(id, _)| id.to_string())
             .collect();
         Ok(list)
     }
@@ -2979,7 +2979,7 @@ impl lodatium::plugin::player::HostPlayer for PluginHostState {
     ) -> wasmtime::Result<Option<String>> {
         let player = self.get(&player)?;
         let guard = player.advancements.lock_ignore_poison();
-        Ok(guard.last_selected_tab.map(|adv| adv.id.to_string()))
+        Ok(guard.last_selected_tab.as_ref().map(ToString::to_string))
     }
 
     fn set_selected_advancement_tab(
@@ -2988,11 +2988,11 @@ impl lodatium::plugin::player::HostPlayer for PluginHostState {
         tab_id: Option<String>,
     ) -> wasmtime::Result<()> {
         let player = self.get(&player)?;
+        let mut guard = player.advancements.lock_ignore_poison();
         let target_adv = tab_id
             .as_deref()
-            .and_then(crate::advancement::find_advancement);
-        let mut guard = player.advancements.lock_ignore_poison();
-        guard.set_selected_tab(target_adv);
+            .and_then(|id| guard.manager.get_advancement_by_str(id));
+        guard.set_selected_tab(target_adv.as_deref());
         Ok(())
     }
 
@@ -4184,17 +4184,19 @@ impl lodatium::plugin::player::HostPlayerWithStore<PluginHostState> for HasSelf<
         criterion: String,
     ) -> wasmtime::Result<bool> {
         let player = accessor.get_res(&player)?;
-        let Some(advancement) = crate::advancement::find_advancement(&advancement_id) else {
-            return Ok(false);
-        };
 
         run_blocking(accessor, move || {
-            let result = {
+            let (advancement, result) = {
                 let mut guard = player.advancements.lock_ignore_poison();
-                guard.award(advancement, &criterion)
+                let Some(advancement) = guard.manager.get_advancement_by_str(&advancement_id)
+                else {
+                    return false;
+                };
+                let result = guard.award(&advancement, &criterion);
+                (advancement, result)
             };
 
-            PlayerAdvancement::finish_award(&player, advancement, result);
+            PlayerAdvancement::finish_award(&player, &advancement, result);
             if result.awarded() {
                 let mut guard = player.advancements.lock_ignore_poison();
                 guard.flush_dirty(&player, true);
@@ -4210,26 +4212,27 @@ impl lodatium::plugin::player::HostPlayerWithStore<PluginHostState> for HasSelf<
         advancement_id: String,
     ) -> wasmtime::Result<bool> {
         let player = accessor.get_res(&player)?;
-        let Some(advancement) = crate::advancement::find_advancement(&advancement_id) else {
-            return Ok(false);
-        };
 
         run_blocking(accessor, move || {
-            let result = {
+            let (advancement, result) = {
                 let mut guard = player.advancements.lock_ignore_poison();
-                let progress = guard.progress.get_mut_or_start_progress(advancement);
+                let Some(advancement) = guard.manager.get_advancement_by_str(&advancement_id)
+                else {
+                    return false;
+                };
+                let progress = guard.progress.get_mut_or_start_progress(&advancement);
                 if progress.is_done() {
                     return false;
                 }
                 let remaining: Vec<Arc<str>> = progress.get_remaining_criteria().collect();
                 let mut result = AdvancementAward::default();
                 for criterion in remaining {
-                    result = result.combine(guard.award(advancement, &criterion));
+                    result = result.combine(guard.award(&advancement, &criterion));
                 }
-                result
+                (advancement, result)
             };
 
-            PlayerAdvancement::finish_award(&player, advancement, result);
+            PlayerAdvancement::finish_award(&player, &advancement, result);
             if result.awarded() {
                 let mut guard = player.advancements.lock_ignore_poison();
                 guard.flush_dirty(&player, true);

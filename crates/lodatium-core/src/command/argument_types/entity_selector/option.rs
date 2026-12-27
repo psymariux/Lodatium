@@ -2,7 +2,9 @@ use crate::command::argument_types::FromStringReader;
 use crate::command::argument_types::entity_selector::parser::{
     EntitySelectorParser, EntitySelectorParserSuggestions, Flags,
 };
-use crate::command::argument_types::entity_selector::{EntitySelectorPredicate, Order};
+use crate::command::argument_types::entity_selector::{
+    AdvancementCondition, EntitySelectorPredicate, Order,
+};
 use crate::command::errors::command_syntax_error::CommandSyntaxError;
 use crate::command::errors::error_types::CommandErrorType;
 use crate::command::string_reader::StringReader;
@@ -292,6 +294,30 @@ impl EntitySelectorOption {
                     parser.reader.set_cursor(start);
                     return Err(self.inapplicable_error(parser.reader));
                 }
+                if parser.reader.peek() == Some('#') {
+                    parser.reader.skip();
+                    let tag_start = parser.reader.cursor();
+                    while let Some(c) = parser.reader.peek()
+                        && Identifier::is_valid_char(c)
+                    {
+                        parser.reader.skip();
+                    }
+                    let raw_tag =
+                        parser.reader.string()[tag_start..parser.reader.cursor()].to_owned();
+                    let Ok(identifier) = Identifier::parse(&raw_tag) else {
+                        parser.reader.set_cursor(start);
+                        return Err(TYPE_INVALID_ERROR_TYPE
+                            .create(parser.reader, TextComponent::text(format!("#{raw_tag}"))));
+                    };
+                    parser.add_predicate(EntitySelectorPredicate::EntityTypeTag(
+                        identifier.to_string(),
+                        invert,
+                    ));
+                    if invert {
+                        parser.set_flag(Flags::ENTITY_TYPE_INVERTED, true);
+                    }
+                    return Ok(());
+                }
                 let type_start = parser.reader.cursor();
                 while let Some(c) = parser.reader.peek()
                     && Identifier::is_valid_char(c)
@@ -399,12 +425,41 @@ impl EntitySelectorOption {
                 let mut advancements = std::collections::HashMap::new();
                 while parser.reader.can_read_char() && parser.reader.peek() != Some('}') {
                     parser.reader.skip_whitespace();
-                    let advancement_id = parser.reader.read_unquoted_string();
+                    let id_start = parser.reader.cursor();
+                    while let Some(c) = parser.reader.peek()
+                        && Identifier::is_valid_char(c)
+                    {
+                        parser.reader.skip();
+                    }
+                    let raw_id = &parser.reader.string()[id_start..parser.reader.cursor()];
+                    let advancement_id = Identifier::parse(raw_id)
+                        .map_or_else(|_| raw_id.to_owned(), |id| id.to_string());
                     parser.reader.skip_whitespace();
                     parser.reader.expect('=')?;
                     parser.reader.skip_whitespace();
-                    let val = parser.reader.read_bool()?;
-                    advancements.insert(advancement_id, val);
+                    let condition = if parser.reader.peek() == Some('{') {
+                        parser.reader.skip();
+                        parser.reader.skip_whitespace();
+                        let mut criteria = std::collections::HashMap::new();
+                        while parser.reader.can_read_char() && parser.reader.peek() != Some('}') {
+                            parser.reader.skip_whitespace();
+                            let crit_name = parser.reader.read_string()?;
+                            parser.reader.skip_whitespace();
+                            parser.reader.expect('=')?;
+                            parser.reader.skip_whitespace();
+                            let crit_done = parser.reader.read_bool()?;
+                            criteria.insert(crit_name, crit_done);
+                            parser.reader.skip_whitespace();
+                            if parser.reader.can_read_char() && parser.reader.peek() == Some(',') {
+                                parser.reader.skip();
+                            }
+                        }
+                        parser.reader.expect('}')?;
+                        AdvancementCondition::Criteria(criteria)
+                    } else {
+                        AdvancementCondition::Done(parser.reader.read_bool()?)
+                    };
+                    advancements.insert(advancement_id, condition);
                     parser.reader.skip_whitespace();
                     if parser.reader.can_read_char() && parser.reader.peek() == Some(',') {
                         parser.reader.skip(); // Consume ','

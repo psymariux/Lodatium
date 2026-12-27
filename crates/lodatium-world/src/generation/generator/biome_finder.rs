@@ -2,7 +2,6 @@ use lodatium_data::chunk::Biome;
 use lodatium_util::math::position::BlockPos;
 use rustc_hash::FxHashSet;
 
-use crate::biome::BiomeSupplier;
 use crate::generation::biome_coords;
 use crate::generation::noise::router::multi_noise_sampler::MultiNoiseSampler;
 
@@ -19,6 +18,48 @@ use super::{VanillaGenerator, WorldGenerator};
 ///
 /// Returns the block position of the sample point plus the concrete biome
 /// found there.
+/// Finds the closest position whose sampled raw biome ID (`u8`, vanilla or custom datapack
+/// biome) is contained in `targets`.
+#[must_use]
+#[expect(clippy::implicit_hasher)]
+pub fn find_closest_biome_id_3d(
+    world_gen: &WorldGenerator,
+    origin: BlockPos,
+    targets: &FxHashSet<u8>,
+    horizontal_radius: i32,
+    horizontal_step: i32,
+    vertical_step: i32,
+) -> Option<(BlockPos, u8)> {
+    match world_gen {
+        WorldGenerator::Flat(flat) => {
+            let id =
+                crate::biome::datapack::resolve_biome_id(&flat.biome).unwrap_or(Biome::PLAINS.id);
+            targets.contains(&id).then_some((origin, id))
+        }
+        WorldGenerator::Noise(generator) => find_id_in_noise_world(
+            generator,
+            origin,
+            targets,
+            horizontal_radius,
+            horizontal_step,
+            vertical_step,
+        ),
+        WorldGenerator::Hybrid(hybrid) if hybrid.uses_vanilla_biomes_only() => {
+            hybrid.vanilla.as_deref().and_then(|generator| {
+                find_id_in_noise_world(
+                    generator,
+                    origin,
+                    targets,
+                    horizontal_radius,
+                    horizontal_step,
+                    vertical_step,
+                )
+            })
+        }
+        WorldGenerator::Custom(_) | WorldGenerator::Hybrid(_) => None,
+    }
+}
+
 #[must_use]
 #[expect(clippy::implicit_hasher)]
 pub fn find_closest_biome_3d(
@@ -29,51 +70,25 @@ pub fn find_closest_biome_3d(
     horizontal_step: i32,
     vertical_step: i32,
 ) -> Option<(BlockPos, &'static Biome)> {
-    match world_gen {
-        WorldGenerator::Flat(flat) => {
-            // Superflat worlds use a single fixed biome everywhere, matching
-            // the resolution in `FlatGenerator::step_to_biomes`.
-            let name = flat.biome.strip_prefix("minecraft:").unwrap_or(&flat.biome);
-            let biome = Biome::from_name(name).unwrap_or(&Biome::PLAINS);
-            targets.contains(&biome.id).then_some((origin, biome))
-        }
-        WorldGenerator::Noise(generator) => find_in_noise_world(
-            generator,
-            origin,
-            targets,
-            horizontal_radius,
-            horizontal_step,
-            vertical_step,
-        ),
-        WorldGenerator::Hybrid(hybrid) if hybrid.uses_vanilla_biomes_only() => {
-            hybrid.vanilla.as_deref().and_then(|generator| {
-                find_in_noise_world(
-                    generator,
-                    origin,
-                    targets,
-                    horizontal_radius,
-                    horizontal_step,
-                    vertical_step,
-                )
-            })
-        }
-        // Plugin generators only expose biomes by generating a whole chunk, so
-        // there is no sampler to search against.
-        WorldGenerator::Custom(_) | WorldGenerator::Hybrid(_) => None,
-    }
+    let (pos, id) = find_closest_biome_id_3d(
+        world_gen,
+        origin,
+        targets,
+        horizontal_radius,
+        horizontal_step,
+        vertical_step,
+    )?;
+    Some((pos, Biome::from_id(id).unwrap_or(&Biome::PLAINS)))
 }
 
-fn find_in_noise_world(
+fn find_id_in_noise_world(
     generator: &VanillaGenerator,
     origin: BlockPos,
     targets: &FxHashSet<u8>,
     horizontal_radius: i32,
     horizontal_step: i32,
     vertical_step: i32,
-) -> Option<(BlockPos, &'static Biome)> {
-    // Vanilla intersects the request with `BiomeSource#possibleBiomes` first,
-    // so asking for a biome that cannot generate in this dimension returns
-    // immediately instead of scanning the whole search radius.
+) -> Option<(BlockPos, u8)> {
     if !targets
         .iter()
         .any(|id| generator.possible_biomes.contains(&u16::from(*id)))
@@ -85,7 +100,6 @@ fn find_in_noise_world(
 
     let mut sampler = MultiNoiseSampler::generate(&generator.base_router.multi_noise);
 
-    // `level.getMinY() + 1` to `level.getMaxY() + 1` in vanilla.
     let min_y = i32::from(generator.settings.shape.min_y) + 1;
     let max_y =
         i32::from(generator.settings.shape.min_y) + i32::from(generator.settings.shape.height);
@@ -95,9 +109,10 @@ fn find_in_noise_world(
         let biome_x = biome_coords::from_block(x);
         let biome_z = biome_coords::from_block(z);
         for &y in &ys {
-            let biome = supplier.biome(biome_x, biome_coords::from_block(y), biome_z, sampler);
-            if targets.contains(&biome.id) {
-                return Some((BlockPos::new(x, y, z), biome));
+            let biome_id =
+                supplier.biome_id(biome_x, biome_coords::from_block(y), biome_z, sampler);
+            if targets.contains(&biome_id) {
+                return Some((BlockPos::new(x, y, z), biome_id));
             }
         }
         None
@@ -112,7 +127,6 @@ fn find_in_noise_world(
             continue;
         }
 
-        // Perimeter of the square ring at Chebyshev distance `radius`.
         for dx in -radius..=radius {
             for dz in [-radius, radius] {
                 let x = origin.0.x + dx * horizontal_step;

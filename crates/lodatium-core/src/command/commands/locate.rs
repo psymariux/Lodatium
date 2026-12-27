@@ -1,8 +1,7 @@
 use std::borrow::Cow;
 
-use lodatium_data::biome::Biome;
 use lodatium_data::structures::{StructureKeys, StructurePlacementType, StructureSet};
-use lodatium_data::tag::{self, RegistryKey};
+use lodatium_data::tag::RegistryKey;
 use lodatium_data::translation;
 use lodatium_util::PermissionLvl;
 use lodatium_util::math::position::BlockPos;
@@ -10,9 +9,10 @@ use lodatium_util::permission::{Permission, PermissionDefault, PermissionRegistr
 use lodatium_util::text::click::ClickEvent;
 use lodatium_util::text::hover::HoverEvent;
 use lodatium_util::text::{TextComponent, color::NamedColor};
-use lodatium_world::generation::generator::biome_finder::find_closest_biome_3d;
+use lodatium_world::generation::generator::biome_finder::find_closest_biome_id_3d;
 use lodatium_world::generation::generator::structure_finder::{
-    StructureSearch, find_nearest_structure, find_nearest_structure_start, structure_set_containing,
+    StructureSearch, find_nearest_custom_structure_start, find_nearest_structure,
+    find_nearest_structure_start, structure_set_containing,
 };
 use rustc_hash::FxHashSet;
 
@@ -120,25 +120,66 @@ fn result_name(searched: &ResourceOrTag, found: &str) -> String {
     }
 }
 
+#[derive(Debug, PartialEq, Eq)]
+struct WantedStructures {
+    vanilla: Vec<StructureKeys>,
+    custom: Vec<String>,
+}
+
 /// The structures a `/locate structure` argument names: one for a plain id,
 /// every member for a `#tag`. Vanilla's `LocateCommand.getHolders` resolves
 /// both against the `worldgen/structure` registry the same way.
 /// `None` means the id or tag is unknown; a known empty tag is still valid.
-fn wanted_structures(searched: &ResourceOrTag) -> Option<Vec<StructureKeys>> {
+fn wanted_structures(searched: &ResourceOrTag) -> Option<WantedStructures> {
     match searched {
-        ResourceOrTag::Resource(id) => id
-            .is_vanilla()
-            .then(|| StructureKeys::from_name(id.path()))
-            .flatten()
-            .map(|key| vec![key]),
-        ResourceOrTag::Tag(id) => {
-            tag::get_tag_values(RegistryKey::WorldgenStructure, &id.to_string()).map(|names| {
-                names
-                    .iter()
-                    .filter_map(|name| StructureKeys::from_name(name))
-                    .collect()
-            })
+        ResourceOrTag::Resource(id) => {
+            if id.is_vanilla()
+                && let Some(key) = StructureKeys::from_name(id.path())
+            {
+                return Some(WantedStructures {
+                    vanilla: vec![key],
+                    custom: Vec::new(),
+                });
+            }
+            let full_id = id.to_string();
+            if lodatium_world::generation::datapack_worldgen::datapack_worldgen()
+                .compiled_structures
+                .contains_key(&full_id)
+            {
+                return Some(WantedStructures {
+                    vanilla: Vec::new(),
+                    custom: vec![full_id],
+                });
+            }
+            None
         }
+        ResourceOrTag::Tag(id) => lodatium_data::tag_runtime::get_tag_values_resolved(
+            RegistryKey::WorldgenStructure,
+            &id.to_string(),
+        )
+        .map(|names| {
+            let snap = lodatium_world::generation::datapack_worldgen::datapack_worldgen();
+            let mut vanilla = Vec::new();
+            let mut custom = Vec::new();
+            for name in names {
+                let clean = name.strip_prefix("minecraft:").unwrap_or(&name);
+                if (!name.contains(':') || name.starts_with("minecraft:"))
+                    && let Some(key) = StructureKeys::from_name(clean)
+                {
+                    vanilla.push(key);
+                } else {
+                    let norm = if name.contains(':') {
+                        name
+                    } else {
+                        format!("minecraft:{name}")
+                    };
+                    if snap.compiled_structures.contains_key(&norm) {
+                        custom.push(norm);
+                    }
+                }
+            }
+            WantedStructures { vanilla, custom }
+        }),
     }
 }
 
@@ -189,6 +230,7 @@ fn send_success(
 struct LocateStructureExecutor;
 
 impl CommandExecutor for LocateStructureExecutor {
+    #[allow(clippy::too_many_lines)]
     fn execute(&self, context: &CommandContext) -> CommandExecutorResult {
         let searched = context.get_argument::<ResourceOrTag>(ARG_STRUCTURE)?;
 
@@ -206,7 +248,7 @@ impl CommandExecutor for LocateStructureExecutor {
         let world_gen = world.level.world_gen.load_full();
 
         let mut scans: Vec<(usize, Vec<StructureKeys>)> = Vec::new();
-        for key in wanted {
+        for key in wanted.vanilla {
             let Some(set_index) = structure_set_containing(key) else {
                 continue;
             };
@@ -222,7 +264,7 @@ impl CommandExecutor for LocateStructureExecutor {
 
         let origin = BlockPos::floored_v(context.source.position);
 
-        let mut found: Option<(BlockPos, StructureKeys)> = None;
+        let mut found: Option<(BlockPos, String)> = None;
         for (set_index, keys) in scans {
             let set = &StructureSet::ALL[set_index];
             let nearest = match &set.placement.placement_type {
@@ -259,11 +301,25 @@ impl CommandExecutor for LocateStructureExecutor {
                         < horizontal_distance_exact(&origin, best)
                 })
             {
-                found = Some((pos, key));
+                found = Some((pos, format!("minecraft:{}", key.to_name())));
             }
         }
 
-        let Some((target, key)) = found else {
+        if !wanted.custom.is_empty()
+            && let Some((pos, custom_id)) = find_nearest_custom_structure_start(
+                origin,
+                &wanted.custom,
+                STRUCTURE_SEARCH_RADIUS,
+                &world_gen,
+            )
+            && found.as_ref().is_none_or(|(best, _)| {
+                horizontal_distance_exact(&origin, &pos) < horizontal_distance_exact(&origin, best)
+            })
+        {
+            found = Some((pos, custom_id));
+        }
+
+        let Some((target, found_id)) = found else {
             return Err(STRUCTURE_NOT_FOUND_ERROR_TYPE
                 .create_without_context(TextComponent::text(searched.printable())));
         };
@@ -273,7 +329,7 @@ impl CommandExecutor for LocateStructureExecutor {
             context,
             translation::java::COMMANDS_LOCATE_STRUCTURE_SUCCESS,
             translation::bedrock::COMMANDS_LOCATE_STRUCTURE_SUCCESS,
-            result_name(searched, &format!("minecraft:{}", key.to_name())),
+            result_name(searched, &found_id),
             &target,
             false,
             distance,
@@ -290,17 +346,34 @@ impl CommandExecutor for LocateBiomeExecutor {
         let searched = context.get_argument::<ResourceOrTag>(ARG_BIOME)?.clone();
 
         let targets: FxHashSet<u8> = match &searched {
-            ResourceOrTag::Resource(id) => Biome::from_name(id.path())
-                .map(|biome| biome.id)
-                .into_iter()
-                .collect(),
-            ResourceOrTag::Tag(id) => {
-                tag::get_tag_values(RegistryKey::WorldgenBiome, &id.to_string())
+            ResourceOrTag::Resource(id) => {
+                lodatium_world::biome::datapack::resolve_biome_id(&id.to_string())
                     .into_iter()
-                    .flatten()
-                    .filter_map(|name| Biome::from_name(name))
-                    .map(|biome| biome.id)
                     .collect()
+            }
+            ResourceOrTag::Tag(id) => {
+                let tag_key = id.to_string();
+                let mut ids: FxHashSet<u8> = lodatium_data::tag_runtime::get_tag_ids_resolved(
+                    RegistryKey::WorldgenBiome,
+                    &tag_key,
+                )
+                .into_iter()
+                .flatten()
+                .filter_map(|raw_id| u8::try_from(raw_id).ok())
+                .collect();
+                if let Some(names) = lodatium_data::tag_runtime::get_tag_values_resolved(
+                    RegistryKey::WorldgenBiome,
+                    &tag_key,
+                ) {
+                    for name in &names {
+                        if let Some(raw_id) =
+                            lodatium_world::biome::datapack::resolve_biome_id(name)
+                        {
+                            ids.insert(raw_id);
+                        }
+                    }
+                }
+                ids
             }
         };
 
@@ -316,7 +389,7 @@ impl CommandExecutor for LocateBiomeExecutor {
         let world = context.source.world().clone();
         let world_gen = world.level.world_gen.load_full();
 
-        let found = find_closest_biome_3d(
+        let found = find_closest_biome_id_3d(
             &world_gen,
             origin,
             &targets,
@@ -325,16 +398,17 @@ impl CommandExecutor for LocateBiomeExecutor {
             BIOME_SEARCH_VERTICAL_STEP,
         );
 
-        let Some((target, biome)) = found else {
+        let Some((target, biome_id)) = found else {
             return Err(not_found());
         };
 
+        let biome_name = lodatium_world::biome::datapack::resolve_biome_name(biome_id);
         let distance = absolute_distance(&origin, &target);
         send_success(
             context,
             translation::java::COMMANDS_LOCATE_BIOME_SUCCESS,
             translation::bedrock::COMMANDS_LOCATE_BIOME_SUCCESS,
-            result_name(&searched, &format!("minecraft:{}", biome.registry_id)),
+            result_name(&searched, &biome_name),
             &target,
             true,
             distance,
@@ -354,19 +428,20 @@ impl CommandExecutor for LocatePoiExecutor {
         // vanilla names; normalize everything to `namespace:path`.
         let targets: FxHashSet<String> = match searched {
             ResourceOrTag::Resource(id) => std::iter::once(id.to_string()).collect(),
-            ResourceOrTag::Tag(id) => {
-                tag::get_tag_values(RegistryKey::PointOfInterestType, &id.to_string())
-                    .into_iter()
-                    .flatten()
-                    .map(|name| {
-                        if name.contains(':') {
-                            (*name).to_string()
-                        } else {
-                            format!("minecraft:{name}")
-                        }
-                    })
-                    .collect()
-            }
+            ResourceOrTag::Tag(id) => lodatium_data::tag_runtime::get_tag_values_resolved(
+                RegistryKey::PointOfInterestType,
+                &id.to_string(),
+            )
+            .into_iter()
+            .flatten()
+            .map(|name| {
+                if name.contains(':') {
+                    name
+                } else {
+                    format!("minecraft:{name}")
+                }
+            })
+            .collect(),
         };
 
         let origin = BlockPos::floored_v(context.source.position);
@@ -452,11 +527,17 @@ mod tests {
     fn nether_structures_resolve_separately_within_one_set() {
         assert_eq!(
             wanted_structures(&resource("fortress")),
-            Some(vec![StructureKeys::Fortress])
+            Some(WantedStructures {
+                vanilla: vec![StructureKeys::Fortress],
+                custom: Vec::new(),
+            })
         );
         assert_eq!(
             wanted_structures(&resource("bastion_remnant")),
-            Some(vec![StructureKeys::BastionRemnant])
+            Some(WantedStructures {
+                vanilla: vec![StructureKeys::BastionRemnant],
+                custom: Vec::new(),
+            })
         );
 
         let fortress_set = structure_set_containing(StructureKeys::Fortress).unwrap();
@@ -476,9 +557,9 @@ mod tests {
     fn tags_expand_to_their_members() {
         let village = ResourceOrTag::Tag(Identifier::vanilla_static("village"));
         let members = wanted_structures(&village).unwrap();
-        assert_eq!(members.len(), 5);
-        assert!(members.contains(&StructureKeys::VillagePlains));
-        assert!(members.contains(&StructureKeys::VillageTaiga));
+        assert_eq!(members.vanilla.len(), 5);
+        assert!(members.vanilla.contains(&StructureKeys::VillagePlains));
+        assert!(members.vanilla.contains(&StructureKeys::VillageTaiga));
     }
 
     /// Every structure the command can name must belong to a set, or it has no

@@ -8,6 +8,7 @@ use lodatium_data::chunk::{Biome, BiomeTree, NETHER_BIOME_SOURCE, OVERWORLD_BIOM
 use crate::generation::noise::router::multi_noise_sampler::MultiNoiseSampler;
 pub mod cached_chunk_resolver;
 pub mod custom;
+pub mod datapack;
 pub mod end;
 pub mod multi_noise;
 pub mod position_finder;
@@ -233,6 +234,11 @@ pub fn reset_last_biome_leaf() {
 
 pub trait BiomeSupplier {
     fn biome(&self, x: i32, y: i32, z: i32, noise: &mut MultiNoiseSampler<'_>) -> &'static Biome;
+
+    /// Returns the raw chunk `u8` biome ID (including runtime custom datapack biomes).
+    fn biome_id(&self, x: i32, y: i32, z: i32, noise: &mut MultiNoiseSampler<'_>) -> u8 {
+        self.biome(x, y, z, noise).id
+    }
 }
 
 #[derive(Clone, Copy)]
@@ -297,24 +303,65 @@ impl BiomeSupplier for FixedBiomeSupplier {
     }
 }
 
-#[derive(Clone, Copy)]
+#[derive(Clone)]
 pub enum ActiveBiomeSupplier {
     MultiNoise(MultiNoiseBiomeSupplier),
     End(end::TheEndBiomeSupplier),
     Fixed(FixedBiomeSupplier),
+    DynamicFixed(u8),
+    DynamicCheckerboard(std::sync::Arc<datapack::DynamicCheckerboardBiomeSupplier>),
+    DynamicMultiNoise(
+        std::sync::Arc<datapack::DynamicMultiNoiseBiomeSupplier>,
+        Option<std::sync::Arc<crate::generation::datapack_worldgen::CompiledClimateRouter>>,
+    ),
 }
 
 impl BiomeSupplier for ActiveBiomeSupplier {
     fn biome(&self, x: i32, y: i32, z: i32, noise: &mut MultiNoiseSampler<'_>) -> &'static Biome {
-        match self {
-            Self::MultiNoise(supplier) => supplier.biome(x, y, z, noise),
-            Self::End(supplier) => supplier.biome(x, y, z, noise),
-            Self::Fixed(supplier) => supplier.biome(x, y, z, noise),
-        }
+        let id = Self::biome_id(self, x, y, z, noise);
+        Biome::from_id(id).unwrap_or(&Biome::PLAINS)
+    }
+
+    fn biome_id(&self, x: i32, y: i32, z: i32, noise: &mut MultiNoiseSampler<'_>) -> u8 {
+        Self::biome_id(self, x, y, z, noise)
     }
 }
 
 impl ActiveBiomeSupplier {
+    /// Attaches a compiled datapack climate router when this supplier is dynamic multi-noise.
+    #[must_use]
+    pub fn with_climate_router(
+        self,
+        router: Option<std::sync::Arc<crate::generation::datapack_worldgen::CompiledClimateRouter>>,
+    ) -> Self {
+        match self {
+            Self::DynamicMultiNoise(supplier, _) => Self::DynamicMultiNoise(supplier, router),
+            other => other,
+        }
+    }
+
+    /// Returns the raw chunk `u8` biome ID (vanilla or custom datapack biome) at biome coords.
+    #[inline]
+    #[must_use]
+    pub fn biome_id(&self, x: i32, y: i32, z: i32, noise: &mut MultiNoiseSampler<'_>) -> u8 {
+        match self {
+            Self::MultiNoise(supplier) => supplier.biome(x, y, z, noise).id,
+            Self::End(supplier) => supplier.biome(x, y, z, noise).id,
+            Self::Fixed(supplier) => supplier.biome.id,
+            Self::DynamicFixed(id) => *id,
+            Self::DynamicCheckerboard(supplier) => supplier.biome_id(x, z),
+            Self::DynamicMultiNoise(supplier, climate_router) => {
+                climate_router.as_ref().map_or_else(
+                    || supplier.biome_id(x, y, z, noise),
+                    |router| {
+                        let p64 = router.sample_quantized(x, y, z);
+                        supplier.lookup_quantized(&p64)
+                    },
+                )
+            }
+        }
+    }
+
     #[must_use]
     pub fn possible_biomes(&self) -> FxHashSet<u16> {
         fn collect(tree: &BiomeTree, biomes: &mut FxHashSet<u16>) {
@@ -341,6 +388,9 @@ impl ActiveBiomeSupplier {
                 .map(|biome| u16::from(biome.id))
                 .collect(),
             Self::Fixed(supplier) => std::iter::once(u16::from(supplier.biome.id)).collect(),
+            Self::DynamicFixed(id) => std::iter::once(u16::from(*id)).collect(),
+            Self::DynamicCheckerboard(supplier) => supplier.possible_biomes(),
+            Self::DynamicMultiNoise(supplier, _) => supplier.possible_biomes(),
         }
     }
 
@@ -350,13 +400,46 @@ impl ActiveBiomeSupplier {
         dimension: &lodatium_data::dimension::Dimension,
     ) -> Self {
         match source {
+            Some(crate::world_info::BiomeSource::MultiNoiseBiomes { biomes, .. }) => {
+                if let Some(supplier) =
+                    datapack::DynamicMultiNoiseBiomeSupplier::from_entries(biomes)
+                {
+                    return Self::DynamicMultiNoise(std::sync::Arc::new(supplier), None);
+                }
+                Self::from_dimension(dimension)
+            }
+            Some(crate::world_info::BiomeSource::Checkerboard { biomes, scale, .. }) => {
+                if let Some(supplier) =
+                    datapack::DynamicCheckerboardBiomeSupplier::from_json(biomes, *scale)
+                {
+                    return Self::DynamicCheckerboard(std::sync::Arc::new(supplier));
+                }
+                Self::from_dimension(dimension)
+            }
             Some(crate::world_info::BiomeSource::Fixed { biome, .. }) => {
                 let clean = biome.strip_prefix("minecraft:").unwrap_or(biome);
-                let resolved = lodatium_data::biome::Biome::from_name(clean)
-                    .unwrap_or(&lodatium_data::biome::Biome::PLAINS);
-                Self::Fixed(FixedBiomeSupplier::new(resolved))
+                lodatium_data::biome::Biome::from_name(clean).map_or_else(
+                    || {
+                        datapack::resolve_biome_id(biome).map_or_else(
+                            || {
+                                Self::Fixed(FixedBiomeSupplier::new(
+                                    &lodatium_data::biome::Biome::PLAINS,
+                                ))
+                            },
+                            Self::DynamicFixed,
+                        )
+                    },
+                    |resolved| Self::Fixed(FixedBiomeSupplier::new(resolved)),
+                )
             }
             Some(crate::world_info::BiomeSource::WithPreset { preset, .. }) => {
+                if crate::generation::datapack_worldgen::has_datapack_worldgen()
+                    && let Some(dynamic) = crate::generation::datapack_worldgen::datapack_worldgen()
+                        .get_multi_noise_preset(preset)
+                        .cloned()
+                {
+                    return Self::DynamicMultiNoise(dynamic, None);
+                }
                 let clean = preset.strip_prefix("minecraft:").unwrap_or(preset);
                 if clean == "nether" {
                     Self::MultiNoise(MultiNoiseBiomeSupplier::NETHER)
@@ -380,6 +463,22 @@ impl ActiveBiomeSupplier {
 
     #[must_use]
     pub fn from_dimension(dimension: &lodatium_data::dimension::Dimension) -> Self {
+        if crate::generation::datapack_worldgen::has_datapack_worldgen() {
+            let preset_key = if dimension == &lodatium_data::dimension::Dimension::THE_NETHER {
+                Some("minecraft:nether")
+            } else if dimension == &lodatium_data::dimension::Dimension::OVERWORLD {
+                Some("minecraft:overworld")
+            } else {
+                None
+            };
+            if let Some(key) = preset_key
+                && let Some(dynamic) = crate::generation::datapack_worldgen::datapack_worldgen()
+                    .get_multi_noise_preset(key)
+                    .cloned()
+            {
+                return Self::DynamicMultiNoise(dynamic, None);
+            }
+        }
         if dimension == &lodatium_data::dimension::Dimension::THE_END {
             Self::End(end::TheEndBiomeSupplier)
         } else if dimension == &lodatium_data::dimension::Dimension::THE_NETHER {

@@ -30,9 +30,8 @@ impl FlatGenerator {
     }
 
     pub fn step_to_biomes(&self, chunk: &mut ProtoChunk) {
-        let clean_biome = self.biome.strip_prefix("minecraft:").unwrap_or(&self.biome);
-        let biome_id = lodatium_data::chunk::Biome::from_name(clean_biome)
-            .map_or(lodatium_data::chunk::Biome::PLAINS.id, |b| b.id);
+        let biome_id = crate::biome::datapack::resolve_biome_id(&self.biome)
+            .unwrap_or(lodatium_data::chunk::Biome::PLAINS.id);
         chunk.flat_biome_map.fill(biome_id);
         chunk.stage = StagedChunkEnum::Biomes;
     }

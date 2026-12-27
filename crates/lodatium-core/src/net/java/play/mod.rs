@@ -40,7 +40,7 @@ use lodatium_data::data_component_impl::{
 use lodatium_data::item::Item;
 use lodatium_data::item_stack::ItemStack;
 use lodatium_data::sound::{Sound, SoundCategory};
-use lodatium_data::{Advancement, Block, BlockDirection, translation};
+use lodatium_data::{Block, BlockDirection, translation};
 use lodatium_inventory::InventoryError;
 use lodatium_inventory::merchant::merchant_screen_handler::MerchantScreenHandler;
 use lodatium_inventory::player::player_inventory::PlayerInventory;

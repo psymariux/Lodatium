@@ -156,6 +156,10 @@ pub enum LootFunctionKind {
         enchantments: Cow<'static, [(Cow<'static, str>, LootNumberProvider)]>,
         add: bool,
     },
+    /// Generic datapack item modifier JSON (e.g. `set_components`, `set_lore`, `set_custom_data`,
+    /// `copy_name`, `copy_components`, `copy_custom_data`, `sequence`, `reference`, `filtered`,
+    /// `toggle_tooltips`, `modify_contents`, `set_item`, `discard`).
+    RawModifier(serde_json::Value),
 }
 
 #[derive(Clone, Debug)]

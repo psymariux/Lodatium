@@ -18,7 +18,7 @@ use crate::command::argument_builder::{
 };
 use crate::command::argument_types::argument_type::JavaClientArgumentType;
 use crate::command::argument_types::block_predicate::BlockPredicateArgumentType;
-use crate::command::argument_types::client_parsed::ClientParsed;
+use crate::command::argument_types::client_parsed::{ClientParsed, IdStringArgumentType};
 use crate::command::argument_types::coordinates::block_pos::BlockPosArgumentType;
 use crate::command::argument_types::coordinates::rotation::RotationArgumentType;
 use crate::command::argument_types::coordinates::swizzle::SwizzleArgumentType;
@@ -51,12 +51,15 @@ use crate::command::node::tree::Tree;
 use crate::command::node::{
     CommandExecutor, CommandExecutorResult, RedirectModifier, RedirectModifierResult, Redirection,
 };
+use crate::command::suggestion::provider::{SuggestionProvider, SuggestionProviderResult};
+use crate::command::suggestion::suggestions::SuggestionsBuilder;
 use crate::entity::EntityBase;
 use crate::entity::mob::spawn::{EntitySpawnReason, finalize_spawn};
 use crate::entity::r#type::from_type;
 use crate::world::World;
 use crate::world::scoreboard::{Scoreboard, ScoreboardObjective, ScoreboardTarget};
 use crate::world::stopwatches::Stopwatches;
+use lodatium_data::command_registry::context_key_set;
 use lodatium_data::translation;
 use lodatium_nbt::tag::NbtTag;
 use lodatium_util::PermissionLvl;
@@ -394,10 +397,10 @@ fn execute_if_biome_modifier(
     let biome_arg = context.get_argument::<ResourceOrTag>("biome")?.clone();
 
     if let Some(ref world) = context.source.world {
-        let biome = world.get_biome(&pos);
+        let biome_id = world.get_biome_id(&pos);
         let targets = biome_arg.biome_ids();
 
-        if targets.contains(&biome.id) {
+        if targets.contains(&biome_id) {
             return Ok(vec![context.source.clone()]);
         }
     }
@@ -411,10 +414,10 @@ fn execute_unless_biome_modifier(
     let biome_arg = context.get_argument::<ResourceOrTag>("biome")?.clone();
 
     if let Some(ref world) = context.source.world {
-        let biome = world.get_biome(&pos);
+        let biome_id = world.get_biome_id(&pos);
         let targets = biome_arg.biome_ids();
 
-        if !targets.contains(&biome.id) {
+        if !targets.contains(&biome_id) {
             return Ok(vec![context.source.clone()]);
         }
     } else {
@@ -1055,6 +1058,61 @@ fn execute_unless_stopwatch_modifier(
     }
 }
 
+struct PredicateSuggestionProvider;
+
+impl SuggestionProvider for PredicateSuggestionProvider {
+    fn suggest(
+        &self,
+        context: &CommandContext,
+        mut builder: SuggestionsBuilder,
+    ) -> SuggestionProviderResult {
+        for id in context.server().datapack_manager.get_predicate_ids() {
+            builder = builder.suggest(id);
+        }
+        builder.build()
+    }
+}
+
+fn check_predicate_matches(context: &CommandContext) -> Result<bool, CommandSyntaxError> {
+    let predicate_id = IdStringArgumentType::get(context, "predicate")?;
+    let world = context.source.world.as_deref();
+    let world_time = world.map_or(0, |w| w.level_time.lock().map_or(0, |t| t.world_age as u64));
+    let params = crate::world::loot::LootContextParameters {
+        world,
+        this_entity: context.source.entity.as_deref(),
+        position: Some(context.source.position),
+        world_time,
+        is_raining: world.map(World::is_raining),
+        is_thundering: world.map(World::is_thunderstorm),
+        is_on_fire: context.source.entity.as_deref().map(EntityBase::is_on_fire),
+        ..Default::default()
+    };
+    Ok(crate::world::loot::evaluate_predicate(
+        predicate_id,
+        &params,
+    ))
+}
+
+fn execute_if_predicate_modifier(
+    context: &CommandContext,
+) -> crate::command::node::RedirectModifierResult {
+    if check_predicate_matches(context)? {
+        Ok(vec![context.source.clone()])
+    } else {
+        Ok(vec![])
+    }
+}
+
+fn execute_unless_predicate_modifier(
+    context: &CommandContext,
+) -> crate::command::node::RedirectModifierResult {
+    if !check_predicate_matches(context)? {
+        Ok(vec![context.source.clone()])
+    } else {
+        Ok(vec![])
+    }
+}
+
 fn execute_summon_modifier(
     context: &CommandContext,
 ) -> crate::command::node::RedirectModifierResult {
@@ -1413,6 +1471,25 @@ pub fn register(dispatcher: &mut CommandDispatcher, registry: &PermissionRegistr
                     ),
                 )
                 .then(
+                    literal("predicate").then(
+                        argument(
+                            "predicate",
+                            ClientParsed::new(
+                                IdStringArgumentType,
+                                JavaClientArgumentType::LootPredicate {
+                                    context: context_key_set::COMMAND_PREDICATE,
+                                },
+                            ),
+                        )
+                        .suggests(PredicateSuggestionProvider)
+                        .fork(
+                            Redirection::Root,
+                            RedirectModifier::Custom(Arc::new(execute_if_predicate_modifier)),
+                        )
+                        .executes(ConditionalExecutor(execute_if_predicate_modifier)),
+                    ),
+                )
+                .then(
                     literal("dimension").then(
                         argument("dimension", ResourceKeyArgument(DIMENSION_REGISTRY))
                             .fork(
@@ -1623,6 +1700,25 @@ pub fn register(dispatcher: &mut CommandDispatcher, registry: &PermissionRegistr
                                 RedirectModifier::Custom(Arc::new(execute_unless_loaded_modifier)),
                             )
                             .executes(ConditionalExecutor(execute_unless_loaded_modifier)),
+                    ),
+                )
+                .then(
+                    literal("predicate").then(
+                        argument(
+                            "predicate",
+                            ClientParsed::new(
+                                IdStringArgumentType,
+                                JavaClientArgumentType::LootPredicate {
+                                    context: context_key_set::COMMAND_PREDICATE,
+                                },
+                            ),
+                        )
+                        .suggests(PredicateSuggestionProvider)
+                        .fork(
+                            Redirection::Root,
+                            RedirectModifier::Custom(Arc::new(execute_unless_predicate_modifier)),
+                        )
+                        .executes(ConditionalExecutor(execute_unless_predicate_modifier)),
                     ),
                 )
                 .then(

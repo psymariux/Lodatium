@@ -9,7 +9,7 @@ use lodatium_data::{
     dimension::Dimension,
     map_color::MapColor,
     structures::{StructureKeys, StructurePlacementType, StructureSet},
-    tag::{self, RegistryKey, WorldgenBiome},
+    tag::{RegistryKey, WorldgenBiome},
 };
 use lodatium_data::{item::Item, item_stack::ItemStack};
 use lodatium_protocol::{codec::var_int::VarInt, java::client::play::MapIcon};
@@ -725,10 +725,13 @@ pub fn find_nearest_structure_for_destination(
         } else {
             format!("minecraft:{raw_tag}")
         };
-        tag::get_tag_values(RegistryKey::WorldgenStructure, &tag_key)?
-            .iter()
-            .filter_map(|name| StructureKeys::from_name(name))
-            .collect()
+        lodatium_data::tag_runtime::get_tag_values_resolved(
+            RegistryKey::WorldgenStructure,
+            &tag_key,
+        )?
+        .iter()
+        .filter_map(|name| StructureKeys::from_name(name))
+        .collect()
     } else {
         let key_name = destination
             .strip_prefix("minecraft:")

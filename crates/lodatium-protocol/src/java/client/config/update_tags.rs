@@ -4,8 +4,7 @@ use crate::{ClientPacket, WritingError, ser::NetworkWriteExt};
 
 use crate::codec::var_int::VarInt;
 use lodatium_data::{
-    packet::clientbound::config::UPDATE_TAGS,
-    tag::{RegistryKey, get_registry_key_tags},
+    packet::clientbound::config::UPDATE_TAGS, tag::RegistryKey, tag_runtime::get_network_tags,
 };
 use lodatium_macros::java_packet;
 use lodatium_util::version::JavaMinecraftVersion;
@@ -38,20 +37,14 @@ impl ClientPacket for CUpdateTags<'_> {
         write.write_list(&valid_keys, |p, &registry_key| {
             p.write_string(&format!("minecraft:{}", registry_key.identifier_string()))?;
 
-            let Some(values) = get_registry_key_tags(*version, registry_key) else {
-                // no tags defined for that registry key in this version
-                // write an empty list and continue
-                p.write_var_int(&VarInt::from(0))?;
-                return Ok(());
-            };
-            p.write_var_int(&values.len().try_into().map_err(|_| {
-                WritingError::Message(format!("{} isn't representable as a VarInt", values.len()))
+            let entries = get_network_tags(*version, registry_key);
+            p.write_var_int(&entries.len().try_into().map_err(|_| {
+                WritingError::Message(format!("{} isn't representable as a VarInt", entries.len()))
             })?)?;
 
-            for (key, values) in values.entries() {
-                // This is technically a `ResourceLocation` but same thing
+            for (key, ids) in &entries {
                 p.write_string_bounded(key, u16::MAX as usize)?;
-                p.write_list(values.1, |p, &id| p.write_var_int(&VarInt::from(id)))?;
+                p.write_list(ids, |p, &id| p.write_var_int(&VarInt::from(id)))?;
             }
 
             Ok(())

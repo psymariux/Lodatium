@@ -606,7 +606,7 @@ mod tests {
                 .unwrap_or_else(std::sync::PoisonError::into_inner)
                 .progress
                 .map
-                .get(lodatium_data::advancement::Advancement::ADVENTURE_SALVAGE_SHERD)
+                .get(&lodatium_data::advancement::Advancement::ADVENTURE_SALVAGE_SHERD.id)
                 .is_some_and(|progress| progress
                     .get_completed_criteria()
                     .any(|key| &*key == "desert_pyramid"))

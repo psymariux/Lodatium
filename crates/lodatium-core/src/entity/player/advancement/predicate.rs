@@ -3,7 +3,7 @@ use std::sync::Arc;
 use lodatium_data::{
     damage::DamageType,
     data_component_impl::EquipmentSlot,
-    tag::{self, RegistryKey, Taggable, get_tag_values},
+    tag::{self, RegistryKey, Taggable},
 };
 use lodatium_util::math::boundingbox::BoundingBox;
 use lodatium_util::math::vector3::Vector3;
@@ -27,28 +27,10 @@ pub fn matches_id(expected: &str, actual: &str) -> bool {
 /// Matches an identifier or tag against a registry tag collection.
 #[must_use]
 pub fn matches_tag_or_id(registry_key: RegistryKey, expected: &str, actual: &str) -> bool {
-    if let Some(tag_name) = expected.strip_prefix('#') {
-        if let Some(values) = get_tag_values(registry_key, tag_name) {
-            let act_clean = actual.strip_prefix("minecraft:").unwrap_or(actual);
-            return values.iter().any(|v| {
-                let v_clean = v.strip_prefix("minecraft:").unwrap_or(v);
-                v_clean == act_clean
-            });
-        }
-        if !tag_name.contains(':') {
-            let full_tag = format!("minecraft:{tag_name}");
-            if let Some(values) = get_tag_values(registry_key, &full_tag) {
-                let act_clean = actual.strip_prefix("minecraft:").unwrap_or(actual);
-                return values.iter().any(|v| {
-                    let v_clean = v.strip_prefix("minecraft:").unwrap_or(v);
-                    v_clean == act_clean
-                });
-            }
-        }
-        false
-    } else {
-        matches_id(expected, actual)
-    }
+    expected.strip_prefix('#').map_or_else(
+        || matches_id(expected, actual),
+        |tag_name| lodatium_data::tag_runtime::contains_name(registry_key, tag_name, actual),
+    )
 }
 
 /// Matches against a string, tag, or array of strings/tags in JSON.

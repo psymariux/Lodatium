@@ -539,13 +539,27 @@ impl Server {
         }
 
         let level_data = server.level_info.load_full();
+        let vanilla_disabled = level_data
+            .data_packs
+            .disabled
+            .iter()
+            .any(|p| p == lodatium_world::world_info::DEFAULT_ENABLED_DATA_PACK)
+            && !level_data
+                .data_packs
+                .enabled
+                .iter()
+                .any(|p| p == lodatium_world::world_info::DEFAULT_ENABLED_DATA_PACK);
         let mut dimension_definitions = std::collections::HashMap::new();
-        server.datapack_manager.load_all_with_dimensions(
+        server.datapack_manager.load_all_internal(
             &world_path,
             &level_data.data_packs.enabled,
+            vanilla_disabled,
             &server.recipe_manager,
             Some(&mut dimension_definitions),
         );
+        server
+            .advancement_manager
+            .sync_from_datapacks(&server.datapack_manager.load_snapshot());
         let dimensions = DatapackManager::resolve_dimensions(
             level_data.world_gen_settings.dimensions.clone(),
             dimension_definitions,
@@ -553,7 +567,44 @@ impl Server {
         )?;
 
         let mut worlds_vec = Vec::new();
-        for dim in &server.dimensions {
+        let mut all_dimensions: Vec<(Dimension, String)> = server
+            .dimensions
+            .iter()
+            .map(|dim| {
+                let dim_type = dimensions.get(dim.minecraft_name).map_or_else(
+                    || dim.minecraft_name.to_owned(),
+                    |d| d.dimension_type.clone(),
+                );
+                (dim.clone(), dim_type)
+            })
+            .collect();
+
+        // Append any custom datapack dimensions (`data/<ns>/dimension/<name>.json`), never
+        // re-adding vanilla dimensions disabled by `allow_nether = false` / `allow_end = false`.
+        let mut custom_dim_ids: Vec<&String> = dimensions
+            .keys()
+            .filter(|id| {
+                !matches!(
+                    id.as_str(),
+                    "minecraft:overworld" | "minecraft:the_nether" | "minecraft:the_end"
+                ) && !all_dimensions
+                    .iter()
+                    .any(|(d, _)| d.minecraft_name == id.as_str())
+            })
+            .collect();
+        custom_dim_ids.sort();
+        for (offset, custom_id) in custom_dim_ids.into_iter().enumerate() {
+            let def = &dimensions[custom_id];
+            let fallback_id = (all_dimensions.len() + offset).min(usize::from(u8::MAX)) as u8;
+            let custom_dim = server.datapack_manager.build_custom_dimension(
+                custom_id,
+                &def.dimension_type,
+                fallback_id,
+            );
+            all_dimensions.push((custom_dim, def.dimension_type.clone()));
+        }
+
+        for (dim, dim_type_id) in all_dimensions {
             info!(
                 "Loading {}",
                 TextComponent::text(dim.minecraft_name.to_string())
@@ -563,7 +614,7 @@ impl Server {
             let config = Arc::new(server.advanced_config.world.clone());
             let dim = server
                 .datapack_manager
-                .with_dimension_type_attributes(dim.clone());
+                .with_dimension_type_by_id(dim, &dim_type_id);
             let generator = dimensions
                 .get(dim.minecraft_name)
                 .map(|definition| &definition.generator);
@@ -1079,34 +1130,95 @@ impl Server {
         previous
     }
 
-    pub fn reload_datapacks(&self, server: &Arc<Self>) {
-        self.reload_datapacks_because(server, "command");
+    pub fn reload_datapacks(&self, server: &Arc<Self>) -> Result<(), String> {
+        self.reload_datapacks_because(server, "command")
     }
 
     /// [`Self::reload_datapacks`], where `cause` tells plugins who asked: `command` or `plugin`.
-    pub(crate) fn reload_datapacks_because(&self, server: &Arc<Self>, cause: &str) {
-        let enabled_packs = self.level_info.load().data_packs.enabled.clone();
+    pub(crate) fn reload_datapacks_because(
+        &self,
+        server: &Arc<Self>,
+        cause: &str,
+    ) -> Result<(), String> {
+        let level_info = self.level_info.load();
+        let enabled_packs = level_info.data_packs.enabled.clone();
+        let vanilla_disabled = level_info
+            .data_packs
+            .disabled
+            .iter()
+            .any(|p| p == lodatium_world::world_info::DEFAULT_ENABLED_DATA_PACK)
+            && !enabled_packs
+                .iter()
+                .any(|p| p == lodatium_world::world_info::DEFAULT_ENABLED_DATA_PACK);
         let world_path = self.basic_config.get_world_path();
-        self.datapack_manager
-            .load_all(&world_path, &enabled_packs, &self.recipe_manager);
+
+        if let Err(err) = self.datapack_manager.try_reload(
+            &world_path,
+            &enabled_packs,
+            vanilla_disabled,
+            &self.recipe_manager,
+        ) {
+            error!("Datapack reload failed; keeping previous working state: {err}");
+            return Err(err.to_string());
+        }
+
+        self.advancement_manager
+            .sync_from_datapacks(&self.datapack_manager.load_snapshot());
+
+        // Sync updated tags, recipe property sets / stonecutter recipes, recipe book, and
+        // dynamic advancements to all connected players BEFORE executing `#minecraft:load`.
+        let dynamic_recipes = self.recipe_manager.get_dynamic_recipes_internal();
+        for player in self.get_all_players() {
+            player
+                .advancements
+                .lock()
+                .unwrap_or_else(std::sync::PoisonError::into_inner)
+                .sync_after_datapack_reload(&player);
+            if let crate::net::ClientPlatform::Java(java_client) = player.client.as_ref() {
+                let version = java_client.version.load();
+                let mut tag_keys = Vec::new();
+                for &key in lodatium_data::tag::RegistryKey::NETWORK_KEYS {
+                    if lodatium_data::tag_runtime::has_network_tags(version, key) {
+                        tag_keys.push(key);
+                    }
+                }
+                let tags_packet =
+                    lodatium_protocol::java::client::play::CUpdateTagsPlay::new(&tag_keys);
+                if let Ok(data) = java_client.serialize_packet(&tags_packet) {
+                    java_client.try_enqueue_packet(data);
+                }
+
+                if self.advanced_config.recipe.send_recipes
+                    && version >= lodatium_util::version::JavaMinecraftVersion::V_1_21_2
+                {
+                    if let Ok(payload) =
+                        lodatium_protocol::java::client::play::CUpdateRecipes::build_payload(
+                            &dynamic_recipes,
+                            &version,
+                        )
+                    {
+                        let update_recipes =
+                            lodatium_protocol::java::client::play::CUpdateRecipes::new(&payload);
+                        if let Ok(data) = java_client.serialize_packet(&update_recipes) {
+                            java_client.try_enqueue_packet(data);
+                        }
+                    }
+
+                    let add_packet = lodatium_protocol::java::client::play::CRecipeBookAdd::new(
+                        true,
+                        &dynamic_recipes,
+                    );
+                    if let Ok(data) = java_client.serialize_packet(&add_packet) {
+                        java_client.try_enqueue_packet(data);
+                    }
+                }
+            }
+        }
 
         let source = crate::command::CommandSender::Console.into_source(server);
         let _ = self
             .datapack_manager
             .execute_function(server, &source, "#minecraft:load");
-
-        let dynamic_recipes = self.recipe_manager.get_dynamic_recipes_internal();
-        for player in self.get_all_players() {
-            if let crate::net::ClientPlatform::Java(java_client) = player.client.as_ref() {
-                let add_packet = lodatium_protocol::java::client::play::CRecipeBookAdd::new(
-                    true,
-                    &dynamic_recipes,
-                );
-                if let Ok(data) = java_client.serialize_packet(&add_packet) {
-                    java_client.try_enqueue_packet(data);
-                }
-            }
-        }
 
         if self
             .plugin_manager
@@ -1115,6 +1227,8 @@ impl Server {
             self.plugin_manager
                 .fire_blocking(server, ServerResourcesReloadedEvent::new(cause.to_string()));
         }
+
+        Ok(())
     }
 
     #[must_use]

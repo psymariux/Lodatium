@@ -1,6 +1,7 @@
-use lodatium_data::{BlockId, item_stack::ItemStack, recipes::CookingRecipe};
+use lodatium_data::{BlockId, item_stack::ItemStack};
 
 use crate::block::entities::{BlockEntity, PropertyDelegate};
+use crate::server::recipe::ResolvedCookingRecipe;
 pub use lodatium_inventory::ExperienceContainer;
 use lodatium_inventory::{Clearable, Inventory};
 
@@ -25,7 +26,7 @@ pub trait CookingBlockEntityBase:
 
     /// Track that a recipe was used (for XP calculation on extraction)
     /// Uses the result item ID as the recipe identifier
-    fn add_recipe_used(&self, recipe: &CookingRecipe);
+    fn add_recipe_used(&self, recipe: &ResolvedCookingRecipe);
     /// Extract and reset accumulated experience, returning the total as an integer
     /// Calculates XP from tracked recipes and clears the `recipes_used` map
     fn extract_experience_from_recipes(&self) -> i32;
@@ -40,8 +41,12 @@ pub trait CookingBlockEntityBase:
     fn set_lit_total_time(&self, total_time: u16);
 
     fn is_burning(&self) -> bool;
-    fn can_accept_recipe_output(&self, recipe: Option<&CookingRecipe>, max_count: u8) -> bool;
-    fn craft_recipe(&self, recipe: Option<&CookingRecipe>) -> bool;
+    fn can_accept_recipe_output(
+        &self,
+        recipe: Option<&ResolvedCookingRecipe>,
+        max_count: u8,
+    ) -> bool;
+    fn craft_recipe(&self, recipe: Option<&ResolvedCookingRecipe>) -> bool;
 }
 
 #[macro_export]
@@ -109,9 +114,9 @@ macro_rules! impl_cooking_block_entity_base {
                 self.get_lit_time_remaining() > 0
             }
 
-            fn add_recipe_used(&self, recipe: &lodatium_data::recipes::CookingRecipe) {
+            fn add_recipe_used(&self, recipe: &$crate::server::recipe::ResolvedCookingRecipe) {
                 // Track recipe usage by recipe ID for XP calculation
-                let recipe_id = recipe.recipe_id.to_string();
+                let recipe_id = recipe.recipe_id.clone();
                 let mut recipes = self
                     .recipes_used
                     .lock()
@@ -127,8 +132,10 @@ macro_rules! impl_cooking_block_entity_base {
                     .unwrap_or_else(std::sync::PoisonError::into_inner);
                 let mut total_xp: f32 = 0.0;
                 for (recipe_id, count) in recipes.iter() {
-                    // Look up the recipe's XP value
-                    if let Some(xp) = lodatium_data::recipes::get_recipe_experience(recipe_id) {
+                    // Look up the recipe's XP value (dynamic datapack first, then vanilla)
+                    if let Some(xp) =
+                        lodatium_protocol::codec::recipe::get_cooking_experience_runtime(recipe_id)
+                    {
                         total_xp += xp * (*count as f32);
                     }
                 }
@@ -138,10 +145,13 @@ macro_rules! impl_cooking_block_entity_base {
 
             fn can_accept_recipe_output(
                 &self,
-                recipe: Option<&lodatium_data::recipes::CookingRecipe>,
+                recipe: Option<&$crate::server::recipe::ResolvedCookingRecipe>,
                 max_count: u8,
             ) -> bool {
                 let Some(recipe) = recipe else { return false };
+                if recipe.result_stack.is_empty() {
+                    return false;
+                }
                 let Ok(items) = self.items.try_read() else {
                     return false;
                 };
@@ -153,22 +163,18 @@ macro_rules! impl_cooking_block_entity_base {
                     return !is_top_items_empty;
                 }
 
-                if let Some(recipe_output_item) = lodatium_data::item::Item::from_registry_key(
-                    recipe
-                        .result
-                        .id
-                        .strip_prefix("minecraft:")
-                        .unwrap_or(&recipe.result.id),
-                ) && !is_top_items_empty
-                    && recipe_output_item.id == side_item_stack.item.id
-                    && side_item_stack.item_count < max_count
-                    && side_item_stack.item_count < side_item_stack.get_max_stack_size()
-                {
-                    return true;
-                }
-                false
+                let max_stack = max_count.min(side_item_stack.get_max_stack_size());
+                !is_top_items_empty
+                    && side_item_stack.are_items_and_components_equal(&recipe.result_stack)
+                    && side_item_stack
+                        .item_count
+                        .saturating_add(recipe.result_stack.item_count)
+                        <= max_stack
             }
-            fn craft_recipe(&self, recipe: Option<&lodatium_data::recipes::CookingRecipe>) -> bool {
+            fn craft_recipe(
+                &self,
+                recipe: Option<&$crate::server::recipe::ResolvedCookingRecipe>,
+            ) -> bool {
                 let can_accept_output =
                     self.can_accept_recipe_output(recipe, self.get_max_count_per_stack());
                 if let Some(recipe) = recipe {
@@ -176,21 +182,12 @@ macro_rules! impl_cooking_block_entity_base {
                         let Ok(mut items) = self.items.try_write() else {
                             return false;
                         };
-                        let Some(output_item) = lodatium_data::item::Item::from_registry_key(
-                            recipe
-                                .result
-                                .id
-                                .strip_prefix("minecraft:")
-                                .unwrap_or(&recipe.result.id),
-                        ) else {
-                            return false;
-                        };
-                        let output_item_stack = ItemStack::new(recipe.result.count, output_item);
+                        let output_item_stack = recipe.result_stack.clone();
 
                         if items[2].are_equal(ItemStack::EMPTY) {
                             items[2] = output_item_stack;
                         } else if items[2].are_items_and_components_equal(&output_item_stack) {
-                            items[2].increment(1);
+                            items[2].increment(output_item_stack.item_count);
                         }
 
                         // Track recipe usage for XP calculation (vanilla RecipesUsed format)
@@ -419,11 +416,11 @@ macro_rules! impl_inventory_for_cooking {
             /// Vanilla `AbstractFurnaceBlockEntity.setItem`: a different input item restarts cooking.
             fn on_stack_set(&self, slot: usize, is_same_item: bool, stack: &ItemStack) {
                 if slot == 0 && !is_same_item {
-                    if let Some(recipe) = lodatium_data::recipes::get_cooking_recipe_with_ingredient(
+                    if let Some(time) = lodatium_protocol::codec::recipe::find_cooking_time_runtime(
                         stack.item,
                         $recipe_kind,
                     ) {
-                        self.set_cooking_total_time(recipe.cookingtime as u16);
+                        self.set_cooking_total_time(time as u16);
                     } else {
                         self.set_cooking_total_time(0);
                     }
@@ -485,13 +482,34 @@ macro_rules! impl_block_entity_for_cooking {
 
                 let is_top_items_empty = top_item.is_empty();
 
-                let furnace_recipe = lodatium_data::recipes::get_cooking_recipe_with_ingredient(
-                    top_item.item,
-                    $recipe_kind,
+                let furnace_recipe = world.server.upgrade().map_or_else(
+                    || {
+                        lodatium_data::recipes::get_cooking_recipe_with_ingredient(
+                            top_item.item,
+                            $recipe_kind,
+                        )
+                        .and_then(|r| {
+                            let key = r.result.id.strip_prefix("minecraft:").unwrap_or(r.result.id);
+                            let out = lodatium_data::item::Item::from_registry_key(key)?;
+                            Some($crate::server::recipe::ResolvedCookingRecipe {
+                                recipe_id: r.recipe_id.to_owned(),
+                                result_stack: ItemStack::new(r.result.count, out),
+                                cooking_time: r.cookingtime,
+                                experience: r.experience,
+                            })
+                        })
+                    },
+                    |server| server.recipe_manager.find_cooking_recipe(top_item.item, $recipe_kind),
                 );
 
+                if let Some(ref recipe) = furnace_recipe
+                    && self.get_cooking_total_time() == 0
+                {
+                    self.set_cooking_total_time(recipe.cooking_time as u16);
+                }
+
                 let can_accept_output = self
-                    .can_accept_recipe_output(furnace_recipe, self.get_max_count_per_stack());
+                    .can_accept_recipe_output(furnace_recipe.as_ref(), self.get_max_count_per_stack());
 
                 let bottom_items_is_empty = bottom_item.is_empty();
                 if self.is_burning() || !bottom_items_is_empty && !is_top_items_empty {
@@ -583,10 +601,10 @@ macro_rules! impl_block_entity_for_cooking {
                         if !start_cancelled {
                             self.cooking_time_spent.fetch_add(1, Ordering::Relaxed);
 
-                            if self.get_cooking_time_spent() == self.get_cooking_total_time() {
+                            if self.get_cooking_time_spent() >= self.get_cooking_total_time() {
                                 self.set_cooking_time_spent(0);
-                                if let Some(cooking_recipe) = furnace_recipe {
-                                    let cooking_total_time = cooking_recipe.cookingtime;
+                                if let Some(ref cooking_recipe) = furnace_recipe {
+                                    let cooking_total_time = cooking_recipe.cooking_time;
                                     self.set_cooking_total_time(cooking_total_time as u16);
 
                                     let mut smelt_cancelled = false;
@@ -594,7 +612,7 @@ macro_rules! impl_block_entity_for_cooking {
                                         let mut smelt_event = $crate::plugin::api::events::inventory::furnace_smelt::FurnaceSmeltEvent::new(
                                             self.position,
                                             top_item.item.registry_key.to_string(),
-                                            cooking_recipe.result.id.to_string(),
+                                            format!("minecraft:{}", cooking_recipe.result_stack.item.registry_key),
                                         );
                                         smelt_event = server.plugin_manager.fire_blocking(&server, smelt_event);
                                         if smelt_event.cancelled {

@@ -208,7 +208,7 @@ impl Player {
             let mut matched = Vec::new();
             for listener in listeners {
                 if predicate_matcher(&listener.conditions) {
-                    matched.push((listener.advancement, listener.criterion));
+                    matched.push((listener.advancement_id.clone(), listener.criterion.clone()));
                 }
             }
 
@@ -220,11 +220,15 @@ impl Player {
                 return;
             };
 
+            let tree = adv.manager.tree();
             let mut awards = Vec::with_capacity(matched.len());
-            for (advancement, criterion) in matched {
-                let award = adv.award(advancement, criterion);
+            for (advancement_id, criterion) in matched {
+                let Some(dynamic_adv) = tree.get(&advancement_id).cloned() else {
+                    continue;
+                };
+                let award = adv.award(&dynamic_adv, &criterion);
                 if award.completed {
-                    awards.push((player.clone(), advancement, award));
+                    awards.push((player.clone(), dynamic_adv, award));
                 }
             }
             awards
@@ -232,7 +236,7 @@ impl Player {
 
         drop(adv);
         for (player, advancement, award) in to_finish {
-            PlayerAdvancement::finish_award(&player, advancement, award);
+            PlayerAdvancement::finish_award(&player, &advancement, award);
         }
     }
 
@@ -1175,7 +1179,13 @@ async fn busy_advancements_preserve_blowback_on_tick_or_disconnect()
                 .clone()
                 .new_player_advancement(player.gameprofile.id);
             saved.load()?;
-            assert!(saved.progress.get_mut_or_start_progress(blowback).is_done());
+            assert!(
+                saved
+                    .progress
+                    .map
+                    .get(&blowback.id)
+                    .is_some_and(crate::entity::player::advancement::AdvancementProgress::is_done)
+            );
         } else {
             player.tick(&server);
         }

@@ -319,6 +319,12 @@ impl BiomeSupplier for BlenderBiomeSupplier<'_> {
             .blend_biome(x, z, &self.shift_noise)
             .unwrap_or_else(|| self.base.biome(x, y, z, sampler))
     }
+
+    fn biome_id(&self, x: i32, y: i32, z: i32, sampler: &mut MultiNoiseSampler<'_>) -> u8 {
+        self.blender
+            .blend_biome(x, z, &self.shift_noise)
+            .map_or_else(|| self.base.biome_id(x, y, z, sampler), |b| b.id)
+    }
 }
 
 pub trait BlenderImpl {
