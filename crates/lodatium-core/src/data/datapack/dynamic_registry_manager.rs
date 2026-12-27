@@ -96,6 +96,52 @@ impl DynamicRegistry {
     }
 }
 
+/// Java `RegistryDataLoader.SYNCHRONIZED_REGISTRIES`.
+const SYNCHRONIZED_REGISTRIES: [&str; 34] = [
+    "worldgen/biome",
+    "chat_type",
+    "trim_pattern",
+    "trim_material",
+    "wolf_variant",
+    "wolf_sound_variant",
+    "pig_variant",
+    "pig_sound_variant",
+    "frog_variant",
+    "cat_variant",
+    "cat_sound_variant",
+    "cow_variant",
+    "cow_sound_variant",
+    "chicken_variant",
+    "chicken_sound_variant",
+    "zombie_nautilus_variant",
+    "painting_variant",
+    "sulfur_cube_archetype",
+    "dimension_type",
+    "damage_type",
+    "banner_pattern",
+    "enchantment",
+    "jukebox_song",
+    "instrument",
+    "test_environment",
+    "test_instance",
+    "dialog",
+    "world_clock",
+    "timeline",
+    "decorated_pot_pattern",
+    "block_transformer",
+    "worldgen/block_state_provider",
+    "block_sound_set",
+    "dispense_behavior",
+];
+
+/// Whether clients are told about a registry that a pack or plugin adds. Vanilla keeps its
+/// other registries, such as world generation features, on the server.
+fn is_synchronized(registry_id: &str) -> bool {
+    registry_id
+        .strip_prefix("minecraft:")
+        .is_none_or(|name| SYNCHRONIZED_REGISTRIES.contains(&name))
+}
+
 /// Manages all dynamic registries (vanilla base registries and datapack additions/overrides).
 /// Provides fast bidirectional lookup between resource IDs and raw network IDs.
 #[derive(Debug)]
@@ -237,7 +283,9 @@ impl DynamicRegistryManager {
                 entries.sort_by(|a, b| a.entry_id.cmp(&b.entry_id));
                 let dyn_reg = DynamicRegistry::new(reg_id.clone(), entries);
                 merged_registries.insert(reg_id.clone(), dyn_reg);
-                order.push(reg_id);
+                if is_synchronized(&reg_id) {
+                    order.push(reg_id);
+                }
             }
         }
 
@@ -343,7 +391,9 @@ impl DynamicRegistryManager {
         max_raw_id: u32,
     ) -> Option<u32> {
         let reg = reg_guard.entry(reg_id.to_string()).or_insert_with(|| {
-            order_guard.push(reg_id.to_string());
+            if is_synchronized(reg_id) {
+                order_guard.push(reg_id.to_string());
+            }
             DynamicRegistry::new(reg_id.to_string(), Vec::new())
         });
 
@@ -749,6 +799,40 @@ mod tests {
 
         let synced = manager.get_synced_registries();
         assert!(synced.iter().any(|r| r.registry_id == "custom:spells"));
+    }
+
+    #[test]
+    fn server_side_registries_are_not_sent() {
+        let manager = DynamicRegistryManager::new(CURRENT_MC_VERSION);
+        let entries = |id: &str| {
+            let entry = RegistryEntryData {
+                entry_id: id.to_string(),
+                data: None,
+            };
+            HashMap::from([(id.to_string(), entry)])
+        };
+        let custom = HashMap::from([
+            (
+                "minecraft:worldgen/placed_feature".to_string(),
+                entries("test:tree"),
+            ),
+            ("minecraft:enchantment".to_string(), entries("test:magic")),
+        ]);
+        assert_eq!(manager.apply_custom_registries(custom, |_| {}), Ok(()));
+
+        assert!(manager.contains_entry("minecraft:worldgen/placed_feature", "test:tree"));
+        let synced = manager.get_synced_registries();
+        assert!(
+            synced
+                .iter()
+                .all(|r| r.registry_id != "minecraft:worldgen/placed_feature")
+        );
+        assert!(synced.iter().any(|r| {
+            r.registry_id == "minecraft:enchantment"
+                && r.registry_entries
+                    .iter()
+                    .any(|e| e.entry_id == "test:magic")
+        }));
     }
 
     #[test]
