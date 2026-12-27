@@ -21,6 +21,7 @@ These fixes were ported from Pumpkin after that commit and adapted to Lodatium:
 | `0ff390e7` | code generator formatting | Zinedin Polic |
 | `7e06dabc` | NetherNet reassembly size limit | Batuhan |
 | `7a8734e1` | vault activation, keys and rewards | Megalith |
+| `42d29bf3` | code generator full run, duplicate status effects | Zinedin Polic |
 
 ## Plugin API
 
