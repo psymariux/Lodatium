@@ -1,13 +1,20 @@
 use proc_macro2::TokenStream;
 use quote::quote;
 
+use crate::write_generated_bytes;
+
 const MAX_VIEW_DISTANCE: u8 = 32;
 const MAX_CHEBYSHEV_RADIUS: u8 = 48;
 
 pub fn build() -> TokenStream {
-    let entries = (0..=MAX_VIEW_DISTANCE).map(|dist| {
+    // `chunk_view_lut.bin`: the offsets of every view distance, then the Chebyshev ones.
+    let mut bytes = vec![];
+    let mut view_bounds = vec![];
+    for dist in 0..=MAX_VIEW_DISTANCE {
+        let start = bytes.len() / 2;
         if dist < 2 {
-            return quote! { &[] };
+            view_bounds.push((start, 0));
+            continue;
         }
         let mut positions = vec![];
         let d = i64::from(dist);
@@ -24,12 +31,13 @@ pub fn build() -> TokenStream {
 
         positions.sort_by_key(|&(x, z)| i32::from(x).pow(2) + i32::from(z).pow(2));
 
-        let array_elems = positions.into_iter().map(|(x, z)| quote!((#x, #z)));
-
-        quote! {
-            &[ #(#array_elems),* ]
-        }
-    });
+        view_bounds.push((start, positions.len()));
+        bytes.extend(positions.into_iter().flat_map(|(x, z)| [x as u8, z as u8]));
+    }
+    let view_total = bytes.len() / 2;
+    let entries = view_bounds
+        .iter()
+        .map(|(start, len)| quote!(VIEW_OFFSETS.split_at(#start).1.split_at(#len).0));
 
     let array_len = MAX_VIEW_DISTANCE as usize + 1;
 
@@ -67,9 +75,13 @@ pub fn build() -> TokenStream {
     }
 
     let chebyshev_total = all_chebyshev_offsets.len();
-    let chebyshev_elems = all_chebyshev_offsets
-        .into_iter()
-        .map(|(x, z)| quote!((#x, #z)));
+    bytes.extend(
+        all_chebyshev_offsets
+            .into_iter()
+            .flat_map(|(x, z)| [x as u8, z as u8]),
+    );
+    let byte_len = bytes.len();
+    write_generated_bytes(&bytes, "chunk_view_lut.bin");
 
     let ring_bounds = ring_ranges.iter().map(|(s, e)| quote!((#s, #e)));
     let square_bounds = square_ranges.iter().map(|(_, e)| quote!(#e));
@@ -79,6 +91,21 @@ pub fn build() -> TokenStream {
         /// The maximum supported view distance
         pub const MAX_VIEW_DISTANCE: u8 = #MAX_VIEW_DISTANCE;
 
+        static VIEW_OFFSETS: [(i8, i8); #view_total] = offsets(0);
+
+        /// `N` offsets of `chunk_view_lut.bin`, two signed bytes each, starting at offset `first`.
+        const fn offsets<const N: usize>(first: usize) -> [(i8, i8); N] {
+            let bytes: &[u8; #byte_len] = include_bytes!("chunk_view_lut.bin");
+            let mut offsets = [(0, 0); N];
+            let mut index = 0;
+            while index < N {
+                let at = (first + index) * 2;
+                offsets[index] = (bytes[at] as i8, bytes[at + 1] as i8);
+                index += 1;
+            }
+            offsets
+        }
+
         /// Static precomputed lookup table for relative chunk offsets by view distance (0..=32).
         pub static CHUNK_VIEW_LUT: [&[(i8, i8)]; #array_len] = [ #(#entries),* ];
 
@@ -86,7 +113,7 @@ pub fn build() -> TokenStream {
         pub const MAX_CHEBYSHEV_RADIUS: u8 = #MAX_CHEBYSHEV_RADIUS;
 
         /// Flat backing storage for all concentric Chebyshev offsets up to `MAX_CHEBYSHEV_RADIUS`.
-        pub static CHEBYSHEV_OFFSETS: [(i8, i8); #chebyshev_total] = [ #(#chebyshev_elems),* ];
+        pub static CHEBYSHEV_OFFSETS: [(i8, i8); #chebyshev_total] = offsets(#view_total);
 
         /// (start, end) index bounds in `CHEBYSHEV_OFFSETS` for each Chebyshev radius (0..=48).
         pub static CHEBYSHEV_RING_BOUNDS: [(usize, usize); #chebyshev_len] = [ #(#ring_bounds),* ];

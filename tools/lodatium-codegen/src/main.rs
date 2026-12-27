@@ -348,16 +348,19 @@ pub fn array_to_tokenstream(array: &[String]) -> TokenStream {
 /// - `new_code` – The formatted source code string to write.
 /// - `out_file` – The filename (relative to [`OUT_DIR`]) to write into.
 pub fn write_generated_file(new_code: &str, out_file: &str) {
+    write_generated_bytes(new_code.as_bytes(), out_file);
+}
+
+/// Writes a data file that generated code includes, skipping the write if the content is
+/// unchanged.
+pub fn write_generated_bytes(new_bytes: &[u8], out_file: &str) {
     let path = Path::new(OUT_DIR).join(out_file);
 
-    if path.exists()
-        && let Ok(existing_code) = fs::read_to_string(&path)
-        && existing_code == new_code
-    {
+    if fs::read(&path).is_ok_and(|existing| existing == new_bytes) {
         return;
     }
 
-    fs::write(&path, new_code)
+    fs::write(&path, new_bytes)
         .unwrap_or_else(|_| panic!("Failed to write to file: {}", path.display()));
 }
 
