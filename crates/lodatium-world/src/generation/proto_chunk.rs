@@ -11,7 +11,9 @@ use lodatium_data::tag::RegistryKey;
 use lodatium_data::{Block, BlockState, block_properties::blocks_movement, chunk::Biome};
 use lodatium_data::{BlockId, BlockStateId, tag};
 use lodatium_util::random::xoroshiro128::XoroshiroSplitter;
-use lodatium_util::random::{RandomImpl, get_large_feature_seed, legacy_rand::LegacyRand};
+use lodatium_util::random::{
+    RandomDeriverImpl, RandomImpl, get_large_feature_seed, legacy_rand::LegacyRand,
+};
 use lodatium_util::{
     HeightMap,
     math::{block_box::BlockBox, position::BlockPos, vector3::Vector3},
@@ -22,6 +24,8 @@ use rustc_hash::{FxHashMap, FxHashSet};
 use super::{
     GlobalRandomConfig, biome_coords,
     blender::{Blender, BlenderImpl},
+    datapack_features::climate_biome,
+    datapack_router::{CompiledTerrain, DatapackSurface},
     feature::placed_features::PLACED_FEATURES,
     feature_order::select_features,
     noise::router::{
@@ -139,6 +143,10 @@ pub trait GenerationCache: HeightLimitView + BlockAccessor {
     }
     fn is_air(&self, local_pos: &Vector3<i32>) -> bool;
     fn get_biome_for_terrain_gen(&self, x: i32, y: i32, z: i32) -> &'static Biome;
+    /// The raw biome id there, which for a datapack biome no built-in [`Biome`] carries.
+    fn get_biome_id_for_terrain_gen(&self, x: i32, y: i32, z: i32) -> u8 {
+        self.get_biome_for_terrain_gen(x, y, z).id
+    }
     fn get_blending_data(
         &self,
         chunk_x: i32,
@@ -462,6 +470,29 @@ pub struct TerrainCache {
 }
 
 impl TerrainCache {
+    /// Builds the cache from the noises and random source of datapack settings.
+    #[must_use]
+    pub fn from_datapack(random_config: &GlobalRandomConfig, terrain: &CompiledTerrain) -> Self {
+        let sampler = |noise: &DoublePerlinNoiseParameters| {
+            DoublePerlinNoiseBuilder::get_noise_sampler(
+                &random_config.base_random_deriver,
+                random_config.legacy_random_source,
+                random_config.seed,
+                terrain.noise_parameters(noise),
+            )
+        };
+        let deriver = random_config.positional_deriver();
+        Self {
+            surface_noise: sampler(&DoublePerlinNoiseParameters::SURFACE),
+            secondary_noise: sampler(&DoublePerlinNoiseParameters::SURFACE_SECONDARY),
+            terrain_builder: SurfaceTerrainBuilder::with_noises(
+                deriver.split_string("minecraft:clay_bands"),
+                random_config.legacy_random_source.then_some(deriver),
+                sampler,
+            ),
+        }
+    }
+
     #[must_use]
     pub fn from_random(random_config: &GlobalRandomConfig) -> Self {
         let random = &random_config.base_random_deriver;
@@ -1910,7 +1941,7 @@ impl ProtoChunk {
 
     #[must_use]
     pub fn get_terrain_gen_biome(&self, x: i32, y: i32, z: i32) -> &'static Biome {
-        Biome::from_id(self.get_terrain_gen_biome_id(x, y, z)).unwrap_or(&Biome::PLAINS)
+        climate_biome(self, BlockPos::new(x, y, z))
     }
 
     #[expect(clippy::too_many_lines)]
@@ -1945,6 +1976,18 @@ impl ProtoChunk {
             settings.sea_level,
         );
         context.surface_biomes = Some(surface_biomes);
+        context.biomes = generator.biomes;
+        context.datapack = generator.datapack.as_deref().map(|terrain| {
+            let volume = DensityVolume::with_block_step(
+                16,
+                usize::from(self.generation_height()),
+                16,
+                start_x,
+                i32::from(self.generation_bottom_y()),
+                start_z,
+            );
+            DatapackSurface::new(terrain, volume, true)
+        });
         let mut vein_context = settings.ore_veins_enabled.then(|| {
             let chunk_min_y = i32::from(min_y);
             let chunk_max_y = chunk_min_y + i32::from(self.height());
@@ -1977,17 +2020,11 @@ impl ProtoChunk {
 
                 let top_block = self.top_block_height_exclusive(local_x, local_z);
 
-                let biome_y = if settings.legacy_random_source {
-                    0
-                } else {
-                    top_block
-                };
-
                 let this_biome = check_column_biome.then(|| {
                     let Some(id) = self.get_terrain_gen_biome_id_from_neighborhood(
                         surface_biomes,
                         x,
-                        biome_y,
+                        top_block,
                         z,
                     ) else {
                         panic!("surface biome neighborhood must cover fuzzy biome lookup");
@@ -2068,7 +2105,7 @@ impl ProtoChunk {
 
                     terrain_cache.terrain_builder.place_iceberg(
                         self,
-                        Biome::from_id(this_biome).unwrap_or(&Biome::PLAINS),
+                        generator.biomes[usize::from(this_biome)],
                         x,
                         z,
                         surface_estimate,
@@ -3172,6 +3209,9 @@ impl GenerationCache for ProtoChunk {
     fn get_biome_for_terrain_gen(&self, x: i32, y: i32, z: i32) -> &'static Biome {
         let biome_pos = self.get_terrain_gen_biome_pos(x, y, z);
         Self::get_biome(self, biome_pos.x, biome_pos.y, biome_pos.z)
+    }
+    fn get_biome_id_for_terrain_gen(&self, x: i32, y: i32, z: i32) -> u8 {
+        self.get_terrain_gen_biome_id(x, y, z)
     }
     fn get_blending_data(
         &self,

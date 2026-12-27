@@ -12,7 +12,7 @@ use super::{
     density_volume::DensityVolume,
     proto_noise_router::{
         DependentProtoNoiseFunctionComponent, IndependentProtoNoiseFunctionComponent,
-        ProtoNoiseFunctionComponent, ProtoNoiseRouter, ProtoVeinRouter,
+        ProtoFunctionSet, ProtoNoiseFunctionComponent, ProtoNoiseRouter, ProtoVeinRouter,
     },
 };
 
@@ -186,6 +186,7 @@ pub struct ChunkNoiseRouter<'a> {
     lava_noise: usize,
     erosion: usize,
     depth: usize,
+    exclusion: Option<usize>,
     final_density: usize,
     vein_toggle: usize,
     vein_ridged: usize,
@@ -207,9 +208,22 @@ impl ChunkNoiseRouter<'_> {
     sample_function!(vein_toggle, vein_toggle_volume);
     sample_function!(vein_ridged, vein_ridged_volume);
     sample_function!(vein_gap, vein_gap_volume);
+
+    /// Whether no aquifer may form at `pos`.
+    pub fn excludes_aquifer(&mut self, pos: &Vector3<i32>) -> bool {
+        match self.exclusion {
+            None => self.erosion(pos) < -0.225 && self.depth(pos) > 0.9,
+            Some(index) => {
+                ChunkNoiseFunctionComponent::sample_from_stack(
+                    &mut self.component_stack[..=index],
+                    pos,
+                ) > 0.0
+            }
+        }
+    }
 }
 
-fn generate_chunk_stack<'a>(
+pub(super) fn generate_chunk_stack<'a>(
     base_stack: &'a [ProtoNoiseFunctionComponent],
     build_options: Option<&ChunkNoiseFunctionBuilderOptions>,
 ) -> Box<[ChunkNoiseFunctionComponent<'a>]> {
@@ -274,6 +288,36 @@ fn generate_chunk_stack<'a>(
     component_stack.into_boxed_slice()
 }
 
+pub struct ChunkFunctionSet<'a> {
+    outputs: &'a [usize],
+    component_stack: Box<[ChunkNoiseFunctionComponent<'a>]>,
+}
+
+impl<'a> ChunkFunctionSet<'a> {
+    #[must_use]
+    pub fn generate(base: &'a ProtoFunctionSet) -> Self {
+        Self {
+            outputs: &base.outputs,
+            component_stack: generate_chunk_stack(&base.full_component_stack, None),
+        }
+    }
+
+    pub fn sample(&mut self, output: usize, pos: &Vector3<i32>) -> f32 {
+        ChunkNoiseFunctionComponent::sample_from_stack(
+            &mut self.component_stack[..=self.outputs[output]],
+            pos,
+        )
+    }
+
+    pub fn sample_volume(&mut self, output: usize, buffer: &mut [f32], volume: &DensityVolume) {
+        ChunkNoiseFunctionComponent::sample_volume_from_stack(
+            &mut self.component_stack[..=self.outputs[output]],
+            buffer,
+            volume,
+        );
+    }
+}
+
 pub struct ChunkVeinRouter<'a> {
     vein_toggle: usize,
     vein_ridged: usize,
@@ -329,6 +373,7 @@ impl<'a> ChunkNoiseRouter<'a> {
             base.lava_noise,
             base.erosion,
             base.depth,
+            base.exclusion.unwrap_or(0),
             base.final_density,
         ]
         .into_iter()
@@ -346,6 +391,7 @@ impl<'a> ChunkNoiseRouter<'a> {
             base.lava_noise,
             base.erosion,
             base.depth,
+            base.exclusion.unwrap_or(0),
         ]
         .into_iter()
         .max()
@@ -365,6 +411,7 @@ impl<'a> ChunkNoiseRouter<'a> {
             lava_noise: base.lava_noise,
             erosion: base.erosion,
             depth: base.depth,
+            exclusion: base.exclusion,
             final_density: base.final_density,
             vein_toggle: base.vein_toggle,
             vein_ridged: base.vein_ridged,

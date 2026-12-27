@@ -6,7 +6,7 @@ use crate::generation::{biome_coords, positions::chunk_pos};
 
 use super::{
     chunk_density_function::{Cache, ChunkSpecificNoiseFunctionComponent},
-    chunk_noise_router::ChunkNoiseFunctionComponent,
+    chunk_noise_router::{ChunkNoiseFunctionComponent, generate_chunk_stack},
     density_function::{NoiseFunctionComponentRange, PassThrough},
     proto_noise_router::{
         BEARDIFIER_ZERO_CONSTANT, ProtoNoiseFunctionComponent, ProtoSurfaceEstimator,
@@ -68,7 +68,8 @@ impl<'a> SurfaceHeightEstimateSampler<'a> {
 
         // If the top-most component is FindTopSurface, we want to perform a precise search
         // rather than the coarse cell-stepping search it does internally.
-        if let Some(ChunkNoiseFunctionComponent::Dependent(
+        if !base.exact
+            && let Some(ChunkNoiseFunctionComponent::Dependent(
             crate::generation::noise::router::proto_noise_router::DependentProtoNoiseFunctionComponent::FindTopSurface(fts),
         )) = component_stack.last()
         {
@@ -129,6 +130,9 @@ impl<'a> SurfaceHeightEstimateSampler<'a> {
     fn build_component_stack(
         base: &'a ProtoSurfaceEstimator,
     ) -> Box<[ChunkNoiseFunctionComponent<'a>]> {
+        if base.exact {
+            return generate_chunk_stack(&base.full_component_stack, None);
+        }
         let mut component_stack =
             Vec::<ChunkNoiseFunctionComponent>::with_capacity(base.full_component_stack.len());
         for base_component in &base.full_component_stack {

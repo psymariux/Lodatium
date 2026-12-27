@@ -10,8 +10,11 @@ use lodatium_util::math::int_provider::IntProvider;
 use lodatium_util::math::position::BlockPos;
 use lodatium_util::math::vector3::Vector3;
 use lodatium_util::random::{RandomGenerator, RandomImpl};
+use lodatium_util::y_offset::YOffset;
 
 use crate::generation::block_predicate::BlockPredicate;
+use crate::generation::datapack_features::{self, Override, guard_nesting};
+use crate::generation::datapack_worldgen::has_datapack_worldgen;
 use crate::generation::height_provider::HeightProvider;
 use crate::generation::proto_chunk::GenerationCache;
 use crate::world::WorldPortalExt;
@@ -81,10 +84,54 @@ impl PlacedFeature {
         random: &mut RandomGenerator,
         pos: BlockPos,
     ) -> bool {
-        let feature = match &self.feature {
+        if !has_datapack_worldgen() {
+            return self.place(
+                chunk,
+                block_registry,
+                min_y,
+                height,
+                feature_name,
+                random,
+                pos,
+            );
+        }
+        guard_nesting(|| {
+            let replacement = datapack_features::placed_override(self);
+            replacement.apply(Some(self)).is_some_and(|placed| {
+                placed.place(
+                    chunk,
+                    block_registry,
+                    min_y,
+                    height,
+                    feature_name,
+                    random,
+                    pos,
+                )
+            })
+        })
+    }
+
+    #[expect(clippy::too_many_arguments)]
+    fn place<T: GenerationCache>(
+        &self,
+        chunk: &mut T,
+        block_registry: &dyn WorldPortalExt,
+        min_y: i8,
+        height: u16,
+        feature_name: lodatium_data::placed_feature::PlacedFeature,
+        random: &mut RandomGenerator,
+        pos: BlockPos,
+    ) -> bool {
+        let replacement = match &self.feature {
+            Feature::Named(name) if has_datapack_worldgen() => {
+                datapack_features::configured_override(*name)
+            }
+            _ => Override::Unchanged,
+        };
+        let feature = replacement.apply(match &self.feature {
             Feature::Named(name) => CONFIGURED_FEATURES.get(name),
             Feature::Inlined(feature) => Some(feature.as_ref()),
-        };
+        });
 
         generate_with_modifiers(
             chunk,
@@ -173,6 +220,12 @@ pub enum PlacementModifier {
     RandomOffset(RandomOffsetPlacementModifier),
     Offset(OffsetPlacementModifier),
     FixedPlacement(Vec<BlockPos>),
+    Cuboid(CuboidPlacementModifier),
+    RandomlySelected(Vec<Self>),
+    /// The `biome` filter of the datapack placed feature with this id.
+    DatapackBiome(Box<str>),
+    ConstantHeight(YOffset),
+    BiasedToBottomHeight(BiasedToBottomHeight),
 }
 
 impl PlacementModifier {
@@ -216,8 +269,102 @@ impl PlacementModifier {
             Self::InSquare(_) => SquarePlacementModifier::get_positions(random, pos),
             Self::RandomOffset(modifier) => modifier.get_positions(random, pos),
             Self::Offset(modifier) => modifier.get_positions(random, pos),
-            Self::FixedPlacement(positions) => Box::new(positions.clone().into_iter()),
+            Self::FixedPlacement(positions) => {
+                // Vanilla only places the positions inside the chunk of the origin.
+                let chunk_of = |p: &BlockPos| (p.0.x >> 4, p.0.z >> 4);
+                let origin = chunk_of(&pos);
+                Box::new(
+                    positions
+                        .clone()
+                        .into_iter()
+                        .filter(move |p| chunk_of(p) == origin),
+                )
+            }
+            Self::Cuboid(modifier) => modifier.get_positions(random, pos),
+            Self::RandomlySelected(choices) => {
+                let index = random.next_bounded_i32(choices.len() as i32) as usize;
+                choices[index].get_positions(
+                    chunk,
+                    block_registry,
+                    min_y,
+                    height,
+                    feature,
+                    random,
+                    pos,
+                )
+            }
+            Self::DatapackBiome(id) => Box::new(
+                datapack_features::biome_lists(chunk, pos, id)
+                    .then_some(pos)
+                    .into_iter(),
+            ),
+            Self::ConstantHeight(offset) => {
+                let mut pos = pos;
+                pos.0.y = offset.get_y(i16::from(min_y), height);
+                Box::new(iter::once(pos))
+            }
+            Self::BiasedToBottomHeight(provider) => {
+                let mut pos = pos;
+                pos.0.y = provider.get(random, min_y, height);
+                Box::new(iter::once(pos))
+            }
         }
+    }
+}
+
+pub struct CuboidPlacementModifier {
+    pub xz_size: IntProvider,
+    pub y_size: IntProvider,
+    pub include_edges: bool,
+    pub include_interior: bool,
+}
+
+impl CuboidPlacementModifier {
+    fn get_positions(
+        &self,
+        random: &mut RandomGenerator,
+        pos: BlockPos,
+    ) -> Box<dyn Iterator<Item = BlockPos>> {
+        let height = self.y_size.get(random);
+        let width = self.xz_size.get(random);
+        let length = self.xz_size.get(random);
+        let mut positions = Vec::new();
+        for x in 0..width {
+            let x_face = x == 0 || x == width - 1;
+            for y in 0..height {
+                let y_face = y == 0 || y == height - 1;
+                for z in 0..length {
+                    let z_face = z == 0 || z == length - 1;
+                    let edge = (y_face && (x_face || z_face)) || (x_face && z_face);
+                    if (self.include_edges || !edge)
+                        && (self.include_interior || x_face || y_face || z_face)
+                    {
+                        positions.push(pos.add(x, y, z));
+                    }
+                }
+            }
+        }
+        Box::new(positions.into_iter())
+    }
+}
+
+/// `minecraft:biased_to_bottom` as a height, favouring values near the bottom.
+pub struct BiasedToBottomHeight {
+    pub min_inclusive: YOffset,
+    pub max_inclusive: YOffset,
+    pub inner: i32,
+}
+
+impl BiasedToBottomHeight {
+    fn get(&self, random: &mut RandomGenerator, min_y: i8, height: u16) -> i32 {
+        let min = self.min_inclusive.get_y(i16::from(min_y), height);
+        let max = self.max_inclusive.get_y(i16::from(min_y), height);
+        let span = max - min - self.inner + 1;
+        if span <= 0 {
+            return min;
+        }
+        let limit = random.next_bounded_i32(span);
+        random.next_bounded_i32(limit + self.inner) + min
     }
 }
 
@@ -513,6 +660,9 @@ impl ConditionalPlacementModifier for BiomePlacementModifier {
         _random: &mut RandomGenerator,
         pos: BlockPos,
     ) -> bool {
+        if has_datapack_worldgen() {
+            return datapack_features::biome_lists_builtin(chunk, pos, this_feature);
+        }
         let biome = chunk.get_biome_for_terrain_gen(pos.0.x, pos.0.y, pos.0.z);
 
         for step in biome.features {

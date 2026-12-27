@@ -5,7 +5,7 @@ use lodatium_data::noise_router::{
     Tiling,
 };
 use lodatium_util::{
-    math::{clamped_map, vector3::Vector3},
+    math::{clamped_map, floor_div, floor_mod, vector3::Vector3},
     noise::simplex::SimplexNoiseSampler,
     random::{RandomImpl, legacy_rand::LegacyRand},
 };
@@ -259,33 +259,46 @@ impl NoiseFunctionComponentRange for Gradient {
     }
 }
 
+/// Java `Math.floorDiv` and `Math.floorMod`, in `i64` because `i32::MIN / -1` does not fit.
+fn floor_div_mod(value: i32, divisor: i32) -> (i32, i32) {
+    let (value, divisor) = (i64::from(value), i64::from(divisor));
+    (
+        floor_div(value, divisor) as i32,
+        floor_mod(value, divisor) as i32,
+    )
+}
+
 impl Gradient {
     fn compute(&self, coordinate: i32) -> f32 {
-        let coordinate_range = self.data.to_coordinate - self.data.from_coordinate;
+        let coordinate_range = self
+            .data
+            .to_coordinate
+            .wrapping_sub(self.data.from_coordinate);
         let coordinate_factor =
             (self.data.to_value - self.data.from_value) / (coordinate_range as f32);
         match self.data.tiling {
             Tiling::ClampToEdge => {
                 let min_coordinate = self.data.from_coordinate.min(self.data.to_coordinate);
                 let max_coordinate = self.data.from_coordinate.max(self.data.to_coordinate);
-                let relative_coordinate =
-                    coordinate.clamp(min_coordinate, max_coordinate) - self.data.from_coordinate;
+                let relative_coordinate = coordinate
+                    .clamp(min_coordinate, max_coordinate)
+                    .wrapping_sub(self.data.from_coordinate);
                 self.data.from_value + relative_coordinate as f32 * coordinate_factor
             }
             Tiling::Repeat => {
-                let relative_coordinate = coordinate - self.data.from_coordinate;
-                self.data.from_value
-                    + relative_coordinate.rem_euclid(coordinate_range) as f32 * coordinate_factor
+                let relative_coordinate = coordinate.wrapping_sub(self.data.from_coordinate);
+                let (_, local_coordinate) = floor_div_mod(relative_coordinate, coordinate_range);
+                self.data.from_value + local_coordinate as f32 * coordinate_factor
             }
             Tiling::MirroredRepeat => {
-                let relative_coordinate = coordinate - self.data.from_coordinate;
-                let tile_index = relative_coordinate.div_euclid(coordinate_range);
-                let local_coordinate = relative_coordinate - tile_index * coordinate_range;
+                let relative_coordinate = coordinate.wrapping_sub(self.data.from_coordinate);
+                let (tile_index, local_coordinate) =
+                    floor_div_mod(relative_coordinate, coordinate_range);
                 if (tile_index & 1) == 0 {
                     self.data.from_value + local_coordinate as f32 * coordinate_factor
                 } else {
                     self.data.from_value
-                        + (coordinate_range - local_coordinate) as f32 * coordinate_factor
+                        + coordinate_range.wrapping_sub(local_coordinate) as f32 * coordinate_factor
                 }
             }
         }
@@ -358,9 +371,9 @@ impl NoiseFunctionComponentRange for DistanceToPoint {
 
 impl StaticIndependentChunkNoiseFunctionComponentImpl for DistanceToPoint {
     fn sample(&self, pos: &Vector3<i32>) -> f32 {
-        let dx = (pos.x - self.data.point[0]) as f32;
-        let dy = (pos.y - self.data.point[1]) as f32;
-        let dz = (pos.z - self.data.point[2]) as f32;
+        let dx = pos.x.wrapping_sub(self.data.point[0]) as f32;
+        let dy = pos.y.wrapping_sub(self.data.point[1]) as f32;
+        let dz = pos.z.wrapping_sub(self.data.point[2]) as f32;
         match self.data.metric {
             DistanceMetric::Euclidean => (dx * dx + dy * dy + dz * dz).sqrt(),
             DistanceMetric::EuclideanSquared => dx * dx + dy * dy + dz * dz,

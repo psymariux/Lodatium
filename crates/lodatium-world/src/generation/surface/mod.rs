@@ -19,6 +19,7 @@ use crate::{
 };
 
 use super::{
+    datapack_router::DatapackSurface,
     noise::perlin::DoublePerlinNoiseSampler,
     noise::router::{
         chunk_noise_router::ChunkVeinRouter,
@@ -30,6 +31,24 @@ use super::{
 
 pub mod rule;
 pub mod terrain;
+
+/// Biomes by raw id.
+pub type BiomeTable = [&'static Biome; 256];
+
+pub static VANILLA_BIOMES: BiomeTable = {
+    let mut biomes: BiomeTable = [&Biome::PLAINS; 256];
+    let mut id = 0;
+    while id < biomes.len() {
+        if let Some(biome) = Biome::from_id(id as u8) {
+            biomes[id] = biome;
+        }
+        id += 1;
+    }
+    biomes
+};
+
+/// Set in the noise id of a datapack `noise_threshold` that also varies with Y.
+pub const NOISE_THRESHOLD_3D: usize = 1 << (usize::BITS - 1);
 
 pub struct MaterialRuleContext<'a> {
     pub min_y: i8,
@@ -67,8 +86,19 @@ pub struct MaterialRuleContext<'a> {
     /// Building one is expensive and only depends on `random_deriver`, so they are
     /// reused for the lifetime of the context. Surface rules reference very few
     /// distinct noises, so a linear scan beats hashing here.
-    noise_threshold_samplers: Vec<(usize, DoublePerlinNoiseSampler)>,
+    noise_threshold_samplers: Vec<NoiseThresholdSampler>,
     pub vein_context: Option<&'a mut VeinContext<'a>>,
+    pub biomes: &'static BiomeTable,
+    /// Surface level and ore veins of a datapack generator.
+    pub datapack: Option<DatapackSurface<'a>>,
+}
+
+struct NoiseThresholdSampler {
+    noise_id: usize,
+    sampler: DoublePerlinNoiseSampler,
+    /// Position the value belongs to: the column, and the height for a noise that varies with Y.
+    sampled_at: Option<(i64, i32)>,
+    value: f64,
 }
 
 pub struct VeinContext<'a> {
@@ -172,6 +202,8 @@ impl<'a> MaterialRuleContext<'a> {
             steep_material_condition: None,
             noise_threshold_samplers: Vec::new(),
             vein_context: None,
+            biomes: &VANILLA_BIOMES,
+            datapack: None,
         }
     }
 
@@ -180,11 +212,18 @@ impl<'a> MaterialRuleContext<'a> {
         rule: &lodatium_data::material_rule::OreVeinMaterialRule,
     ) -> Option<&'static lodatium_data::BlockState> {
         let block_y = self.block_pos_y;
+        let Some(vein_context) = self.vein_context.as_deref_mut() else {
+            return self.datapack.as_mut()?.ore_vein(
+                rule,
+                self.block_pos_x,
+                block_y,
+                self.block_pos_z,
+            );
+        };
         if block_y < rule.min_y || block_y >= rule.max_y {
             return None;
         }
 
-        let vein_context = self.vein_context.as_deref_mut()?;
         let density =
             vein_context.get_density(rule.is_iron, self.block_pos_x, block_y, self.block_pos_z);
         if density <= 0.0 {
@@ -265,7 +304,7 @@ impl<'a> MaterialRuleContext<'a> {
         }
         let biome = if let Some(surface_biomes) = self.surface_biomes {
             if let Some(single_id) = surface_biomes.single_biome() {
-                Biome::from_id(single_id).unwrap_or(&Biome::PLAINS)
+                self.biomes[usize::from(single_id)]
             } else {
                 let Some(biome_id) = chunk.get_terrain_gen_biome_id_from_neighborhood(
                     surface_biomes,
@@ -275,10 +314,15 @@ impl<'a> MaterialRuleContext<'a> {
                 ) else {
                     panic!("surface biome neighborhood must cover fuzzy biome lookup");
                 };
-                Biome::from_id(biome_id).unwrap_or(&Biome::PLAINS)
+                self.biomes[usize::from(biome_id)]
             }
         } else {
-            chunk.get_terrain_gen_biome(self.block_pos_x, self.block_pos_y, self.block_pos_z)
+            let id = chunk.get_terrain_gen_biome_id(
+                self.block_pos_x,
+                self.block_pos_y,
+                self.block_pos_z,
+            );
+            self.biomes[usize::from(id)]
         };
         self.biome = Some(biome);
         biome
@@ -418,6 +462,11 @@ pub fn estimate_surface_height(
 ) -> i32 {
     if context.last_est_heiht_unique_horizontal_pos_value != context.unique_horizontal_pos_value {
         context.last_est_heiht_unique_horizontal_pos_value = context.unique_horizontal_pos_value;
+        if let Some(datapack) = &mut context.datapack {
+            let surface = datapack.surface_level(context.block_pos_x, context.block_pos_z);
+            context.surface_min_y = surface.wrapping_add(context.run_depth - 8);
+            return context.surface_min_y;
+        }
         let x = section_coords::block_to_section(context.block_pos_x);
         let z = section_coords::block_to_section(context.block_pos_z);
         let packed = chunk_pos::packed(x as u64, z as u64) as i64;
@@ -480,7 +529,7 @@ pub fn test_noise_threshold(
     let cached = context
         .noise_threshold_samplers
         .iter()
-        .position(|(id, _)| *id == condition.noise.id);
+        .position(|sampler| sampler.noise_id == condition.noise.id);
     let index = cached.unwrap_or_else(|| {
         let sampler = DoublePerlinNoiseBuilder::get_noise_sampler(
             context.random_deriver,
@@ -490,14 +539,30 @@ pub fn test_noise_threshold(
         );
         context
             .noise_threshold_samplers
-            .push((condition.noise.id, sampler));
+            .push(NoiseThresholdSampler {
+                noise_id: condition.noise.id,
+                sampler,
+                sampled_at: None,
+                value: 0.0,
+            });
         context.noise_threshold_samplers.len() - 1
     });
-    let value = f64::from(context.noise_threshold_samplers[index].1.sample(
-        context.block_pos_x as f64,
-        0.0,
-        context.block_pos_z as f64,
-    ));
+    let y = if condition.noise.id & NOISE_THRESHOLD_3D == 0 {
+        0
+    } else {
+        context.block_pos_y
+    };
+    let position = Some((context.unique_horizontal_pos_value, y));
+    let threshold = &mut context.noise_threshold_samplers[index];
+    if threshold.sampled_at != position {
+        threshold.sampled_at = position;
+        threshold.value = f64::from(threshold.sampler.sample(
+            context.block_pos_x as f64,
+            f64::from(y),
+            context.block_pos_z as f64,
+        ));
+    }
+    let value = threshold.value;
     value >= condition.min_threshold && value <= condition.max_threshold
 }
 
@@ -520,7 +585,12 @@ pub fn test_stone_depth(
         let sec = f64::from(context.get_secondary_depth());
         (f64::midpoint(sec, 1.0) * f64::from(condition.secondary_depth_range)) as i32
     };
-    stone_depth <= 1 + condition.offset + depth + depth_range
+    // Datapack offsets can be past what fits, where Java wraps.
+    stone_depth
+        <= condition
+            .offset
+            .wrapping_add(1 + depth)
+            .wrapping_add(depth_range)
 }
 
 pub const fn test_water_material(
@@ -534,9 +604,10 @@ pub const fn test_water_material(
             } else {
                 0
             })
-            >= context.fluid_height
-                + condition.offset
-                + context.run_depth * condition.surface_depth_multiplier
+            >= context
+                .fluid_height
+                .wrapping_add(condition.offset)
+                .wrapping_add(context.run_depth * condition.surface_depth_multiplier)
 }
 
 // random_deriver: ThreadLocal<RefCell<LruCache<usize, RandomDeriver>>>,
@@ -567,7 +638,11 @@ pub fn test_vertical_gradient(
             13544455532117611141 => 2042456806i32, // minecraft:bedrock_floor
             10285458612719284684 => 343340730i32,  // minecraft:bedrock_roof
             10411719568726253007 => -112689504i32, // minecraft:deepslate
-            _ => 0i32,
+            random_lo => context
+                .datapack
+                .as_ref()
+                .and_then(|datapack| datapack.terrain().gradient_hash(random_lo))
+                .unwrap_or(0),
         };
         let mut root = LegacyRand::from_seed(context.world_seed);
         let root_seed = root.next_i64();

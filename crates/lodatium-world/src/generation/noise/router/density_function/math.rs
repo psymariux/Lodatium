@@ -577,7 +577,7 @@ impl NoiseFunctionComponentRange for Rounding {
 pub fn round_to_integer(input: f32, op: RoundingOperation) -> f32 {
     match op {
         RoundingOperation::Floor => input.floor(),
-        RoundingOperation::Round => (input + 0.5).floor(),
+        RoundingOperation::Round => (f64::from(input) + 0.5).floor() as f32,
         RoundingOperation::Ceil => input.ceil(),
         RoundingOperation::Truncate => {
             if input > 0.0 {

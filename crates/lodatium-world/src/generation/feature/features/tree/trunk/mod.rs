@@ -1,5 +1,5 @@
 use fancy::FancyTrunkPlacer;
-use lodatium_data::BlockState;
+use lodatium_data::{BlockState, BlockStateId, Property, block_properties::Axis};
 use lodatium_util::{
     math::position::BlockPos,
     random::{RandomGenerator, RandomImpl},
@@ -27,6 +27,13 @@ pub mod mega_jungle;
 pub mod poplar;
 pub mod straight;
 pub mod upwards_branching;
+
+/// Turns a log, leaving blocks without an axis as they are.
+fn with_axis(id: BlockStateId, axis: Axis) -> BlockStateId {
+    id.to_block()
+        .with_property(id, Property::Axis(axis))
+        .unwrap_or(id)
+}
 
 pub struct TrunkPlacer {
     pub base_height: u8,

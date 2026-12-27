@@ -1,0 +1,123 @@
+use std::sync::Arc;
+
+use lodatium_data::{BlockState, BlockStateId, Rotation};
+use lodatium_nbt::compound::NbtCompound;
+use lodatium_util::{
+    HeightMap,
+    math::{position::BlockPos, vector3::Vector3},
+    random::{RandomGenerator, RandomImpl},
+};
+
+use crate::generation::proto_chunk::GenerationCache;
+use crate::generation::structure::template::{
+    BlockPlacer, StructureProcessor, get_template, load_processor_list, place_template_entities,
+    place_template_with_options,
+};
+
+pub struct TemplateEntry {
+    pub weight: i32,
+    pub template: String,
+    pub rotations: Vec<Rotation>,
+}
+
+pub enum TemplateProcessors {
+    Named(String),
+    Inline(Arc<[StructureProcessor]>),
+}
+
+/// `minecraft:template`: places one weighted structure template centred on the origin.
+pub struct TemplateFeature {
+    pub templates: Vec<TemplateEntry>,
+    pub processors: TemplateProcessors,
+}
+
+impl TemplateFeature {
+    pub fn generate<T: GenerationCache>(
+        &self,
+        chunk: &mut T,
+        random: &mut RandomGenerator,
+        origin: BlockPos,
+    ) -> bool {
+        let total: i32 = self.templates.iter().map(|t| t.weight).sum();
+        if total <= 0 {
+            return false;
+        }
+        let mut roll = random.next_bounded_i32(total);
+        let Some(entry) = self.templates.iter().find(|t| {
+            roll -= t.weight;
+            roll < 0
+        }) else {
+            return false;
+        };
+        let rotation =
+            entry.rotations[random.next_bounded_i32(entry.rotations.len() as i32) as usize];
+        let Some(template) = get_template(&entry.template) else {
+            return false;
+        };
+        let size = template.size;
+        let (offset_x, offset_z) = rotation.rotate_offset(-(size.x / 2), -(size.z / 2));
+        // Vanilla rotates around the position; `place_template` keeps the box on its positive side.
+        let (corner_x, corner_z) = match rotation {
+            Rotation::None => (0, 0),
+            Rotation::Clockwise90 => (1 - size.z, 0),
+            Rotation::Rotate180 => (1 - size.x, 1 - size.z),
+            Rotation::CounterClockwise90 => (0, 1 - size.x),
+        };
+        let corner = Vector3::new(
+            origin.0.x + offset_x + corner_x,
+            origin.0.y,
+            origin.0.z + offset_z + corner_z,
+        );
+        let processors = match &self.processors {
+            TemplateProcessors::Named(id) => load_processor_list(id),
+            TemplateProcessors::Inline(processors) => processors.clone(),
+        };
+        let mut placer = CachePlacer(chunk);
+        place_template_with_options(
+            &mut placer,
+            &template,
+            corner,
+            (0, 0),
+            rotation,
+            false,
+            true,
+            &processors,
+            None,
+            true,
+        );
+        place_template_entities(&mut placer, &template, corner, rotation, None, true);
+        !template.blocks.is_empty()
+    }
+}
+
+/// Routes template blocks to the chunks of a generation region.
+struct CachePlacer<'a, T: GenerationCache>(&'a mut T);
+
+impl<T: GenerationCache> BlockPlacer for CachePlacer<'_, T> {
+    fn get_block_state(&self, pos: &Vector3<i32>) -> BlockStateId {
+        GenerationCache::get_block_state(self.0, pos)
+    }
+
+    fn set_block_state(&mut self, pos: &Vector3<i32>, state: &BlockState) {
+        GenerationCache::set_block_state(self.0, pos, state);
+    }
+
+    fn add_block_entity(&mut self, nbt: NbtCompound) {
+        let (Some(x), Some(z)) = (nbt.get_int("x"), nbt.get_int("z")) else {
+            return;
+        };
+        if let Some(chunk) = self.0.get_chunk_mut(x >> 4, z >> 4) {
+            chunk.add_block_entity(nbt);
+        }
+    }
+
+    fn add_template_entity(&mut self, nbt: NbtCompound, finalize: bool) {
+        self.0
+            .get_center_chunk_mut()
+            .add_template_entity(nbt, finalize);
+    }
+
+    fn get_height(&self, heightmap: HeightMap, x: i32, z: i32) -> Option<i32> {
+        Some(self.0.get_top_y(&heightmap, x, z))
+    }
+}

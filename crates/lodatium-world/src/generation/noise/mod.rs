@@ -151,7 +151,7 @@ impl<'a> ChunkNoiseGenerator<'a> {
             AquiferSampler::Aquifer(WorldAquiferSampler::new(
                 section_x,
                 section_z,
-                &random_config.aquifer_random_deriver,
+                random_config,
                 generation_shape.min_y,
                 generation_shape.height,
                 level_sampler,

@@ -1,3 +1,4 @@
+use crate::generation::datapack_features::climate_biome;
 use crate::generation::proto_chunk::GenerationCache;
 use crate::lighting::engine::{BlockLightProvider, LightProvider};
 use lodatium_data::block_properties::{
@@ -35,7 +36,7 @@ impl FreezeTopLayerFeature {
                 let below = GenerationCache::get_block_state(chunk, &below_vec);
                 let below_block = below.to_block_id();
 
-                let biome = chunk.get_biome_for_terrain_gen(x, y, z);
+                let biome = climate_biome(chunk, BlockPos::new(x, y, z));
 
                 // Freeze check
                 if biome.weather.base_temperature() <= 0.15 && below_block == BlockId::WATER {

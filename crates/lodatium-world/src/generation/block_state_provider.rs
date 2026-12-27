@@ -1,4 +1,4 @@
-use lodatium_data::{Block, BlockState};
+use lodatium_data::{Block, BlockDirection, BlockState};
 use lodatium_util::{
     DoublePerlinNoiseParametersCodec,
     math::{
@@ -24,6 +24,8 @@ pub enum BlockStateProvider {
     Pillar(PillarBlockStateProvider),
     RandomizedInt(RandomizedIntBlockStateProvider),
     Rule(RuleBasedBlockStateProvider),
+    RandomBlock(Vec<&'static BlockState>),
+    Rotated(RotatedBlockStateProvider),
 }
 
 impl BlockStateProvider {
@@ -41,6 +43,14 @@ impl BlockStateProvider {
             Self::Pillar(provider) => Some(provider.get_with_random(random, pos)),
             Self::RandomizedInt(provider) => provider.get_for_bonemeal(random, pos),
             Self::Rule(_) => None,
+            Self::RandomBlock(states) => random_state(states, random),
+            Self::Rotated(provider) => {
+                let direction = provider.direction(random);
+                provider
+                    .source
+                    .get_for_bonemeal(random, pos)
+                    .map(|state| rotated(state, direction))
+            }
         }
     }
 
@@ -58,6 +68,14 @@ impl BlockStateProvider {
             Self::DualNoise(provider) => provider.get(pos),
             Self::Pillar(provider) => provider.get_with_random(random, pos),
             Self::RandomizedInt(provider) => provider.get_state_for_world(world, random, pos),
+            Self::RandomBlock(states) => {
+                random_state(states, random).unwrap_or_else(|| world.get_block_state(&pos))
+            }
+            Self::Rotated(provider) => {
+                let direction = provider.direction(random);
+                let state = provider.source.get_state_for_world(world, random, pos);
+                rotated(state, direction)
+            }
             Self::Rule(provider) => {
                 for rule in &provider.rules {
                     if rule.if_true.test_world(world, None, &pos) {
@@ -88,6 +106,13 @@ impl BlockStateProvider {
             Self::Pillar(provider) => provider.get_with_random(random, pos),
             Self::RandomizedInt(provider) => provider.get(random, pos, chunk, block_registry),
             Self::Rule(provider) => provider.get(block_registry, chunk, random, pos),
+            Self::RandomBlock(states) => random_state(states, random)
+                .unwrap_or_else(|| GenerationCache::get_block_state(chunk, &pos.0).to_state()),
+            Self::Rotated(provider) => {
+                let direction = provider.direction(random);
+                let state = provider.source.get(random, pos, chunk, block_registry);
+                rotated(state, direction)
+            }
         }
     }
 
@@ -113,6 +138,7 @@ impl BlockStateProvider {
     ) -> Option<&'static BlockState> {
         match self {
             Self::Rule(provider) => provider.get_optional(block_registry, chunk, random, pos),
+            Self::RandomBlock(states) => random_state(states, random),
             _ => Some(self.get(random, pos, chunk, block_registry)),
         }
     }
@@ -239,40 +265,60 @@ impl PillarBlockStateProvider {
         random: &mut RandomGenerator,
         _pos: BlockPos,
     ) -> &'static BlockState {
-        use lodatium_data::block_properties::{Axis, Facing};
-        let (axis, facing) = match random.next_bounded_i32(6) {
-            0 => (Axis::Y, Facing::Down),
-            1 => (Axis::Y, Facing::Up),
-            2 => (Axis::Z, Facing::North),
-            3 => (Axis::Z, Facing::South),
-            4 => (Axis::X, Facing::West),
-            _ => (Axis::X, Facing::East),
-        };
-        let block = Block::from_id(self.state.id.to_block_id());
-        if let Some(props_source) = block.properties(self.state.id) {
-            let mut prop_list = props_source.to_props();
-            let mut modified = false;
-            for p in &mut prop_list {
-                match p {
-                    lodatium_data::Property::Axis(a) => {
-                        *a = axis;
-                        modified = true;
-                    }
-                    lodatium_data::Property::Facing(f) => {
-                        *f = facing;
-                        modified = true;
-                    }
-                    _ => {}
+        rotated(self.state, random_direction(random))
+    }
+}
+
+/// `minecraft:rotated`: points the source state along a fixed or random direction.
+pub struct RotatedBlockStateProvider {
+    pub source: Box<BlockStateProvider>,
+    pub direction: Option<BlockDirection>,
+}
+
+impl RotatedBlockStateProvider {
+    fn direction(&self, random: &mut RandomGenerator) -> BlockDirection {
+        self.direction.unwrap_or_else(|| random_direction(random))
+    }
+}
+
+/// `None` for an empty set, which draws nothing.
+fn random_state(
+    states: &[&'static BlockState],
+    random: &mut RandomGenerator,
+) -> Option<&'static BlockState> {
+    (!states.is_empty()).then(|| states[random.next_bounded_i32(states.len() as i32) as usize])
+}
+
+fn random_direction(random: &mut RandomGenerator) -> BlockDirection {
+    BlockDirection::all()[random.next_bounded_i32(6) as usize]
+}
+
+/// Sets `axis` and `facing` where the block has them.
+fn rotated(state: &'static BlockState, direction: BlockDirection) -> &'static BlockState {
+    let block = Block::from_id(state.id.to_block_id());
+    if let Some(props_source) = block.properties(state.id) {
+        let mut prop_list = props_source.to_props();
+        let mut modified = false;
+        for p in &mut prop_list {
+            match p {
+                lodatium_data::Property::Axis(a) => {
+                    *a = direction.to_axis();
+                    modified = true;
                 }
-            }
-            if modified {
-                let new_props_obj = block.from_properties(prop_list.as_slice());
-                let new_state_id = new_props_obj.to_state_id(block);
-                return BlockState::from_id(new_state_id);
+                lodatium_data::Property::Facing(f) => {
+                    *f = direction.to_facing();
+                    modified = true;
+                }
+                _ => {}
             }
         }
-        self.state
+        if modified {
+            let new_props_obj = block.from_properties(prop_list.as_slice());
+            let new_state_id = new_props_obj.to_state_id(block);
+            return BlockState::from_id(new_state_id);
+        }
     }
+    state
 }
 
 pub struct DualNoiseBlockStateProvider {

@@ -20,10 +20,22 @@ impl CoralTreeFeature {
         pos: BlockPos,
     ) -> bool {
         let block = CoralFeature::get_random_tag_entry(tag::Block::MINECRAFT_CORAL_BLOCKS, random);
+        Self::grow(chunk, random, pos, |chunk, random, pos| {
+            CoralFeature::generate_coral_piece(chunk, block_registry, random, block, pos)
+        })
+    }
+
+    /// The tree shape, with `place` putting down each piece.
+    pub fn grow<T: GenerationCache>(
+        chunk: &mut T,
+        random: &mut RandomGenerator,
+        pos: BlockPos,
+        mut place: impl FnMut(&mut T, &mut RandomGenerator, BlockPos) -> bool,
+    ) -> bool {
         let mut cur_pos = pos;
         let trunk_height = random.next_bounded_i32(3) + 1;
         for _ in 0..trunk_height {
-            if !CoralFeature::generate_coral_piece(chunk, block_registry, random, block, cur_pos) {
+            if !place(chunk, random, cur_pos) {
                 return true;
             }
             cur_pos = cur_pos.up();
@@ -48,13 +60,7 @@ impl CoralTreeFeature {
             let mut segment_length = 0;
 
             for j in 0..branch_height {
-                if !CoralFeature::generate_coral_piece(
-                    chunk,
-                    block_registry,
-                    random,
-                    block,
-                    branch_pos,
-                ) {
+                if !place(chunk, random, branch_pos) {
                     break;
                 }
                 segment_length += 1;

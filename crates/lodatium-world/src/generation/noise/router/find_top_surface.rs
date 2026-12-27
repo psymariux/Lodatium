@@ -132,7 +132,7 @@ impl FindTopSurface {
         let cell_height = self.data.cell_height;
         let lower_bound = self.data.lower_bound;
 
-        let top_y = (upper / cell_height as f32).floor() as i32 * cell_height;
+        let top_y = ((upper / cell_height as f32).floor() as i32).wrapping_mul(cell_height);
 
         if top_y <= lower_bound {
             return lower_bound as f32;
@@ -148,7 +148,7 @@ impl FindTopSurface {
             if density > 0.0 {
                 return y as f32;
             }
-            y -= cell_height;
+            y = y.wrapping_sub(cell_height);
         }
 
         lower_bound as f32

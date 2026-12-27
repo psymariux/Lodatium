@@ -1758,8 +1758,9 @@ impl DatapackManager {
 
         // Strip the caller's `command_result_taker` while running inner commands so individual
         // lines don't overwrite the caller's `/execute store` callback (only the function's own
-        // final result or `/return` value is reported back to the caller).
-        let inner_source = Box::new(source.clone().with_command_result_taker(
+        // final result or `/return` value is reported back to the caller). Every vanilla caller
+        // also suppresses the output of the commands inside.
+        let inner_source = Box::new(source.clone().with_silent().with_command_result_taker(
             crate::command::context::command_source::ResultValueTaker::new(),
         ));
         Ok((instantiated, inner_source))
@@ -2634,9 +2635,33 @@ fn build_worldgen_snapshot_from_packs(
                 "json",
             );
             filter_map_entries(
+                &mut snap.material_rules,
+                &pack.filters,
+                "worldgen/material_rule",
+                "json",
+            );
+            filter_map_entries(
+                &mut snap.material_conditions,
+                &pack.filters,
+                "worldgen/material_condition",
+                "json",
+            );
+            filter_map_entries(
                 &mut snap.configured_features,
                 &pack.filters,
                 "worldgen/configured_feature",
+                "json",
+            );
+            filter_map_entries(
+                &mut snap.configured_features,
+                &pack.filters,
+                "worldgen/feature",
+                "json",
+            );
+            filter_map_entries(
+                &mut snap.block_state_providers,
+                &pack.filters,
+                "worldgen/block_state_provider",
                 "json",
             );
             filter_map_entries(
@@ -2700,6 +2725,11 @@ fn build_worldgen_snapshot_from_packs(
                 );
                 collect_worldgen_json_dir(
                     &ns,
+                    &wg_dir.join("material_condition"),
+                    &mut snap.material_conditions,
+                );
+                collect_worldgen_json_dir(
+                    &ns,
                     &wg_dir.join("configured_feature"),
                     &mut snap.configured_features,
                 );
@@ -2713,6 +2743,11 @@ fn build_worldgen_snapshot_from_packs(
                     &wg_dir.join("placed_feature"),
                     &mut snap.placed_features,
                 );
+                collect_worldgen_json_dir(
+                    &ns,
+                    &wg_dir.join("block_state_provider"),
+                    &mut snap.block_state_providers,
+                );
                 collect_worldgen_json_dir(&ns, &wg_dir.join("structure"), &mut snap.structures);
                 collect_worldgen_json_dir(
                     &ns,
@@ -2723,29 +2758,30 @@ fn build_worldgen_snapshot_from_packs(
         }
     }
 
-    // When any datapack provides custom density functions, noise settings, noises, or material
-    // rules, backfill missing vanilla `minecraft:` density functions and noise definitions so
-    // references like `minecraft:shift_x` or `minecraft:overworld/temperature` resolve cleanly.
+    // When any datapack changes terrain data, backfill the vanilla entries it builds on, so
+    // references like `minecraft:shift_x` or `minecraft:on_floor` resolve.
     if (!snap.density_functions.is_empty()
         || !noise_settings_jsons.is_empty()
         || !noise_jsons.is_empty()
-        || !snap.material_rules.is_empty())
+        || !snap.material_rules.is_empty()
+        || !snap.material_conditions.is_empty())
         && let Some(vanilla_wg) = vanilla_worldgen_dir()
     {
-        let mut vanilla_noises = HashMap::new();
-        collect_worldgen_json_dir("minecraft", &vanilla_wg.join("noise"), &mut vanilla_noises);
-        for (id, val) in vanilla_noises {
-            noise_jsons.entry(id).or_insert(val);
-        }
-        let mut vanilla_dfs = HashMap::new();
-        collect_worldgen_json_dir(
-            "minecraft",
-            &vanilla_wg.join("density_function"),
-            &mut vanilla_dfs,
-        );
-        for (id, val) in vanilla_dfs {
-            snap.density_functions.entry(id).or_insert(val);
-        }
+        let backfill = |registry: &str, entries: &mut HashMap<String, serde_json::Value>| {
+            let mut vanilla = HashMap::new();
+            collect_worldgen_json_dir("minecraft", &vanilla_wg.join(registry), &mut vanilla);
+            for pack in loaded_packs {
+                let directory = format!("worldgen/{registry}");
+                filter_map_entries(&mut vanilla, &pack.filters, &directory, "json");
+            }
+            for (id, val) in vanilla {
+                entries.entry(id).or_insert(val);
+            }
+        };
+        backfill("noise", &mut noise_jsons);
+        backfill("density_function", &mut snap.density_functions);
+        backfill("material_rule", &mut snap.material_rules);
+        backfill("material_condition", &mut snap.material_conditions);
     }
 
     for (id, val) in biome_jsons {
@@ -5567,6 +5603,71 @@ mod tests {
             )
             .expect("execute in custom datapack dimension");
 
+        server.shutdown().await;
+        lodatium_world::generation::datapack_worldgen::set_datapack_worldgen(
+            lodatium_world::generation::datapack_worldgen::DatapackWorldgenSnapshot::default(),
+        );
+    }
+
+    #[tokio::test]
+    async fn datapack_noise_settings_replace_the_overworld_terrain() {
+        use lodatium_data::Block;
+        use lodatium_data::dimension::Dimension;
+        use lodatium_util::math::vector2::Vector2;
+
+        let dir = tempfile::tempdir().unwrap();
+        let pack = dir.path().join("datapacks/terrain_pack");
+        let write = |path: &str, json: serde_json::Value| {
+            let path = pack.join(path);
+            std::fs::create_dir_all(path.parent().unwrap()).unwrap();
+            std::fs::write(path, json.to_string()).unwrap();
+        };
+        write(
+            "pack.mcmeta",
+            serde_json::json!({
+                "pack": {"description": "Terrain", "min_format": 129, "max_format": 129}
+            }),
+        );
+        let vanilla = super::vanilla_worldgen_dir().unwrap();
+        let mut settings: serde_json::Value = serde_json::from_slice(
+            &std::fs::read(vanilla.join("noise_settings/overworld.json")).unwrap(),
+        )
+        .unwrap();
+        settings["sea_level"] = 80.into();
+        settings["material_rule"] = "test:ground".into();
+        settings["noise_router"]["final_density"] = serde_json::json!({
+            "type": "gradient", "axis": "y", "from_coordinate": 100, "from_value": 1.0,
+            "to_coordinate": 300, "to_value": -1.0
+        });
+        write(
+            "data/minecraft/worldgen/noise_settings/overworld.json",
+            settings,
+        );
+        // The condition is vanilla's own and only resolves when it is backfilled.
+        write(
+            "data/test/worldgen/material_rule/ground.json",
+            serde_json::json!({"type": "sequence", "sequence": [
+                {
+                    "type": "condition",
+                    "if_true": "on_floor",
+                    "then_run": {"type": "block", "result_state": "minecraft:calcite"}
+                },
+                {"type": "block", "result_state": {"id": "minecraft:deepslate"}}
+            ]}),
+        );
+
+        let _lock = SERVER_TEST_LOCK.lock().await;
+        let server = test_server(dir.path()).await;
+        let overworld = server.get_world_from_dimension(&Dimension::OVERWORLD);
+        assert_eq!(overworld.sea_level, 80);
+        overworld
+            .level
+            .get_or_fetch_chunk(Vector2::new(0, 0), |chunk| {
+                let block = |y: i32| chunk.section.get_block_absolute_y(0, y, 0);
+                assert_eq!(block(150), Some(Block::DEEPSLATE.default_state.id));
+                assert_eq!(block(199), Some(Block::CALCITE.default_state.id));
+            })
+            .await;
         server.shutdown().await;
         lodatium_world::generation::datapack_worldgen::set_datapack_worldgen(
             lodatium_world::generation::datapack_worldgen::DatapackWorldgenSnapshot::default(),

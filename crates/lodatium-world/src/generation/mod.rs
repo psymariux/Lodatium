@@ -5,6 +5,8 @@ pub mod blender;
 pub mod block_predicate;
 pub mod block_state_provider;
 pub mod carver;
+mod datapack_features;
+pub mod datapack_router;
 pub mod datapack_worldgen;
 pub mod feature;
 mod feature_order;
@@ -22,7 +24,11 @@ mod surface;
 use generator::VanillaGenerator;
 use lodatium_data::dimension::Dimension;
 use lodatium_util::{
-    random::xoroshiro128::{Xoroshiro, XoroshiroSplitter},
+    random::{
+        RandomDeriver, RandomDeriverImpl, RandomImpl,
+        legacy_rand::LegacyRand,
+        xoroshiro128::{Xoroshiro, XoroshiroSplitter},
+    },
     world_seed::Seed,
 };
 
@@ -114,20 +120,15 @@ pub fn get_world_gen_with_datapack_settings(
                 format!("inline:{}", dimension.minecraft_name),
                 val,
             )
-            .map(|settings| (settings, true))
         }
         Some(crate::world_info::GeneratorSettings::Reference(id))
             if datapack_worldgen::has_datapack_worldgen() =>
         {
-            let snap = datapack_worldgen::datapack_worldgen();
-            let is_vanilla_preset =
-                lodatium_data::noise_settings::NoiseSettings::from_name(id).is_some();
-            snap.get_noise_settings(id)
+            datapack_worldgen::datapack_worldgen()
+                .get_noise_settings(id)
                 .cloned()
-                .map(|settings| (settings, !is_vanilla_preset))
         }
         None if datapack_worldgen::has_datapack_worldgen() => {
-            let snap = datapack_worldgen::datapack_worldgen();
             let key = if dimension == Dimension::THE_NETHER {
                 "minecraft:nether"
             } else if dimension == Dimension::THE_END {
@@ -135,74 +136,58 @@ pub fn get_world_gen_with_datapack_settings(
             } else {
                 "minecraft:overworld"
             };
-            snap.get_noise_settings(key)
+            datapack_worldgen::datapack_worldgen()
+                .get_noise_settings(key)
                 .cloned()
-                .map(|settings| (settings, false))
         }
         _ => None,
     };
 
-    let climate_router = custom_noise_settings.as_ref().and_then(|(dp_settings, _)| {
-        let router = dp_settings.noise_router.as_ref()?;
-        let snap = datapack_worldgen::datapack_worldgen();
-        datapack_worldgen::CompiledClimateRouter::compile(
-            router,
-            &snap,
-            seed.0,
-            dp_settings.legacy_random_source,
-        )
-        .map(std::sync::Arc::new)
-    });
-
-    let vanilla = std::sync::Arc::new(VanillaGenerator::new_with_datapack_climate(
-        seed,
-        dimension.clone(),
-        settings_name,
-        biome_source,
-        structure_overrides,
-        climate_router,
-    ));
-
-    if let Some((dp_settings, use_custom_noise)) = custom_noise_settings {
-        let snap = datapack_worldgen::datapack_worldgen();
-        let has_custom_surface = dp_settings.surface_rule.is_some();
-        let has_custom_density = use_custom_noise
-            && dp_settings
-                .noise_router
-                .as_ref()
-                .and_then(|r| r.get("final_density"))
-                .is_some();
-        if has_custom_density || has_custom_surface {
-            let dp_gen = std::sync::Arc::new(datapack_worldgen::DatapackNoiseGenerator::new(
-                seed,
-                dimension,
-                dp_settings,
-                vanilla.biome_supplier.clone(),
-                snap,
-            ));
-            let phases = generator::GeneratorPhases {
-                biomes: generator::PhaseMode::Vanilla,
-                noise: if has_custom_density {
-                    generator::PhaseMode::Custom
-                } else {
-                    generator::PhaseMode::Vanilla
-                },
-                surface: if has_custom_surface {
-                    generator::PhaseMode::Custom
-                } else {
-                    generator::PhaseMode::Vanilla
-                },
-                carvers: generator::PhaseMode::Vanilla,
-                features: generator::PhaseMode::Vanilla,
-                vanilla_structures: true,
-            };
-            return Box::new(generator::WorldGenerator::Hybrid(Box::new(
-                generator::HybridChunkGenerator::new(Some(vanilla), Some(dp_gen), phases),
-            )));
+    if let Some(settings) = custom_noise_settings {
+        let snapshot = datapack_worldgen::datapack_worldgen();
+        match VanillaGenerator::new_with_datapack_settings(
+            seed,
+            dimension.clone(),
+            &settings,
+            &snapshot,
+            biome_source,
+            structure_overrides,
+        ) {
+            Ok(terrain) => {
+                let terrain = std::sync::Arc::new(terrain);
+                let base = datapack_worldgen::DatapackNoiseGenerator::from_terrain(
+                    settings,
+                    terrain.clone(),
+                    snapshot,
+                );
+                // Every phase runs on the compiled generator, so structures, carvers and
+                // `/locate` read the same terrain.
+                return Box::new(generator::WorldGenerator::Hybrid(Box::new(
+                    generator::HybridChunkGenerator::new(
+                        Some(terrain),
+                        Some(std::sync::Arc::new(base)),
+                        generator::GeneratorPhases::default(),
+                    ),
+                )));
+            }
+            Err(error) => {
+                tracing::warn!(
+                    "Using vanilla terrain for {}: {error}",
+                    dimension.minecraft_name
+                );
+            }
         }
     }
 
-    Box::new(generator::WorldGenerator::Noise(vanilla))
+    Box::new(generator::WorldGenerator::Noise(std::sync::Arc::new(
+        VanillaGenerator::new_with_all_settings(
+            seed,
+            dimension,
+            settings_name,
+            biome_source,
+            structure_overrides,
+        ),
+    )))
 }
 
 pub struct GlobalRandomConfig {
@@ -210,6 +195,8 @@ pub struct GlobalRandomConfig {
     pub legacy_random_source: bool,
     pub base_random_deriver: XoroshiroSplitter,
     aquifer_random_deriver: XoroshiroSplitter,
+    /// Replaces `aquifer_random_deriver` for datapack settings that use the legacy random.
+    legacy_aquifer_deriver: Option<RandomDeriver>,
     pub ore_random_deriver: XoroshiroSplitter,
 }
 
@@ -227,8 +214,32 @@ impl GlobalRandomConfig {
             legacy_random_source,
             base_random_deriver: random_deriver,
             aquifer_random_deriver: aquifer_deriver,
+            legacy_aquifer_deriver: legacy_random_source
+                .then(|| Self::named_deriver(seed, true, "minecraft:aquifer")),
             ore_random_deriver: ore_deriver,
         }
+    }
+
+    /// Java `RandomState.random`, in the source the settings ask for.
+    #[must_use]
+    pub fn positional_deriver(&self) -> RandomDeriver {
+        Self::root_deriver(self.seed, self.legacy_random_source)
+    }
+
+    fn root_deriver(seed: u64, legacy_random_source: bool) -> RandomDeriver {
+        if legacy_random_source {
+            LegacyRand::from_seed(seed).next_splitter()
+        } else {
+            RandomDeriver::Xoroshiro(Xoroshiro::from_seed(seed).next_splitter())
+        }
+    }
+
+    /// Java `RandomState.getOrCreateRandomFactory`.
+    #[must_use]
+    pub fn named_deriver(seed: u64, legacy_random_source: bool, name: &str) -> RandomDeriver {
+        Self::root_deriver(seed, legacy_random_source)
+            .split_string(name)
+            .next_splitter()
     }
 
     #[must_use]

@@ -1,8 +1,10 @@
 use lodatium_data::tag::Taggable;
-use lodatium_data::{Block, BlockState, block_properties::BrownMushroomBlockLikeProperties, tag};
+use lodatium_data::{Block, block_properties::BrownMushroomBlockLikeProperties, tag};
 use lodatium_util::{math::position::BlockPos, random::RandomGenerator};
 
-use super::huge_brown_mushroom::place_mushroom_block;
+use super::huge_brown_mushroom::{
+    ConfiguredMushroom, mushroom_cap_state, place_mushroom_block, place_mushroom_stem,
+};
 use crate::generation::proto_chunk::GenerationCache;
 
 pub struct HugeRedMushroomFeature;
@@ -20,6 +22,17 @@ impl HugeRedMushroomFeature {
         random: &mut RandomGenerator,
         pos: BlockPos,
     ) -> bool {
+        Self::grow(None, chunk, min_y, height, random, pos)
+    }
+
+    pub fn grow<T: GenerationCache>(
+        configured: ConfiguredMushroom<'_>,
+        chunk: &mut T,
+        min_y: i8,
+        height: u16,
+        random: &mut RandomGenerator,
+        pos: BlockPos,
+    ) -> bool {
         let tree_height = super::huge_brown_mushroom::mushroom_tree_height(random);
 
         let min_y = i32::from(min_y);
@@ -28,14 +41,24 @@ impl HugeRedMushroomFeature {
             return false;
         }
 
-        let below_block = chunk.get_block(&pos.down());
-        if !below_block.has_tag(&tag::Block::MINECRAFT_HUGE_RED_MUSHROOM_CAN_PLACE_ON) {
+        let can_place = configured.map_or_else(
+            || {
+                chunk
+                    .get_block(&pos.down())
+                    .has_tag(&tag::Block::MINECRAFT_HUGE_RED_MUSHROOM_CAN_PLACE_ON)
+            },
+            |(config, block_registry)| config.can_place_on.test(block_registry, chunk, &pos.down()),
+        );
+        if !can_place {
             return false;
         }
+        let foliage_radius =
+            configured.map_or(Self::FOLIAGE_RADIUS, |(config, _)| config.foliage_radius);
 
         for dy in 0..=tree_height {
-            let radius = if (dy < tree_height && dy >= tree_height - 3) || dy == tree_height {
-                Self::FOLIAGE_RADIUS
+            // Vanilla's red mushroom only asks for a free column.
+            let radius = if configured.is_none() && dy >= tree_height - 3 {
+                foliage_radius
             } else {
                 0
             };
@@ -50,7 +73,7 @@ impl HugeRedMushroomFeature {
             }
         }
 
-        let radius = Self::FOLIAGE_RADIUS;
+        let radius = foliage_radius;
         for i in (tree_height - 3)..=tree_height {
             let j = if i < tree_height { radius } else { radius - 1 };
             let k = radius - 2;
@@ -72,26 +95,22 @@ impl HugeRedMushroomFeature {
                         north: m < -k,
                         south: m > k,
                     };
-                    let state_id = props.to_state_id(&Block::RED_MUSHROOM_BLOCK);
+                    let state = mushroom_cap_state(
+                        configured,
+                        chunk,
+                        random,
+                        pos,
+                        &Block::RED_MUSHROOM_BLOCK,
+                        props,
+                        true,
+                    );
                     let cap_pos = BlockPos::new(pos.0.x + l, pos.0.y + i, pos.0.z + m);
-                    place_mushroom_block(chunk, &cap_pos, BlockState::from_id(state_id));
+                    place_mushroom_block(chunk, &cap_pos, state);
                 }
             }
         }
 
-        let stem_props = BrownMushroomBlockLikeProperties {
-            up: false,
-            down: false,
-            north: true,
-            east: true,
-            south: true,
-            west: true,
-        };
-        let stem_state = BlockState::from_id(stem_props.to_state_id(&Block::MUSHROOM_STEM));
-        for i in 0..tree_height {
-            let stem_pos = BlockPos::new(pos.0.x, pos.0.y + i, pos.0.z);
-            place_mushroom_block(chunk, &stem_pos, stem_state);
-        }
+        place_mushroom_stem(configured, chunk, random, pos, tree_height);
 
         true
     }

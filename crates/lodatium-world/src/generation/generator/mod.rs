@@ -7,10 +7,17 @@ use lodatium_data::noise_settings::NoiseSettings;
 
 use super::noise::router::proto_noise_router::ProtoNoiseRouters;
 use crate::biome::BiomeSupplier;
+use crate::generation::datapack_router::{
+    CompileError, CompiledTerrain, DatapackTerrain, biome_table,
+};
+use crate::generation::datapack_worldgen::{
+    DatapackNoiseSettings, DatapackWorldgenSnapshot, datapack_worldgen, has_datapack_worldgen,
+};
 use crate::generation::proto_chunk::TerrainCache;
 use crate::generation::structure::height_sampler::NoiseHeightSampler;
 use crate::generation::structure::placement::StructureStartCache;
 use crate::generation::structure::structures::HeightSampler;
+use crate::generation::surface::{BiomeTable, VANILLA_BIOMES};
 use crate::generation::{GlobalRandomConfig, Seed};
 
 mod base_structure_terrain;
@@ -864,6 +871,15 @@ impl WorldGenerator {
         }
     }
 
+    /// Noise settings of this world, which a datapack may have replaced.
+    #[must_use]
+    pub fn noise_settings(&self) -> &'static NoiseSettings {
+        self.vanilla().map_or_else(
+            || NoiseSettings::from_dimension(self.dimension()),
+            |generator| generator.settings,
+        )
+    }
+
     #[must_use]
     pub fn find_spawn_position(&self) -> lodatium_util::math::position::BlockPos {
         match self {
@@ -899,6 +915,21 @@ pub struct VanillaGenerator {
     pub enabled_structure_sets: FxHashSet<usize>,
     pub uniform_carvers: Option<&'static [&'static lodatium_data::carver::CarverConfig]>,
     pub possible_biomes: FxHashSet<u16>,
+    /// Biomes by raw id, including the ones datapacks add.
+    pub biomes: &'static BiomeTable,
+    /// What compiled datapack settings carry beyond the generated types.
+    pub(crate) datapack: Option<Box<DatapackTerrain>>,
+}
+
+/// The parts of a generator that come from its noise settings.
+struct TerrainSource {
+    random_config: GlobalRandomConfig,
+    base_router: ProtoNoiseRouters,
+    settings: &'static NoiseSettings,
+    surface_rule: &'static MaterialRule,
+    terrain_cache: TerrainCache,
+    biomes: &'static BiomeTable,
+    datapack: Option<Box<DatapackTerrain>>,
 }
 
 impl VanillaGenerator {
@@ -953,6 +984,9 @@ impl VanillaGenerator {
 
     #[must_use]
     pub fn find_spawn_position(&self) -> lodatium_util::math::position::BlockPos {
+        if let Some(datapack) = &self.datapack {
+            return datapack.find_spawn_position();
+        }
         if self.settings.spawn_target.is_empty() {
             return lodatium_util::math::position::BlockPos::ZERO;
         }
@@ -1016,10 +1050,81 @@ impl VanillaGenerator {
         let base = settings_name
             .and_then(BaseNoiseRouters::from_name)
             .unwrap_or_else(|| BaseNoiseRouters::from_dimension(&dimension));
-        let terrain_cache = TerrainCache::from_random(&random_config);
+        let terrain = TerrainSource {
+            terrain_cache: TerrainCache::from_random(&random_config),
+            base_router: ProtoNoiseRouters::generate(base, &random_config),
+            random_config,
+            settings,
+            surface_rule,
+            biomes: if has_datapack_worldgen() {
+                biome_table(&datapack_worldgen())
+            } else {
+                &VANILLA_BIOMES
+            },
+            datapack: None,
+        };
+        Self::build(
+            seed,
+            dimension,
+            biome_supplier,
+            structure_overrides,
+            terrain,
+        )
+    }
 
+    /// Builds the generator of datapack noise settings, or explains why they cannot be used.
+    pub fn new_with_datapack_settings(
+        seed: Seed,
+        dimension: Dimension,
+        noise_settings: &DatapackNoiseSettings,
+        snapshot: &DatapackWorldgenSnapshot,
+        biome_source: Option<&crate::world_info::BiomeSource>,
+        structure_overrides: Option<&[String]>,
+    ) -> Result<Self, CompileError> {
+        let biomes = biome_table(snapshot);
+        let compiled = CompiledTerrain::compile(noise_settings, snapshot, &dimension, biomes)?;
+        let settings = compiled.settings;
+        let surface_rule = compiled.material_rule;
+        let random_config = GlobalRandomConfig::new(seed.0, settings.legacy_random_source);
+        let terrain_cache = TerrainCache::from_datapack(&random_config, &compiled);
+        let (base_router, datapack) = compiled.seed(&random_config);
+        let biome_supplier =
+            crate::biome::ActiveBiomeSupplier::from_biome_source(biome_source, &dimension);
+        let terrain = TerrainSource {
+            random_config,
+            base_router,
+            settings,
+            surface_rule,
+            terrain_cache,
+            biomes,
+            datapack: Some(Box::new(datapack)),
+        };
+        Ok(Self::build(
+            seed,
+            dimension,
+            biome_supplier,
+            structure_overrides,
+            terrain,
+        ))
+    }
+
+    fn build(
+        seed: Seed,
+        dimension: Dimension,
+        biome_supplier: crate::biome::ActiveBiomeSupplier,
+        structure_overrides: Option<&[String]>,
+        terrain: TerrainSource,
+    ) -> Self {
+        let TerrainSource {
+            random_config,
+            base_router,
+            settings,
+            surface_rule,
+            terrain_cache,
+            biomes,
+            datapack,
+        } = terrain;
         let default_block = settings.default_block;
-        let base_router = ProtoNoiseRouters::generate(base, &random_config);
         let biome_mixer_seed = crate::biome::hash_seed(seed.0);
 
         let mut structure_allowed_biomes = FxHashMap::default();
@@ -1032,9 +1137,9 @@ impl VanillaGenerator {
 
         let possible_biomes = biome_supplier.possible_biomes();
         let uniform_carvers = {
-            let mut iter = possible_biomes.iter().filter_map(|&id| {
-                lodatium_data::chunk::Biome::from_id(id as u8).map(|b| b.carvers)
-            });
+            let mut iter = possible_biomes
+                .iter()
+                .map(|&id| biomes[usize::from(id as u8)].carvers);
             iter.next().map_or(Some(&[][..]), |first| {
                 iter.all(|carvers| {
                     std::ptr::eq(first, carvers)
@@ -1099,6 +1204,8 @@ impl VanillaGenerator {
             enabled_structure_sets,
             uniform_carvers,
             possible_biomes,
+            biomes,
+            datapack,
         }
     }
 }

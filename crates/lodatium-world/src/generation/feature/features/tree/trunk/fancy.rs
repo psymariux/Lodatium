@@ -1,15 +1,12 @@
 use core::f32;
 
-use lodatium_data::{
-    Block, BlockState,
-    block_properties::{Axis, PaleOakWoodLikeProperties},
-};
+use lodatium_data::{BlockState, block_properties::Axis};
 use lodatium_util::{
     math::{position::BlockPos, vector3::Vector3},
     random::{RandomGenerator, RandomImpl},
 };
 
-use super::TrunkPlacer;
+use super::{TrunkPlacer, with_axis};
 use crate::generation::proto_chunk::GenerationCache;
 use crate::{
     generation::{
@@ -157,10 +154,7 @@ impl FancyTrunkPlacer {
 
                 if TreeFeature::can_replace(block.to_state(), block.to_block_id()) {
                     let axis = Self::get_log_axis(start_pos, block_pos_2.0);
-                    let block = Block::from_state_id(trunk_provider.id);
-                    let mut props = PaleOakWoodLikeProperties::from_state_id(trunk_provider.id);
-                    props.axis = axis;
-                    let state = props.to_state_id(block).to_state();
+                    let state = with_axis(trunk_provider.id, axis).to_state();
                     chunk.set_block_state(&block_pos_2.0, state);
                     logs.push(block_pos_2);
                 }

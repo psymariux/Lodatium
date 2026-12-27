@@ -5,8 +5,8 @@ use lodatium_data::{
 use lodatium_util::{
     math::vector3::Vector3,
     random::{
-        RandomImpl,
-        xoroshiro128::{Xoroshiro, XoroshiroSplitter},
+        RandomDeriver, RandomDeriverImpl, RandomGenerator, RandomImpl,
+        xoroshiro128::XoroshiroSplitter,
     },
 };
 
@@ -29,42 +29,34 @@ pub struct SurfaceTerrainBuilder {
     iceberg_pillar_noise: DoublePerlinNoiseSampler,
     iceberg_pillar_roof_noise: DoublePerlinNoiseSampler,
     iceberg_surface_noise: DoublePerlinNoiseSampler,
+    /// Iceberg random of datapack settings that use the legacy random.
+    legacy_random: Option<RandomDeriver>,
 }
 
 impl SurfaceTerrainBuilder {
     pub fn new(random_deriver: &XoroshiroSplitter) -> Self {
+        Self::with_noises(
+            random_deriver.split_string("minecraft:clay_bands"),
+            None,
+            |noise| DoublePerlinNoiseBuilder::get_noise_sampler_for_id(random_deriver, noise),
+        )
+    }
+
+    pub fn with_noises(
+        bands_random: impl RandomImpl,
+        legacy_random: Option<RandomDeriver>,
+        sampler: impl Fn(&DoublePerlinNoiseParameters) -> DoublePerlinNoiseSampler,
+    ) -> Self {
         Self {
-            terracotta_bands: Self::create_terracotta_bands(
-                random_deriver.split_string("minecraft:clay_bands"),
-            ),
-            terracotta_bands_offset_noise: DoublePerlinNoiseBuilder::get_noise_sampler_for_id(
-                random_deriver,
-                &DoublePerlinNoiseParameters::CLAY_BANDS_OFFSET,
-            ),
-            badlands_pillar_noise: DoublePerlinNoiseBuilder::get_noise_sampler_for_id(
-                random_deriver,
-                &DoublePerlinNoiseParameters::BADLANDS_PILLAR,
-            ),
-            badlands_surface_noise: DoublePerlinNoiseBuilder::get_noise_sampler_for_id(
-                random_deriver,
-                &DoublePerlinNoiseParameters::BADLANDS_SURFACE,
-            ),
-            badlands_pillar_roof_noise: DoublePerlinNoiseBuilder::get_noise_sampler_for_id(
-                random_deriver,
-                &DoublePerlinNoiseParameters::BADLANDS_PILLAR_ROOF,
-            ),
-            iceberg_pillar_noise: DoublePerlinNoiseBuilder::get_noise_sampler_for_id(
-                random_deriver,
-                &DoublePerlinNoiseParameters::ICEBERG_PILLAR,
-            ),
-            iceberg_pillar_roof_noise: DoublePerlinNoiseBuilder::get_noise_sampler_for_id(
-                random_deriver,
-                &DoublePerlinNoiseParameters::ICEBERG_PILLAR_ROOF,
-            ),
-            iceberg_surface_noise: DoublePerlinNoiseBuilder::get_noise_sampler_for_id(
-                random_deriver,
-                &DoublePerlinNoiseParameters::ICEBERG_SURFACE,
-            ),
+            legacy_random,
+            terracotta_bands: Self::create_terracotta_bands(bands_random),
+            terracotta_bands_offset_noise: sampler(&DoublePerlinNoiseParameters::CLAY_BANDS_OFFSET),
+            badlands_pillar_noise: sampler(&DoublePerlinNoiseParameters::BADLANDS_PILLAR),
+            badlands_surface_noise: sampler(&DoublePerlinNoiseParameters::BADLANDS_SURFACE),
+            badlands_pillar_roof_noise: sampler(&DoublePerlinNoiseParameters::BADLANDS_PILLAR_ROOF),
+            iceberg_pillar_noise: sampler(&DoublePerlinNoiseParameters::ICEBERG_PILLAR),
+            iceberg_pillar_roof_noise: sampler(&DoublePerlinNoiseParameters::ICEBERG_PILLAR_ROOF),
+            iceberg_surface_noise: sampler(&DoublePerlinNoiseParameters::ICEBERG_SURFACE),
         }
     }
 
@@ -76,7 +68,7 @@ impl SurfaceTerrainBuilder {
     const LIGHT_GRAY_TERRACOTTA: BlockStateId = Block::LIGHT_GRAY_TERRACOTTA.default_state.id;
     const TERRACOTTA: BlockStateId = Block::TERRACOTTA.default_state.id;
 
-    fn create_terracotta_bands(mut random: Xoroshiro) -> Box<[BlockStateId]> {
+    fn create_terracotta_bands(mut random: impl RandomImpl) -> Box<[BlockStateId]> {
         let mut block_states = [Self::TERRACOTTA; 192];
 
         let mut i = 0;
@@ -116,7 +108,7 @@ impl SurfaceTerrainBuilder {
     }
 
     fn add_terracotta_bands(
-        random: &mut Xoroshiro,
+        random: &mut impl RandomImpl,
         terracotta_bands: &mut [BlockStateId],
         min_band_size: i32,
         state: BlockStateId,
@@ -248,7 +240,10 @@ impl SurfaceTerrainBuilder {
                 (0, 0)
             };
 
-            let mut rand = random_deriver.split_pos(x, 0, z);
+            let mut rand = self.legacy_random.as_ref().map_or_else(
+                || RandomGenerator::Xoroshiro(random_deriver.split_pos(x, 0, z)),
+                |legacy| legacy.split_pos(x, 0, z),
+            );
             let snow_block_count = 2 + rand.next_bounded_i32(4);
             let snow_bottom = sea_level + 18 + rand.next_bounded_i32(10);
             let mut snow_blocks = 0;

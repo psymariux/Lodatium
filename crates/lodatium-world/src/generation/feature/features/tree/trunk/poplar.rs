@@ -1,10 +1,10 @@
-use lodatium_data::block_properties::{Axis, PaleOakWoodLikeProperties};
-use lodatium_data::{BlockDirection, BlockState, BlockStateId};
+use lodatium_data::block_properties::Axis;
+use lodatium_data::{BlockDirection, BlockState};
 use lodatium_util::math::int_provider::IntProvider;
 use lodatium_util::math::position::BlockPos;
 use lodatium_util::random::{RandomGenerator, RandomImpl};
 
-use super::TrunkPlacer;
+use super::{TrunkPlacer, with_axis};
 use crate::generation::block_state_provider::BlockStateProvider;
 use crate::generation::feature::features::tree::TreeNode;
 use crate::generation::proto_chunk::GenerationCache;
@@ -56,8 +56,7 @@ impl PoplarTrunkPlacer {
             for direction in directions.into_iter().take(branch_count) {
                 let offset = direction.to_offset();
                 let branch_pos = BlockPos(pos.0.add_raw(offset.x, 0, offset.z));
-                let sideways_state =
-                    Self::get_sideways_state(trunk_state.id, direction.to_axis()).to_state();
+                let sideways_state = with_axis(trunk_state.id, direction.to_axis()).to_state();
                 if TrunkPlacer::place(chunk, &branch_pos, sideways_state) {
                     logs.push(branch_pos);
                 }
@@ -92,12 +91,5 @@ impl PoplarTrunkPlacer {
             .into_iter()
             .filter(|direction| direction.to_axis() != Axis::Y)
             .collect()
-    }
-
-    fn get_sideways_state(id: BlockStateId, axis: Axis) -> BlockStateId {
-        let block = id.to_block();
-        let mut props = PaleOakWoodLikeProperties::from_state_id(id);
-        props.axis = axis;
-        props.to_state_id(block)
     }
 }

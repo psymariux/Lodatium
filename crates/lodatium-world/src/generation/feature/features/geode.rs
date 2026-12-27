@@ -3,7 +3,7 @@ use std::collections::{HashMap, HashSet};
 use lodatium_data::{Block, BlockDirection, BlockId, BlockState, BlockStateId};
 use lodatium_util::{
     math::{int_provider::IntProvider, position::BlockPos},
-    random::RandomGenerator,
+    random::{RandomGenerator, legacy_rand::LegacyRand},
 };
 
 use crate::generation::feature::features::spring_feature::BlockWrapper;
@@ -79,6 +79,19 @@ impl GeodeFeature {
         }
     }
 
+    /// Fluids around a crack flow into it.
+    fn tick_adjacent_fluids<T: GenerationCache>(chunk: &mut T, pos: BlockPos) {
+        for direction in BlockDirection::all() {
+            let adjacent = pos.offset(direction.to_offset());
+            let (fluid, state) = chunk.get_fluid_and_fluid_state(&adjacent.0);
+            if !state.is_empty
+                && let Some(owner) = chunk.get_chunk_mut(adjacent.0.x >> 4, adjacent.0.z >> 4)
+            {
+                owner.schedule_fluid_tick(adjacent.0.x, adjacent.0.y, adjacent.0.z, fluid);
+            }
+        }
+    }
+
     fn has_property(codec: &BlockStateCodec, property: lodatium_data::PropertyKey) -> bool {
         let state = codec.get_state();
         // Obtain the block corresponding to this state id
@@ -100,7 +113,13 @@ impl GeodeFeature {
     ) -> bool {
         let origin = pos;
         let num_points = self.distribution_points.get(random);
-        let noise = NormalNoise::create(random, -4, &[1.0]);
+        // Seeded from the world, so the feature random is left alone.
+        let world_seed = chunk.get_center_chunk().world_seed;
+        let noise = NormalNoise::create(
+            &mut RandomGenerator::Legacy(LegacyRand::from_seed(world_seed)),
+            -4,
+            &[1.0],
+        );
 
         // Precompute sets of raw block ids for fast lookups
         let mut invalid_raw_ids: HashSet<BlockId> = HashSet::new();
@@ -259,6 +278,7 @@ impl GeodeFeature {
                         BlockStateId::AIR.to_state(),
                         &can_replace_pred,
                     );
+                    Self::tick_adjacent_fluids(chunk, point_inside);
                 } else if dist_sum_shell >= inner_air {
                     let state =
                         self.filling_provider

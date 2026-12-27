@@ -438,6 +438,9 @@ impl GenerationCache for Cache {
         crate::lighting::engine::cache_block_light(self, pos)
     }
     fn get_biome_for_terrain_gen(&self, x: i32, y: i32, z: i32) -> &'static Biome {
+        Biome::from_id(self.get_biome_id_for_terrain_gen(x, y, z)).unwrap_or(&Biome::PLAINS)
+    }
+    fn get_biome_id_for_terrain_gen(&self, x: i32, y: i32, z: i32) -> u8 {
         let biome_pos = self.get_center_chunk().get_terrain_gen_biome_pos(x, y, z);
         let dx = (biome_pos.x >> 2) - self.x;
         let dz = (biome_pos.z >> 2) - self.z;
@@ -451,18 +454,15 @@ impl GenerationCache for Cache {
         match &self.chunks[(dx * self.size + dz) as usize] {
             Chunk::Level(data) => {
                 // Could this happen?
-                Biome::from_id(
-                    data.section
-                        .get_rough_biome_absolute_y(
-                            (biome_coords::to_block(biome_pos.x) & 15) as usize,
-                            biome_coords::to_block(biome_pos.y),
-                            (biome_coords::to_block(biome_pos.z) & 15) as usize,
-                        )
-                        .unwrap_or(0),
-                )
-                .unwrap_or(&Biome::PLAINS)
+                data.section
+                    .get_rough_biome_absolute_y(
+                        (biome_coords::to_block(biome_pos.x) & 15) as usize,
+                        biome_coords::to_block(biome_pos.y),
+                        (biome_coords::to_block(biome_pos.z) & 15) as usize,
+                    )
+                    .unwrap_or(0)
             }
-            Chunk::Proto(data) => data.get_biome(biome_pos.x, biome_pos.y, biome_pos.z),
+            Chunk::Proto(data) => data.get_biome_id(biome_pos.x, biome_pos.y, biome_pos.z),
         }
     }
 

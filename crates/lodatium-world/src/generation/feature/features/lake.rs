@@ -4,6 +4,7 @@ use lodatium_util::{
     random::{RandomGenerator, RandomImpl},
 };
 
+use crate::generation::datapack_features::climate_biome;
 use crate::generation::{
     block_predicate::BlockPredicate, block_state_provider::BlockStateProvider,
     proto_chunk::GenerationCache,
@@ -164,11 +165,7 @@ impl LakeFeature {
             for xx in 0..16 {
                 for zz in 0..16 {
                     let freeze_pos = origin.add(xx, 4, zz);
-                    let biome = chunk.get_biome_for_terrain_gen(
-                        freeze_pos.0.x,
-                        freeze_pos.0.y,
-                        freeze_pos.0.z,
-                    );
+                    let biome = climate_biome(chunk, freeze_pos);
                     if !biome.weather.warm_enough_to_rain(
                         freeze_pos.0.x,
                         freeze_pos.0.y,

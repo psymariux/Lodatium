@@ -121,18 +121,28 @@ impl SpawnFinder {
 
     #[must_use]
     pub fn new(target_climates: &[ParameterPoint], sampler: &mut impl ClimateSampler) -> Self {
+        Self::run(&mut |x, z| Self::get_spawn_position_and_fitness(target_climates, sampler, x, z))
+    }
+
+    /// Finds the spawn position for any measure of how far a column is from its target.
+    pub(crate) fn search(target_distance: &mut impl FnMut(i32, i32) -> i64) -> BlockPos {
+        Self::run(&mut |x, z| Self::with_origin_bias(target_distance(x, z), x, z))
+            .result
+            .location
+    }
+
+    fn run(candidate_at: &mut impl FnMut(i32, i32) -> SpawnFinderResult) -> Self {
         let mut finder = Self {
-            result: Self::get_spawn_position_and_fitness(target_climates, sampler, 0, 0),
+            result: candidate_at(0, 0),
         };
-        finder.radial_search(target_climates, sampler, 2048.0, 512.0);
-        finder.radial_search(target_climates, sampler, 512.0, 32.0);
+        finder.radial_search(candidate_at, 2048.0, 512.0);
+        finder.radial_search(candidate_at, 512.0, 32.0);
         finder
     }
 
     fn radial_search(
         &mut self,
-        target_climates: &[ParameterPoint],
-        sampler: &mut impl ClimateSampler,
+        candidate_at: &mut impl FnMut(i32, i32) -> SpawnFinderResult,
         max_radius: f32,
         radius_increment: f32,
     ) {
@@ -143,7 +153,7 @@ impl SpawnFinder {
         while radius <= max_radius {
             let x = search_origin.0.x + (angle.sin() * radius) as i32;
             let z = search_origin.0.z + (angle.cos() * radius) as i32;
-            let candidate = Self::get_spawn_position_and_fitness(target_climates, sampler, x, z);
+            let candidate = candidate_at(x, z);
             if candidate.fitness < self.result.fitness {
                 self.result = candidate;
             }
@@ -179,10 +189,16 @@ impl SpawnFinder {
         for point in target_climates {
             min_fitness = min_fitness.min(point.fitness(&zero_depth_target_point));
         }
+        Self::with_origin_bias(min_fitness, block_x, block_z)
+    }
 
+    const fn with_origin_bias(min_fitness: i64, block_x: i32, block_z: i32) -> SpawnFinderResult {
         let distance_bias_to_world_origin =
             (block_x as i64) * (block_x as i64) + (block_z as i64) * (block_z as i64);
-        let fitness_with_distance = min_fitness * (2048 * 2048) + distance_bias_to_world_origin;
+        // Wraps like in Java when a datapack's climate is far out of range.
+        let fitness_with_distance = min_fitness
+            .wrapping_mul(Self::MAX_RADIUS * Self::MAX_RADIUS)
+            .wrapping_add(distance_bias_to_world_origin);
 
         SpawnFinderResult {
             location: BlockPos::new(block_x, 0, block_z),

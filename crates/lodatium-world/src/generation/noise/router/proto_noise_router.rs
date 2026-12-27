@@ -21,13 +21,16 @@ use super::{
         NoiseFunctionComponentRange, PassThrough, StaticIndependentChunkNoiseFunctionComponentImpl,
         Wrapper,
         beardifier::Beardifier,
+        domain_warp::DomainWarp,
         math::{Binary, Clamp, Constant, Lerp, Linear, Rounding, Unary},
         misc::{
             ClampedYGradient, DistanceToPoint, EndIsland, Gradient, IntervalSelect, RangeChoice,
             Slice,
         },
         noise::{InterpolatedNoiseSampler, Noise, ShiftA, ShiftB, ShiftedNoise},
+        range,
         spline::SplineFunction,
+        upscale::{Upscale, UpscaleAxis},
     },
     density_volume::DensityVolume,
 };
@@ -125,6 +128,8 @@ pub enum DependentProtoNoiseFunctionComponent {
     Lerp(Lerp),
     Rounding(Rounding),
     Slice(Slice),
+    Upscale(Upscale),
+    DomainWarp(DomainWarp),
 }
 
 impl NoiseFunctionComponentRange for DependentProtoNoiseFunctionComponent {
@@ -143,6 +148,8 @@ impl NoiseFunctionComponentRange for DependentProtoNoiseFunctionComponent {
             Self::Lerp(l) => l.min(),
             Self::Rounding(r) => r.min(),
             Self::Slice(s) => s.min(),
+            Self::Upscale(u) => u.min(),
+            Self::DomainWarp(d) => d.min(),
         }
     }
 
@@ -161,6 +168,8 @@ impl NoiseFunctionComponentRange for DependentProtoNoiseFunctionComponent {
             Self::Lerp(l) => l.max(),
             Self::Rounding(r) => r.max(),
             Self::Slice(s) => s.max(),
+            Self::Upscale(u) => u.max(),
+            Self::DomainWarp(d) => d.max(),
         }
     }
 }
@@ -185,6 +194,8 @@ impl StaticChunkNoiseFunctionComponentImpl for DependentProtoNoiseFunctionCompon
             Self::Lerp(l) => l.sample(component_stack, pos),
             Self::Rounding(r) => r.sample(component_stack, pos),
             Self::Slice(s) => s.sample(component_stack, pos),
+            Self::Upscale(u) => u.sample(component_stack, pos),
+            Self::DomainWarp(d) => d.sample(component_stack, pos),
         }
     }
 
@@ -216,6 +227,8 @@ impl StaticChunkNoiseFunctionComponentImpl for DependentProtoNoiseFunctionCompon
             Self::Lerp(l) => l.sample_volume(component_stack, buffer, volume),
             Self::Rounding(r) => r.sample_volume(component_stack, buffer, volume),
             Self::Slice(s) => s.sample_volume(component_stack, buffer, volume),
+            Self::Upscale(u) => u.sample_volume(component_stack, buffer, volume),
+            Self::DomainWarp(d) => d.sample_volume(component_stack, buffer, volume),
         }
     }
 }
@@ -260,6 +273,8 @@ pub struct ProtoNoiseRouter {
     pub lava_noise: usize,
     pub erosion: usize,
     pub depth: usize,
+    /// Where a datapack keeps aquifers out. Vanilla's own rule reads `erosion` and `depth`.
+    pub exclusion: Option<usize>,
     pub final_density: usize,
     pub vein_toggle: usize,
     pub vein_ridged: usize,
@@ -268,6 +283,28 @@ pub struct ProtoNoiseRouter {
 
 pub struct ProtoSurfaceEstimator {
     pub full_component_stack: Box<[ProtoNoiseFunctionComponent]>,
+    /// Evaluate the function as written instead of taking the shortcuts that hold for vanilla's.
+    pub exact: bool,
+}
+
+/// Several functions sharing one stack, for the ones only datapacks bring along.
+pub struct ProtoFunctionSet {
+    pub full_component_stack: Box<[ProtoNoiseFunctionComponent]>,
+    pub outputs: Box<[usize]>,
+}
+
+/// One entry of a stack: a generated component, or a function vanilla's own routers never use.
+pub enum RouterComponent<'a> {
+    Base(&'a BaseNoiseFunctionComponent),
+    Upscale {
+        input_index: usize,
+        axes: [UpscaleAxis; 3],
+    },
+    DomainWarp {
+        input_index: usize,
+        offset_indices: [usize; 3],
+        flat: bool,
+    },
 }
 
 pub struct ProtoMultiNoiseRouter {
@@ -330,17 +367,55 @@ impl DoublePerlinNoiseBuilder {
 
 impl ProtoNoiseRouters {
     #[must_use]
-    #[expect(clippy::too_many_lines)]
     pub fn generate_proto_stack(
         base_stack: &[BaseNoiseFunctionComponent],
+        random_config: &GlobalRandomConfig,
+    ) -> Box<[ProtoNoiseFunctionComponent]> {
+        Self::generate_stack(base_stack.iter().map(RouterComponent::Base), random_config)
+    }
+
+    #[must_use]
+    #[expect(clippy::too_many_lines)]
+    pub fn generate_stack<'a>(
+        components: impl ExactSizeIterator<Item = RouterComponent<'a>>,
         random_config: &GlobalRandomConfig,
     ) -> Box<[ProtoNoiseFunctionComponent]> {
         let base_random_deriver = &random_config.base_random_deriver;
 
         // Contiguous memory for our function components
-        let mut stack = Vec::<ProtoNoiseFunctionComponent>::with_capacity(base_stack.len());
+        let mut stack = Vec::<ProtoNoiseFunctionComponent>::with_capacity(components.len());
 
-        for component in base_stack {
+        for component in components {
+            let component = match component {
+                RouterComponent::Base(component) => component,
+                RouterComponent::Upscale { input_index, axes } => {
+                    let input = (stack[input_index].min(), stack[input_index].max());
+                    stack.push(ProtoNoiseFunctionComponent::Dependent(
+                        DependentProtoNoiseFunctionComponent::Upscale(Upscale::new(
+                            input_index,
+                            axes,
+                            input,
+                        )),
+                    ));
+                    continue;
+                }
+                RouterComponent::DomainWarp {
+                    input_index,
+                    offset_indices,
+                    flat,
+                } => {
+                    let input = (stack[input_index].min(), stack[input_index].max());
+                    stack.push(ProtoNoiseFunctionComponent::Dependent(
+                        DependentProtoNoiseFunctionComponent::DomainWarp(DomainWarp::new(
+                            input_index,
+                            offset_indices,
+                            flat,
+                            input,
+                        )),
+                    ));
+                    continue;
+                }
+            };
             let converted = match component {
                 BaseNoiseFunctionComponent::Spline { spline } => {
                     ProtoNoiseFunctionComponent::Dependent(
@@ -525,32 +600,16 @@ impl ProtoNoiseRouters {
                     let arg2_min = stack[*argument2_index].min();
                     let arg2_max = stack[*argument2_index].max();
 
+                    let left = (arg1_min, arg1_max);
+                    let right = (arg2_min, arg2_max);
                     let (min, max) = match data.operation {
-                        BinaryOperation::Add => (arg1_min + arg2_min, arg1_max + arg2_max),
-                        BinaryOperation::Mul => {
-                            let min = if arg1_min > 0.0 && arg2_min > 0.0 {
-                                arg1_min * arg2_min
-                            } else if arg1_max < 0.0 && arg2_max < 0.0 {
-                                arg1_max * arg2_max
-                            } else {
-                                (arg1_min * arg2_max).min(arg1_max * arg2_min)
-                            };
-
-                            let max = if arg1_min > 0.0 && arg2_min > 0.0 {
-                                arg1_max * arg2_max
-                            } else if arg1_max < 0.0 && arg2_max < 0.0 {
-                                arg1_min * arg2_min
-                            } else {
-                                (arg1_min * arg2_min).max(arg1_max * arg2_max)
-                            };
-
-                            (min, max)
-                        }
+                        BinaryOperation::Add => range::add(left, right),
+                        BinaryOperation::Mul => range::mul(left, right),
                         BinaryOperation::Min => (arg1_min.min(arg2_min), arg1_max.min(arg2_max)),
                         BinaryOperation::Max => (arg1_min.max(arg2_min), arg1_max.max(arg2_max)),
-                        BinaryOperation::Sub => (arg1_min - arg2_max, arg1_max - arg2_min),
-                        BinaryOperation::Div => (f32::NEG_INFINITY, f32::INFINITY),
-                        BinaryOperation::Pow => (0.0, f32::INFINITY),
+                        BinaryOperation::Sub => range::add(left, (-arg2_max, -arg2_min)),
+                        BinaryOperation::Div => range::mul(left, range::reciprocal(right)),
+                        BinaryOperation::Pow => range::EVERYTHING,
                     };
 
                     ProtoNoiseFunctionComponent::Dependent(
@@ -587,8 +646,12 @@ impl ProtoNoiseRouters {
                     first_index,
                     second_index,
                 } => {
-                    let min_value = stack[*first_index].min().min(stack[*second_index].min());
-                    let max_value = stack[*first_index].max().max(stack[*second_index].max());
+                    let bounds = |index: usize| (stack[index].min(), stack[index].max());
+                    let (min_value, max_value) = range::lerp(
+                        bounds(*alpha_index),
+                        bounds(*first_index),
+                        bounds(*second_index),
+                    );
 
                     ProtoNoiseFunctionComponent::Dependent(
                         DependentProtoNoiseFunctionComponent::Lerp(Lerp::new(
@@ -605,8 +668,13 @@ impl ProtoNoiseRouters {
                     multiple_index,
                     data,
                 } => {
-                    let min_value = stack[*input_index].min();
-                    let max_value = stack[*input_index].max();
+                    // Rounding moves a value by one multiple at most.
+                    let multiple = &stack[*multiple_index];
+                    let step = multiple.min().abs().max(multiple.max().abs());
+                    let (min_value, max_value) = range::add(
+                        (stack[*input_index].min(), stack[*input_index].max()),
+                        (-step, step),
+                    );
 
                     ProtoNoiseFunctionComponent::Dependent(
                         DependentProtoNoiseFunctionComponent::Rounding(Rounding::new(
@@ -664,23 +732,7 @@ impl ProtoNoiseRouters {
                             (arg1_min + data.argument, arg1_max + data.argument)
                         }
                         LinearOperation::Mul => {
-                            let min = if arg1_min > 0.0 && data.argument > 0.0 {
-                                arg1_min * data.argument
-                            } else if arg1_max < 0.0 && data.argument < 0.0 {
-                                arg1_max * data.argument
-                            } else {
-                                (arg1_min * data.argument).min(arg1_max * data.argument)
-                            };
-
-                            let max = if arg1_min > 0.0 && data.argument > 0.0 {
-                                arg1_max * data.argument
-                            } else if arg1_max < 0.0 && data.argument < 0.0 {
-                                arg1_min * data.argument
-                            } else {
-                                (arg1_min * data.argument).max(arg1_max * data.argument)
-                            };
-
-                            (min, max)
+                            range::mul((arg1_min, arg1_max), (data.argument, data.argument))
                         }
                     };
 
@@ -707,22 +759,21 @@ impl ProtoNoiseRouters {
 
                     let (min_value, max_value) = match data.operation {
                         UnaryOperation::Abs | UnaryOperation::Square => {
-                            (arg1_min.max(0.0), applied_min_value.max(applied_max_value))
+                            let min = if arg1_min > 0.0 {
+                                applied_min_value
+                            } else {
+                                0.0
+                            };
+                            (min, applied_min_value.max(applied_max_value))
                         }
                         UnaryOperation::Squeeze
                         | UnaryOperation::Cube
                         | UnaryOperation::QuarterNegative
                         | UnaryOperation::HalfNegative => (applied_min_value, applied_max_value),
-                        UnaryOperation::Invert => {
-                            if arg1_min < 0.0 && arg1_max > 0.0 {
-                                (f32::NEG_INFINITY, f32::INFINITY)
-                            } else {
-                                (applied_max_value, applied_min_value)
-                            }
-                        }
+                        UnaryOperation::Invert => range::reciprocal((arg1_min, arg1_max)),
                         UnaryOperation::Negate => (-arg1_max, -arg1_min),
                         UnaryOperation::Sqrt => (0.0, applied_max_value.max(0.0)),
-                        UnaryOperation::Log => (f32::NEG_INFINITY, applied_max_value),
+                        UnaryOperation::Log => range::new(f32::NEG_INFINITY, applied_max_value),
                         UnaryOperation::Sign => (-1.0, 1.0),
                     };
 
@@ -806,6 +857,7 @@ impl ProtoNoiseRouters {
                 lava_noise: base.noise.lava_noise,
                 erosion: base.noise.erosion,
                 depth: base.noise.depth,
+                exclusion: None,
                 final_density: base.noise.final_density,
                 vein_toggle: base.noise.vein_toggle,
                 vein_ridged: base.noise.vein_ridged,
@@ -813,6 +865,7 @@ impl ProtoNoiseRouters {
             },
             surface_estimator: ProtoSurfaceEstimator {
                 full_component_stack: surface_stack,
+                exact: false,
             },
             multi_noise: Arc::new(ProtoMultiNoiseRouter {
                 full_component_stack: multi_noise_stack,

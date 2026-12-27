@@ -5,16 +5,18 @@ pub mod mask;
 use crate::ProtoChunk;
 use crate::biome::BiomeSupplier;
 use crate::generation::GlobalRandomConfig;
+use crate::generation::datapack_router::DatapackSurface;
 use crate::generation::generator::VanillaGenerator;
 use crate::generation::noise::aquifer_sampler::CarverAquiferSampler;
 use crate::generation::noise::perlin::DoublePerlinNoiseSampler;
+use crate::generation::noise::router::density_volume::DensityVolume;
 use crate::generation::noise::router::multi_noise_sampler::MultiNoiseSampler;
 use crate::generation::noise::router::surface_height_sampler::{
     SurfaceHeightEstimateSampler, SurfaceHeightSamplerBuilderOptions,
 };
 use crate::generation::surface::rule::try_apply_material_rule;
 use crate::generation::surface::terrain::SurfaceTerrainBuilder;
-use crate::generation::surface::{MaterialRuleContext, steep_material_condition};
+use crate::generation::surface::{BiomeTable, MaterialRuleContext, steep_material_condition};
 use crate::generation::{biome_coords, section_coords};
 use lodatium_data::block_state::BlockState;
 use lodatium_data::carver::{CarverAdditionalConfig, CarverConfig};
@@ -68,6 +70,8 @@ pub struct CarvingContext<'a> {
     pub surface_rule: &'a MaterialRule,
     pub surface_height_sampler: SurfaceHeightEstimateSampler<'a>,
     pub carver_aquifer: Option<CarverAquiferSampler<'a>>,
+    pub biomes: &'static BiomeTable,
+    pub datapack: Option<DatapackSurface<'a>>,
 }
 
 pub struct CarveRun<'a, 'b> {
@@ -76,7 +80,7 @@ pub struct CarveRun<'a, 'b> {
     pub ids: CarverBlockIds,
 }
 
-impl CarvingContext<'_> {
+impl<'a> CarvingContext<'a> {
     pub fn top_material(
         &mut self,
         chunk: &mut ProtoChunk,
@@ -86,7 +90,7 @@ impl CarvingContext<'_> {
         under_fluid: bool,
         steep: bool,
     ) -> Option<&'static BlockState> {
-        let mut context = MaterialRuleContext::new(
+        let mut context: MaterialRuleContext<'a> = MaterialRuleContext::new(
             self.min_y,
             self.height,
             &self.random_config.base_random_deriver,
@@ -97,16 +101,20 @@ impl CarvingContext<'_> {
             self.secondary_noise,
             self.sea_level,
         );
+        context.biomes = self.biomes;
+        context.datapack = self.datapack.take();
         context.init_horizontal(x, z);
         context.set_steep_material_condition(steep);
         context.init_vertical(1, 1, y, if under_fluid { y + 1 } else { i32::MIN });
 
-        try_apply_material_rule(
+        let state = try_apply_material_rule(
             self.surface_rule,
             chunk,
             &mut context,
             &mut self.surface_height_sampler,
-        )
+        );
+        self.datapack = context.datapack.take();
+        state
     }
 }
 
@@ -243,14 +251,13 @@ pub fn carve(chunk: &mut ProtoChunk, generator: &VanillaGenerator) {
 
             let carvers = generator.uniform_carvers.unwrap_or_else(|| {
                 multi_noise_sampler.as_mut().map_or(&[][..], |sampler| {
-                    supplier
-                        .biome(
-                            biome_coords::from_block(section_coords::section_to_block(carver_x)),
-                            0,
-                            biome_coords::from_block(section_coords::section_to_block(carver_z)),
-                            sampler,
-                        )
-                        .carvers
+                    let biome = supplier.biome_id(
+                        biome_coords::from_block(section_coords::section_to_block(carver_x)),
+                        0,
+                        biome_coords::from_block(section_coords::section_to_block(carver_z)),
+                        sampler,
+                    );
+                    generator.biomes[usize::from(biome)].carvers
                 })
             });
 
@@ -330,6 +337,18 @@ pub fn carve(chunk: &mut ProtoChunk, generator: &VanillaGenerator) {
             surface_rule: generator.surface_rule,
             surface_height_sampler,
             carver_aquifer,
+            biomes: generator.biomes,
+            datapack: generator.datapack.as_deref().map(|terrain| {
+                let volume = DensityVolume::with_block_step(
+                    16,
+                    usize::from(gen_depth),
+                    16,
+                    section_coords::section_to_block(chunk_x),
+                    i32::from(min_gen_y),
+                    section_coords::section_to_block(chunk_z),
+                );
+                DatapackSurface::new(terrain, volume, false)
+            }),
         };
 
         let mut run = CarveRun {
@@ -544,6 +563,8 @@ fn with_carve_run_options<F>(
         surface_rule: surface_rule.unwrap_or(generator.surface_rule),
         surface_height_sampler,
         carver_aquifer,
+        biomes: generator.biomes,
+        datapack: None,
     };
     let mut run = CarveRun {
         ctx: &mut context,

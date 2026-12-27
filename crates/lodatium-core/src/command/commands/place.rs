@@ -1,4 +1,3 @@
-use lodatium_data::noise_settings::NoiseSettings;
 use lodatium_data::placed_feature::PlacedFeature as PlacedFeatureKey;
 use lodatium_data::structures::{Structure, StructureKeys, StructureType};
 use lodatium_data::translation;
@@ -202,7 +201,7 @@ impl CommandExecutor for PlaceJigsawExecutor {
             let seed = hash_block_pos(block_pos.0.x, block_pos.0.y, block_pos.0.z) as u64;
             let random = RandomGenerator::Legacy(LegacyRand::from_seed(seed));
             let world_gen = context.world().level.world_gen();
-            let settings = NoiseSettings::from_dimension(world_gen.dimension());
+            let settings = world_gen.noise_settings();
             let mut structure_context = StructureGeneratorContext {
                 seed: seed as i64,
                 chunk_x: 0,
@@ -297,7 +296,7 @@ impl CommandExecutor for PlaceStructureExecutor {
 
         let (_piece_count, placer) = {
             let world_gen = context.world().level.world_gen();
-            let settings = NoiseSettings::from_dimension(world_gen.dimension());
+            let settings = world_gen.noise_settings();
 
             if structure.structure_type == StructureType::Jigsaw {
                 let pool = structure.start_pool.ok_or_else(|| {

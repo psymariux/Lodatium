@@ -29,15 +29,15 @@ use super::features::{
     end_spike::EndSpikeFeature,
     fallen_tree::FallenTreeFeature,
     fill_layer::FillLayerFeature,
-    forest_rock::ForestRockFeature,
+    forest_rock::{BlockBlobFeature, ForestRockFeature},
     fossil::FossilFeature,
     freeze_top_layer::FreezeTopLayerFeature,
     geode::GeodeFeature,
     glowstone_blob::GlowstoneBlobFeature,
-    huge_brown_mushroom::HugeBrownMushroomFeature,
+    huge_brown_mushroom::{HugeBrownMushroomFeature, HugeMushroomConfig},
     huge_fungus::HugeFungusFeature,
     huge_red_mushroom::HugeRedMushroomFeature,
-    ice_spike::IceSpikeFeature,
+    ice_spike::{IceSpikeFeature, SpikeFeature},
     iceberg::IcebergFeature,
     kelp::KelpFeature,
     lake::LakeFeature,
@@ -66,6 +66,7 @@ use super::features::{
     },
     spring_feature::SpringFeatureFeature,
     stepped_column_cluster::SteppedColumnClusterFeature,
+    template::TemplateFeature,
     tree::TreeFeature,
     twisting_vines::TwistingVinesFeature,
     underwater_magma::UnderwaterMagmaFeature,
@@ -78,6 +79,7 @@ use super::features::{
     weeping_vines::WeepingVinesFeature,
     weighted_random_selector::WeightedRandomFeature,
 };
+use super::placed_features::PlacedFeature;
 use crate::generation::proto_chunk::GenerationCache;
 use crate::world::WorldPortalExt;
 
@@ -183,6 +185,14 @@ pub enum ConfiguredFeature {
     RandomNeighborSpread(RandomNeighborSpreadFeature),
     SingleBlockPillar(SingleBlockPillarFeature),
     SteppedColumnCluster(SteppedColumnClusterFeature),
+    // Forms only datapacks use; the built-in ones hardcode what these configure.
+    Template(TemplateFeature),
+    CoralTreeOf(Box<PlacedFeature>),
+    CoralClawOf(Box<PlacedFeature>),
+    HugeBrownMushroomOf(Box<HugeMushroomConfig>),
+    HugeRedMushroomOf(Box<HugeMushroomConfig>),
+    BlockBlob(BlockBlobFeature),
+    Spike(SpikeFeature),
 }
 
 // Yes this may look ugly and you wonder why this is hard coded, but it makes sense to hardcode since we have to add logic for these in code
@@ -553,6 +563,51 @@ impl ConfiguredFeature {
                 feature.generate(chunk, block_registry, random, pos)
             }
             Self::NoOp => false,
+            Self::Template(feature) => feature.generate(chunk, random, pos),
+            Self::CoralTreeOf(piece) => {
+                CoralTreeFeature::grow(chunk, random, pos, |chunk, random, pos| {
+                    piece.generate(
+                        chunk,
+                        block_registry,
+                        min_y,
+                        height,
+                        feature_name,
+                        random,
+                        pos,
+                    )
+                })
+            }
+            Self::CoralClawOf(piece) => {
+                CoralClawFeature::grow(chunk, random, pos, |chunk, random, pos| {
+                    piece.generate(
+                        chunk,
+                        block_registry,
+                        min_y,
+                        height,
+                        feature_name,
+                        random,
+                        pos,
+                    )
+                })
+            }
+            Self::HugeBrownMushroomOf(config) => HugeBrownMushroomFeature::grow(
+                Some((config, block_registry)),
+                chunk,
+                min_y,
+                height,
+                random,
+                pos,
+            ),
+            Self::HugeRedMushroomOf(config) => HugeRedMushroomFeature::grow(
+                Some((config, block_registry)),
+                chunk,
+                min_y,
+                height,
+                random,
+                pos,
+            ),
+            Self::BlockBlob(feature) => feature.generate(chunk, block_registry, random, pos),
+            Self::Spike(feature) => feature.generate(chunk, block_registry, random, pos),
         }
     }
 }

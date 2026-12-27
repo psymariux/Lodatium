@@ -17,7 +17,19 @@ impl CoralClawFeature {
         pos: BlockPos,
     ) -> bool {
         let block = CoralFeature::get_random_tag_entry(tag::Block::MINECRAFT_CORAL_BLOCKS, random);
-        if !CoralFeature::generate_coral_piece(chunk, block_registry, random, block, pos) {
+        Self::grow(chunk, random, pos, |chunk, random, pos| {
+            CoralFeature::generate_coral_piece(chunk, block_registry, random, block, pos)
+        })
+    }
+
+    /// The claw shape, with `place` putting down each piece.
+    pub fn grow<T: GenerationCache>(
+        chunk: &mut T,
+        random: &mut RandomGenerator,
+        pos: BlockPos,
+        mut place: impl FnMut(&mut T, &mut RandomGenerator, BlockPos) -> bool,
+    ) -> bool {
+        if !place(chunk, random, pos) {
             return false;
         }
         let claw_dir =
@@ -51,13 +63,7 @@ impl CoralClawFeature {
             };
 
             for _ in 0..sideway_length {
-                if !CoralFeature::generate_coral_piece(
-                    chunk,
-                    block_registry,
-                    random,
-                    block,
-                    mut_pos,
-                ) {
+                if !place(chunk, random, mut_pos) {
                     break;
                 }
                 mut_pos = mut_pos.offset(segment_direction.to_offset());
@@ -68,13 +74,7 @@ impl CoralClawFeature {
 
             for _ in 0..inway_length {
                 mut_pos = mut_pos.offset(claw_dir.to_offset());
-                if !CoralFeature::generate_coral_piece(
-                    chunk,
-                    block_registry,
-                    random,
-                    block,
-                    mut_pos,
-                ) {
+                if !place(chunk, random, mut_pos) {
                     break;
                 }
                 if random.next_f32() < 0.25 {

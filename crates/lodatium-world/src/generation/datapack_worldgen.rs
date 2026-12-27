@@ -12,7 +12,7 @@
 
 use std::collections::{HashMap, HashSet};
 use std::sync::atomic::{AtomicBool, Ordering};
-use std::sync::{Arc, LazyLock};
+use std::sync::{Arc, LazyLock, Mutex, PoisonError};
 
 use arc_swap::ArcSwap;
 use lodatium_data::block_properties::Property;
@@ -22,24 +22,28 @@ use lodatium_data::placed_feature::PlacedFeature;
 use lodatium_data::{Block, BlockState, BlockStateId};
 use lodatium_util::math::position::BlockPos;
 use lodatium_util::math::vector3::Vector3;
+use lodatium_util::noise::perlin::{Normalization, parity_amplitudes};
 use lodatium_util::random::{
     RandomGenerator, RandomImpl, get_decorator_seed,
     xoroshiro128::{Xoroshiro, XoroshiroSplitter},
 };
 use lodatium_util::world_seed::Seed;
-use rustc_hash::FxHashSet;
+use rustc_hash::{FxHashMap, FxHashSet};
 use serde_json::Value;
-use tracing::warn;
 
 use crate::biome::ActiveBiomeSupplier;
 use crate::biome::datapack::{DynamicMultiNoiseBiomeSupplier, resolve_biome_selector_ids};
 use crate::chunk_system::StagedChunkEnum;
 use crate::chunk_system::generation_cache::{Cache, SurfaceBiomeNeighborhood};
+use crate::generation::datapack_features;
 use crate::generation::feature::placed_features::PLACED_FEATURES;
-use crate::generation::generator::{CustomChunkGenerator, VanillaGenerator};
+use crate::generation::feature_order::select_features;
+use crate::generation::generator::{CustomChunkGenerator, StructureQueryFailed, VanillaGenerator};
 use crate::generation::noise::perlin::DoublePerlinNoiseSampler;
 use crate::generation::positions::chunk_pos::{start_block_x, start_block_z};
-use crate::generation::proto_chunk::{GenerationCache, ProtoChunk};
+use crate::generation::proto_chunk::{GenerationCache, ProtoChunk, TerrainCache};
+use crate::generation::structure::height_sampler::NoiseHeightSampler;
+use crate::generation::structure::structures::HeightSampler;
 use crate::world::WorldPortalExt;
 use lodatium_util::random::worldgen_random::WorldgenRandom;
 
@@ -76,6 +80,8 @@ pub struct DatapackBiomeDef {
     pub temperature: f32,
     pub downfall: f32,
     pub has_precipitation: bool,
+    /// `temperature_modifier` is `frozen`.
+    pub frozen_temperature: bool,
     /// Generation steps (`0..=10`), each listing `placed_feature` resource IDs.
     pub features: Vec<Vec<String>>,
     pub carvers: Vec<String>,
@@ -105,6 +111,11 @@ pub struct DatapackNoiseSettings {
     pub legacy_random_source: bool,
     pub noise_router: Option<Value>,
     pub surface_rule: Option<Value>,
+    /// The aquifer functions of 26.4 settings.
+    pub aquifers: Option<Value>,
+    pub spawn_target: Option<Value>,
+    /// Written for a version before 26.4, which replaced `surface_rule` with `material_rule`.
+    pub old_schema: bool,
 }
 
 /// Complete snapshot of all datapack worldgen definitions active on the server.
@@ -116,8 +127,10 @@ pub struct DatapackWorldgenSnapshot {
     pub density_functions: HashMap<String, Value>,
     pub noise_settings: HashMap<String, DatapackNoiseSettings>,
     pub material_rules: HashMap<String, Value>,
+    pub material_conditions: HashMap<String, Value>,
     pub configured_features: HashMap<String, Value>,
     pub placed_features: HashMap<String, Value>,
+    pub block_state_providers: HashMap<String, Value>,
     pub structures: HashMap<String, Value>,
     pub structure_sets: HashMap<String, Value>,
     pub compiled_structures: HashMap<String, Arc<CompiledDatapackStructure>>,
@@ -133,8 +146,10 @@ impl DatapackWorldgenSnapshot {
             && self.density_functions.is_empty()
             && self.noise_settings.is_empty()
             && self.material_rules.is_empty()
+            && self.material_conditions.is_empty()
             && self.configured_features.is_empty()
             && self.placed_features.is_empty()
+            && self.block_state_providers.is_empty()
             && self.structures.is_empty()
             && self.structure_sets.is_empty()
             && self.compiled_structures.is_empty()
@@ -212,6 +227,14 @@ impl DatapackWorldgenSnapshot {
     }
 
     #[must_use]
+    pub fn get_material_condition(&self, id: &str) -> Option<&Value> {
+        let norm = normalize_id(id);
+        self.material_conditions
+            .get(&norm)
+            .or_else(|| self.material_conditions.get(id))
+    }
+
+    #[must_use]
     pub fn get_placed_feature(&self, id: &str) -> Option<&Value> {
         let norm = normalize_id(id);
         self.placed_features
@@ -237,14 +260,16 @@ pub fn normalize_id(id: &str) -> String {
     }
 }
 
-/// Parses a block state JSON (`{"Name": "minecraft:stone", "Properties": {...}}` or string)
+/// Parses a block state JSON (`{"id": "minecraft:stone", "properties": {...}}`, the older
+/// `Name`/`Properties` spelling, or a string)
 /// into a `&'static BlockState`.
 #[must_use]
 pub fn parse_block_state_json(val: &Value) -> Option<&'static BlockState> {
     let raw_name = if let Some(s) = val.as_str() {
         s
     } else {
-        val.get("Name")
+        val.get("id")
+            .or_else(|| val.get("Name"))
             .or_else(|| val.get("name"))
             .and_then(Value::as_str)?
     };
@@ -336,6 +361,10 @@ pub fn parse_biome_json(raw_id: u8, registry_id: String, val: &Value) -> Datapac
         temperature,
         downfall,
         has_precipitation,
+        frozen_temperature: val
+            .get("temperature_modifier")
+            .and_then(Value::as_str)
+            .is_some_and(|modifier| modifier == "frozen"),
         features,
         carvers,
     }
@@ -344,6 +373,9 @@ pub fn parse_biome_json(raw_id: u8, registry_id: String, val: &Value) -> Datapac
 /// Parses a `worldgen/noise/*.json` definition.
 #[must_use]
 pub fn parse_noise_params_json(val: &Value) -> Option<DatapackNoiseParams> {
+    if val.get("base_octave").is_some() {
+        return parse_noise_stack_json(val);
+    }
     let first_octave = val.get("firstOctave")?.as_i64()? as i32;
     let amplitudes: Vec<f64> = val
         .get("amplitudes")?
@@ -360,21 +392,65 @@ pub fn parse_noise_params_json(val: &Value) -> Option<DatapackNoiseParams> {
     })
 }
 
+/// Parses the 26.4 noise format, where the amplitudes follow from a base and a normalization.
+fn parse_noise_stack_json(val: &Value) -> Option<DatapackNoiseParams> {
+    /// Java `NormalNoise.MAX_OCTAVE_COUNT`.
+    const MAX_OCTAVES: u64 = 32;
+
+    let octave_count = val
+        .get("octave_count")
+        .map_or(Some(1), Value::as_u64)
+        .filter(|count| (1..=MAX_OCTAVES).contains(count))? as usize;
+    let normalization = match val.get("normalize") {
+        None | Some(Value::Bool(true)) => Normalization::Enabled,
+        Some(Value::Bool(false)) => Normalization::Disabled,
+        Some(Value::String(mode)) if mode == "legacy" => Normalization::Legacy,
+        Some(_) => return None,
+    };
+    let modifiers = match val.get("amplitude_modifiers") {
+        None => vec![1.0; octave_count],
+        Some(modifiers) => modifiers
+            .as_array()?
+            .iter()
+            .map(Value::as_f64)
+            .collect::<Option<Vec<_>>>()
+            .filter(|modifiers| modifiers.len() == octave_count)?,
+    };
+    Some(DatapackNoiseParams {
+        first_octave: i32::try_from(val.get("base_octave")?.as_i64()?)
+            .ok()
+            .filter(|octave| (-32..=32).contains(octave))?,
+        amplitudes: parity_amplitudes(
+            val.get("base_amplitude").map_or(Some(1.0), Value::as_f64)?,
+            octave_count,
+            normalization,
+            &modifiers,
+        ),
+    })
+}
+
 /// Parses a `worldgen/noise_settings/*.json` (or inline noise settings JSON) into
 /// [`DatapackNoiseSettings`].
 #[must_use]
 pub fn parse_noise_settings_json(id: String, val: &Value) -> Option<DatapackNoiseSettings> {
     let obj = val.as_object()?;
+    // Both fields changed in 26.4. Settings that mix the two schemas are read as old ones, which
+    // may leave channels out.
+    let old_schema = !obj.contains_key("material_rule")
+        || (obj.contains_key("default_block")
+            && obj
+                .get("noise_router")
+                .is_none_or(|router| router.get("chunk_surface_level").is_none()));
     let noise_obj = obj.get("noise").and_then(Value::as_object);
-    let min_y = noise_obj
-        .and_then(|n| n.get("min_y"))
-        .and_then(Value::as_i64)
-        .unwrap_or(-64) as i32;
-    let height = noise_obj
-        .and_then(|n| n.get("height"))
-        .and_then(Value::as_i64)
-        .unwrap_or(384)
-        .clamp(16, 4096) as i32;
+    // Kept as they are, so that compiling can say what is wrong with them.
+    let extent = |name: &str, default: i32| {
+        noise_obj
+            .and_then(|n| n.get(name))
+            .and_then(Value::as_f64)
+            .map_or(default, |value| value as i32)
+    };
+    let min_y = extent("min_y", -64);
+    let height = extent("height", 384);
     let size_horizontal = noise_obj
         .and_then(|n| n.get("size_horizontal"))
         .and_then(Value::as_i64)
@@ -388,17 +464,22 @@ pub fn parse_noise_settings_json(id: String, val: &Value) -> Option<DatapackNois
     let sea_level = obj.get("sea_level").and_then(Value::as_i64).unwrap_or(63) as i32;
     let default_block = obj
         .get("default_block")
+        .filter(|_| old_schema)
         .and_then(parse_block_state_json)
         .unwrap_or(Block::STONE.default_state);
     let default_fluid = obj
         .get("default_fluid")
         .and_then(parse_block_state_json)
         .unwrap_or(Block::WATER.default_state);
-    let aquifers_enabled = obj
-        .get("aquifers_enabled")
-        .or_else(|| obj.get("aquifers"))
-        .and_then(Value::as_bool)
-        .unwrap_or(true);
+    let aquifers = obj.get("aquifers").filter(|aquifers| aquifers.is_object());
+    let aquifers_enabled = if old_schema {
+        obj.get("aquifers_enabled")
+            .or_else(|| obj.get("aquifers"))
+            .and_then(Value::as_bool)
+            .unwrap_or(true)
+    } else {
+        aquifers.is_some()
+    };
     let ore_veins_enabled = obj
         .get("ore_veins_enabled")
         .and_then(Value::as_bool)
@@ -413,8 +494,8 @@ pub fn parse_noise_settings_json(id: String, val: &Value) -> Option<DatapackNois
         .unwrap_or(false);
     let noise_router = obj.get("noise_router").cloned();
     let surface_rule = obj
-        .get("surface_rule")
-        .or_else(|| obj.get("material_rule"))
+        .get("material_rule")
+        .or_else(|| obj.get("surface_rule"))
         .cloned();
 
     Some(DatapackNoiseSettings {
@@ -432,6 +513,9 @@ pub fn parse_noise_settings_json(id: String, val: &Value) -> Option<DatapackNois
         legacy_random_source,
         noise_router,
         surface_rule,
+        aquifers: aquifers.cloned(),
+        spawn_target: obj.get("spawn_target").cloned(),
+        old_schema,
     })
 }
 
@@ -2250,6 +2334,8 @@ impl CompiledSurfaceCondition {
 // Datapack Chunk Generator (for custom noise_settings / custom dimensions)
 // ============================================================================
 
+const MAX_CACHED_SURFACES: usize = 1 << 16;
+
 /// Full datapack chunk generator supporting custom `noise_settings`, custom `density_function`
 /// routers, custom `surface_rule`s, and custom `ActiveBiomeSupplier`s.
 pub struct DatapackNoiseGenerator {
@@ -2264,6 +2350,9 @@ pub struct DatapackNoiseGenerator {
     pub final_density: Option<CompiledDensityFn>,
     pub surface_rule: Option<CompiledSurfaceRule>,
     pub snapshot: Arc<DatapackWorldgenSnapshot>,
+    /// The settings compiled for the vanilla engine, which every phase then runs on.
+    pub terrain: Option<Arc<VanillaGenerator>>,
+    surfaces: Mutex<FxHashMap<(i32, i32), i32>>,
 }
 
 impl DatapackNoiseGenerator {
@@ -2315,6 +2404,35 @@ impl DatapackNoiseGenerator {
             final_density,
             surface_rule,
             snapshot,
+            terrain: None,
+            surfaces: Mutex::default(),
+        }
+    }
+
+    /// Wraps the generator `settings` were compiled into.
+    #[must_use]
+    pub fn from_terrain(
+        settings: DatapackNoiseSettings,
+        terrain: Arc<VanillaGenerator>,
+        snapshot: Arc<DatapackWorldgenSnapshot>,
+    ) -> Self {
+        let seed = terrain.random_config.seed;
+        let random_deriver = Xoroshiro::from_seed(seed).next_splitter();
+        let cache = TerrainCache::from_random(&terrain.random_config);
+        Self {
+            dimension: terrain.dimension.clone(),
+            seed,
+            settings,
+            biome_supplier: terrain.biome_supplier.clone(),
+            biome_mixer_seed: terrain.biome_mixer_seed,
+            random_deriver,
+            surface_noise: cache.surface_noise,
+            secondary_noise: cache.secondary_noise,
+            final_density: None,
+            surface_rule: None,
+            snapshot,
+            terrain: Some(terrain),
+            surfaces: Mutex::default(),
         }
     }
 
@@ -2532,7 +2650,7 @@ impl CustomChunkGenerator for DatapackNoiseGenerator {
     ) {
         if let Some(run) = run_vanilla {
             run(chunk);
-        } else if let Some(v) = vanilla {
+        } else if let Some(v) = vanilla.or(self.terrain.as_deref()) {
             chunk.step_to_biomes(v);
         } else {
             let biome_id = match &self.biome_supplier {
@@ -2576,6 +2694,8 @@ impl CustomChunkGenerator for DatapackNoiseGenerator {
             chunk.snapshot_wg_heightmaps();
         } else if let Some(run) = run_vanilla {
             run(chunk);
+        } else if let Some(terrain) = &self.terrain {
+            chunk.step_to_noise(terrain);
         }
         chunk.stage = StagedChunkEnum::Noise;
         true
@@ -2604,7 +2724,7 @@ impl CustomChunkGenerator for DatapackNoiseGenerator {
     ) {
         if let Some(run) = run_vanilla {
             run(cache);
-        } else if let Some(v) = vanilla {
+        } else if let Some(v) = vanilla.or(self.terrain.as_deref()) {
             ProtoChunk::generate_features_and_structure(cache, block_registry, &v.random_config);
         } else {
             let random_config = crate::generation::GlobalRandomConfig::new(
@@ -2614,14 +2734,31 @@ impl CustomChunkGenerator for DatapackNoiseGenerator {
             ProtoChunk::generate_features_and_structure(cache, block_registry, &random_config);
         }
     }
+
+    fn structure_surface(&self, x: i32, z: i32) -> Result<Option<i32>, StructureQueryFailed> {
+        let Some(terrain) = &self.terrain else {
+            return Ok(None);
+        };
+        let lock = || self.surfaces.lock().unwrap_or_else(PoisonError::into_inner);
+        if let Some(&top) = lock().get(&(x, z)) {
+            return Ok(Some(top));
+        }
+        let top = NoiseHeightSampler::new(terrain).estimate_height(x, z) - 1;
+        let mut surfaces = lock();
+        if surfaces.len() >= MAX_CACHED_SURFACES {
+            surfaces.clear();
+        }
+        surfaces.insert((x, z), top);
+        Ok(Some(top))
+    }
 }
 
 // ============================================================================
 // Datapack Feature Placement & Execution Engine
 // ============================================================================
 
-/// Runs datapack-defined biome features (both vanilla `PlacedFeature`s referenced by custom
-/// biomes and custom datapack `placed_feature`/`configured_feature` definitions) for `step`.
+/// Runs the features datapack biomes list for `step` that the built-in loop does not: datapack
+/// ones, and vanilla ones no biome around this chunk lists by default.
 #[expect(clippy::too_many_arguments)]
 pub fn run_datapack_features_for_step<T: GenerationCache>(
     cache: &mut T,
@@ -2636,8 +2773,9 @@ pub fn run_datapack_features_for_step<T: GenerationCache>(
     if !has_datapack_worldgen() {
         return;
     }
+    let active = datapack_features::active();
     let snapshot = datapack_worldgen();
-    if snapshot.biomes.is_empty() && snapshot.placed_features.is_empty() {
+    if snapshot.biomes.is_empty() {
         return;
     }
 
@@ -2660,1019 +2798,37 @@ pub fn run_datapack_features_for_step<T: GenerationCache>(
         return;
     }
 
+    let builtin: HashSet<PlacedFeature> = select_features(possible_biomes, step)
+        .into_iter()
+        .map(|(_, feature)| feature)
+        .collect();
     for (idx, feat_id) in feature_ids.iter().enumerate() {
+        let vanilla = PlacedFeature::from_name(feat_id);
+        if vanilla.is_some_and(|feature| builtin.contains(&feature)) {
+            continue;
+        }
+        let custom = active.placed(&normalize_id(feat_id));
+        let feature = match (&custom, vanilla) {
+            (Some(custom), _) => Some(custom.as_ref()),
+            (None, Some(vanilla)) => PLACED_FEATURES.get(&vanilla),
+            (None, None) => None,
+        };
+        let Some(feature) = feature else {
+            continue;
+        };
         let decorator_seed =
             get_decorator_seed(population_seed, (10_000 + idx) as u64, step as u64);
         let mut random = RandomGenerator::Worldgen(WorldgenRandom::from_seed(decorator_seed));
-
-        // 1. Custom datapack `placed_feature` takes priority over vanilla built-in features.
-        if let Some(placed_json) = snapshot.get_placed_feature(feat_id) {
-            run_custom_placed_feature(
-                &snapshot,
-                placed_json,
-                cache,
-                block_registry,
-                i32::from(generation_min_y),
-                i32::from(generation_height),
-                &mut random,
-                origin_pos,
-            );
-            continue;
-        }
-
-        // 2. Otherwise, if a custom biome references a vanilla `PlacedFeature` (extremely common
-        // in Terralith / Incendium / Nullscape!), execute Lodatium's real vanilla feature!
-        let clean = feat_id.strip_prefix("minecraft:").unwrap_or(feat_id);
-        if let Some(vanilla_enum) = PlacedFeature::from_name(clean)
-            && let Some(feature) = PLACED_FEATURES.get(&vanilla_enum)
-        {
-            feature.generate(
-                cache,
-                block_registry,
-                generation_min_y,
-                generation_height,
-                vanilla_enum,
-                &mut random,
-                origin_pos,
-            );
-        }
-    }
-}
-
-#[expect(clippy::too_many_arguments)]
-fn run_custom_placed_feature<T: GenerationCache>(
-    snapshot: &DatapackWorldgenSnapshot,
-    placed_json: &Value,
-    cache: &mut T,
-    _block_registry: &dyn WorldPortalExt,
-    min_y: i32,
-    height: i32,
-    random: &mut RandomGenerator,
-    origin: BlockPos,
-) {
-    let Some(feature_ref) = placed_json.get("feature") else {
-        return;
-    };
-    let configured = match feature_ref {
-        Value::String(id) => snapshot.get_configured_feature(id),
-        Value::Object(_) => Some(feature_ref),
-        _ => None,
-    };
-    let Some(configured_json) = configured else {
-        return;
-    };
-
-    let mut positions = vec![origin];
-    if let Some(placements) = placed_json.get("placement").and_then(Value::as_array) {
-        for modifier in placements {
-            positions = apply_placement_modifier(modifier, positions, cache, min_y, height, random);
-            if positions.is_empty() {
-                return;
-            }
-        }
-    }
-
-    for pos in positions {
-        run_configured_feature(
-            snapshot,
-            configured_json,
+        // Datapack features check their biome by id, so any name does for them.
+        feature.generate(
             cache,
-            min_y,
-            height,
-            random,
-            pos,
-            0,
+            block_registry,
+            generation_min_y,
+            generation_height,
+            vanilla.unwrap_or(PlacedFeature::Acacia),
+            &mut random,
+            origin_pos,
         );
-    }
-}
-
-fn eval_int_provider(val: Option<&Value>, random: &mut RandomGenerator, default: i32) -> i32 {
-    let Some(v) = val else {
-        return default;
-    };
-    if let Some(n) = v.as_i64() {
-        return n as i32;
-    }
-    let Some(obj) = v.as_object() else {
-        return default;
-    };
-    let kind = obj
-        .get("type")
-        .and_then(Value::as_str)
-        .map_or("", |s| s.strip_prefix("minecraft:").unwrap_or(s));
-    match kind {
-        "constant" => obj
-            .get("value")
-            .and_then(Value::as_i64)
-            .unwrap_or(i64::from(default)) as i32,
-        "uniform" => {
-            let val_obj = obj.get("value").unwrap_or(v);
-            let min = val_obj
-                .get("min_inclusive")
-                .and_then(Value::as_i64)
-                .unwrap_or(0) as i32;
-            let max = val_obj
-                .get("max_inclusive")
-                .and_then(Value::as_i64)
-                .unwrap_or(min.into()) as i32;
-            if max <= min {
-                min
-            } else {
-                min + random.next_bounded_i32(max - min + 1)
-            }
-        }
-        "biased_to_bottom" => {
-            let val_obj = obj.get("value").unwrap_or(v);
-            let min = val_obj
-                .get("min_inclusive")
-                .and_then(Value::as_i64)
-                .unwrap_or(0) as i32;
-            let max = val_obj
-                .get("max_inclusive")
-                .and_then(Value::as_i64)
-                .unwrap_or(min.into()) as i32;
-            if max <= min {
-                min
-            } else {
-                let span = max - min + 1;
-                let inner = random.next_bounded_i32(span) + 1;
-                min + random.next_bounded_i32(inner)
-            }
-        }
-        "clamped" => {
-            let min = obj
-                .get("min_inclusive")
-                .and_then(Value::as_i64)
-                .unwrap_or(0) as i32;
-            let max = obj
-                .get("max_inclusive")
-                .and_then(Value::as_i64)
-                .unwrap_or(min.into()) as i32;
-            eval_int_provider(obj.get("source"), random, min).clamp(min, max)
-        }
-        _ => default,
-    }
-}
-
-fn eval_height_provider(
-    val: Option<&Value>,
-    min_y: i32,
-    height: i32,
-    random: &mut RandomGenerator,
-) -> i32 {
-    let Some(v) = val else {
-        return min_y;
-    };
-    if v.is_i64()
-        || v.get("absolute").is_some()
-        || v.get("above_bottom").is_some()
-        || v.get("below_top").is_some()
-    {
-        return VerticalAnchor::parse(v).resolve(min_y, height);
-    }
-    let Some(obj) = v.as_object() else {
-        return min_y;
-    };
-    let kind = obj
-        .get("type")
-        .and_then(Value::as_str)
-        .map_or("uniform", |s| s.strip_prefix("minecraft:").unwrap_or(s));
-    let min_v = obj
-        .get("min_inclusive")
-        .map_or(min_y, |a| VerticalAnchor::parse(a).resolve(min_y, height));
-    let max_v = obj.get("max_inclusive").map_or(min_y + height - 1, |a| {
-        VerticalAnchor::parse(a).resolve(min_y, height)
-    });
-    if max_v <= min_v {
-        return min_v;
-    }
-    match kind {
-        "trapezoid" => {
-            let plateau = obj.get("plateau").and_then(Value::as_i64).unwrap_or(0) as i32;
-            let span = max_v - min_v;
-            if plateau >= span {
-                min_v + random.next_bounded_i32(span + 1)
-            } else {
-                let half = (span - plateau) / 2;
-                let a = random.next_bounded_i32(span - half + 1);
-                let b = random.next_bounded_i32(half + 1);
-                (min_v + a + b).clamp(min_v, max_v)
-            }
-        }
-        _ => min_v + random.next_bounded_i32(max_v - min_v + 1),
-    }
-}
-
-#[allow(clippy::too_many_lines)]
-fn apply_placement_modifier<T: GenerationCache>(
-    modifier: &Value,
-    positions: Vec<BlockPos>,
-    cache: &T,
-    min_y: i32,
-    height: i32,
-    random: &mut RandomGenerator,
-) -> Vec<BlockPos> {
-    let Some(obj) = modifier.as_object() else {
-        return positions;
-    };
-    let kind = obj
-        .get("type")
-        .and_then(Value::as_str)
-        .map_or("", |s| s.strip_prefix("minecraft:").unwrap_or(s));
-    let mut out = Vec::with_capacity(positions.len());
-
-    match kind {
-        "count" => {
-            for pos in positions {
-                let count = eval_int_provider(obj.get("count"), random, 1).clamp(0, 256);
-                for _ in 0..count {
-                    out.push(pos);
-                }
-            }
-        }
-        "rarity_filter" => {
-            let chance = obj
-                .get("chance")
-                .and_then(Value::as_i64)
-                .unwrap_or(1)
-                .max(1) as i32;
-            for pos in positions {
-                if random.next_bounded_i32(chance) == 0 {
-                    out.push(pos);
-                }
-            }
-        }
-        "in_square" => {
-            for pos in positions {
-                let dx = random.next_bounded_i32(16);
-                let dz = random.next_bounded_i32(16);
-                out.push(BlockPos::new(pos.0.x + dx, pos.0.y, pos.0.z + dz));
-            }
-        }
-        "heightmap" => {
-            let hm = obj
-                .get("heightmap")
-                .and_then(Value::as_str)
-                .unwrap_or("MOTION_BLOCKING");
-            for pos in positions {
-                let y = sample_chunk_height(cache, pos.0.x, pos.0.z, min_y, height, hm);
-                out.push(BlockPos::new(pos.0.x, y, pos.0.z));
-            }
-        }
-        "height_range" => {
-            let h_val = obj.get("height");
-            for pos in positions {
-                let y = eval_height_provider(h_val, min_y, height, random);
-                out.push(BlockPos::new(pos.0.x, y, pos.0.z));
-            }
-        }
-        "count_on_every_layer" => {
-            for pos in positions {
-                let count = eval_int_provider(obj.get("count"), random, 1).clamp(0, 64);
-                for _ in 0..count {
-                    let dx = random.next_bounded_i32(16);
-                    let dz = random.next_bounded_i32(16);
-                    let y = sample_chunk_height(
-                        cache,
-                        pos.0.x + dx,
-                        pos.0.z + dz,
-                        min_y,
-                        height,
-                        "MOTION_BLOCKING",
-                    );
-                    out.push(BlockPos::new(pos.0.x + dx, y, pos.0.z + dz));
-                }
-            }
-        }
-        "random_offset" => {
-            let xz = obj.get("xz_spread");
-            let y = obj.get("y_spread");
-            for pos in positions {
-                let dx = eval_int_provider(xz, random, 0);
-                let dy = eval_int_provider(y, random, 0);
-                let dz = eval_int_provider(xz, random, 0);
-                out.push(BlockPos::new(pos.0.x + dx, pos.0.y + dy, pos.0.z + dz));
-            }
-        }
-        "surface_water_depth_filter" => {
-            let max_depth = obj
-                .get("max_water_depth")
-                .and_then(Value::as_i64)
-                .unwrap_or(0) as i32;
-            for pos in positions {
-                let surface =
-                    sample_chunk_height(cache, pos.0.x, pos.0.z, min_y, height, "WORLD_SURFACE_WG");
-                let floor =
-                    sample_chunk_height(cache, pos.0.x, pos.0.z, min_y, height, "OCEAN_FLOOR_WG");
-                if surface - floor <= max_depth {
-                    out.push(pos);
-                }
-            }
-        }
-        "biome"
-        | "noise_based_count"
-        | "noise_threshold_count"
-        | "block_predicate_filter"
-        | "environment_scan"
-        | "fixed_placement" => {
-            // Pass through positions safely (filter predicates can refine further).
-            return positions;
-        }
-        _ => return positions,
-    }
-    out
-}
-
-fn sample_chunk_height<T: GenerationCache>(
-    cache: &T,
-    x: i32,
-    z: i32,
-    min_y: i32,
-    height: i32,
-    heightmap: &str,
-) -> i32 {
-    let chunk_x = x >> 4;
-    let chunk_z = z >> 4;
-    let Some(chunk) = cache.get_chunk(chunk_x, chunk_z) else {
-        return min_y;
-    };
-    let lx = x & 15;
-    let lz = z & 15;
-    let top = min_y + height - 1;
-    let ignore_liquid = matches!(heightmap, "OCEAN_FLOOR" | "OCEAN_FLOOR_WG");
-    for y in (min_y..=top).rev() {
-        let state = chunk.get_block_state(&Vector3::new(lx, y, lz)).to_state();
-        if state.is_air() || (ignore_liquid && state.is_liquid()) {
-            continue;
-        }
-        return y + 1;
-    }
-    min_y
-}
-
-fn set_block_in_cache<T: GenerationCache>(
-    cache: &mut T,
-    x: i32,
-    y: i32,
-    z: i32,
-    state: &'static BlockState,
-) {
-    let cx = x >> 4;
-    let cz = z >> 4;
-    if let Some(chunk) = cache.get_chunk_mut(cx, cz) {
-        let min_y = i32::from(chunk.bottom_y());
-        let max_y = min_y + i32::from(chunk.height());
-        if y >= min_y && y < max_y {
-            chunk.set_block_state(x & 15, y, z & 15, state);
-        }
-    }
-}
-
-fn get_block_in_cache<T: GenerationCache>(
-    cache: &T,
-    x: i32,
-    y: i32,
-    z: i32,
-) -> Option<&'static BlockState> {
-    let cx = x >> 4;
-    let cz = z >> 4;
-    let chunk = cache.get_chunk(cx, cz)?;
-    let min_y = i32::from(chunk.bottom_y());
-    let max_y = min_y + i32::from(chunk.height());
-    if y < min_y || y >= max_y {
-        return None;
-    }
-    Some(
-        chunk
-            .get_block_state(&Vector3::new(x & 15, y, z & 15))
-            .to_state(),
-    )
-}
-
-fn resolve_state_provider(
-    val: Option<&Value>,
-    random: &mut RandomGenerator,
-) -> Option<&'static BlockState> {
-    let obj = val?.as_object()?;
-    let kind = obj
-        .get("type")
-        .and_then(Value::as_str)
-        .map_or("simple_state_provider", |s| {
-            s.strip_prefix("minecraft:").unwrap_or(s)
-        });
-    match kind {
-        "simple_state_provider" => parse_block_state_json(obj.get("state")?),
-        "weighted_state_provider" => {
-            let entries = obj.get("entries")?.as_array()?;
-            let total: i32 = entries
-                .iter()
-                .filter_map(|e| e.get("weight").and_then(Value::as_i64))
-                .map(|w| w.max(0) as i32)
-                .sum();
-            if total <= 0 {
-                return None;
-            }
-            let mut roll = random.next_bounded_i32(total);
-            for e in entries {
-                let w = e.get("weight").and_then(Value::as_i64).unwrap_or(0).max(0) as i32;
-                roll -= w;
-                if roll < 0 {
-                    return parse_block_state_json(e.get("data")?);
-                }
-            }
-            None
-        }
-        _ => obj.get("state").and_then(parse_block_state_json),
-    }
-}
-
-fn matches_rule_test(rule: Option<&Value>, state: &'static BlockState) -> bool {
-    let Some(obj) = rule.and_then(Value::as_object) else {
-        return true;
-    };
-    let kind = obj
-        .get("predicate_type")
-        .and_then(Value::as_str)
-        .map_or("", |s| s.strip_prefix("minecraft:").unwrap_or(s));
-    let block = Block::from_state_id(state.id);
-    match kind {
-        "always_true" => true,
-        "block_match" => obj
-            .get("block")
-            .and_then(Value::as_str)
-            .is_some_and(|b| b.strip_prefix("minecraft:").unwrap_or(b) == block.name),
-        "tag_match" => obj.get("tag").and_then(Value::as_str).is_some_and(|t| {
-            let key = normalize_id(t);
-            lodatium_data::tag_runtime::contains_name(
-                lodatium_data::tag::RegistryKey::Block,
-                &key,
-                block.name,
-            )
-        }),
-        "blockstate_match" => obj
-            .get("block_state")
-            .and_then(parse_block_state_json)
-            .is_some_and(|expected| expected.id == state.id),
-        _ => false,
-    }
-}
-
-#[allow(clippy::too_many_lines, clippy::only_used_in_recursion)]
-#[expect(clippy::too_many_arguments)]
-fn run_configured_feature<T: GenerationCache>(
-    snapshot: &DatapackWorldgenSnapshot,
-    configured: &Value,
-    cache: &mut T,
-    min_y: i32,
-    height: i32,
-    random: &mut RandomGenerator,
-    origin: BlockPos,
-    depth: usize,
-) {
-    if depth > 16 {
-        return;
-    }
-    let Some(obj) = configured.as_object() else {
-        return;
-    };
-    let kind = obj
-        .get("type")
-        .and_then(Value::as_str)
-        .map_or("", |s| s.strip_prefix("minecraft:").unwrap_or(s));
-    let config = obj.get("config");
-
-    match kind {
-        "no_op" => {}
-        "simple_block" => {
-            if let Some(state) =
-                resolve_state_provider(config.and_then(|c| c.get("to_place")), random)
-                && get_block_in_cache(cache, origin.0.x, origin.0.y, origin.0.z)
-                    .is_some_and(BlockState::is_air)
-            {
-                set_block_in_cache(cache, origin.0.x, origin.0.y, origin.0.z, state);
-            }
-        }
-        "ore" => {
-            let Some(cfg) = config.and_then(Value::as_object) else {
-                return;
-            };
-            let size = cfg
-                .get("size")
-                .and_then(Value::as_i64)
-                .unwrap_or(4)
-                .clamp(1, 64) as i32;
-            let Some(targets) = cfg.get("targets").and_then(Value::as_array) else {
-                return;
-            };
-            let radius = ((f64::from(size)).cbrt().ceil() as i32).max(1);
-            let mut placed = 0;
-            for dx in -radius..=radius {
-                for dy in -radius..=radius {
-                    for dz in -radius..=radius {
-                        if placed >= size {
-                            return;
-                        }
-                        if dx * dx + dy * dy + dz * dz > radius * radius + 1 {
-                            continue;
-                        }
-                        let x = origin.0.x + dx;
-                        let y = origin.0.y + dy;
-                        let z = origin.0.z + dz;
-                        let Some(existing) = get_block_in_cache(cache, x, y, z) else {
-                            continue;
-                        };
-                        for target in targets {
-                            if matches_rule_test(target.get("target"), existing)
-                                && let Some(state) =
-                                    target.get("state").and_then(parse_block_state_json)
-                            {
-                                set_block_in_cache(cache, x, y, z, state);
-                                placed += 1;
-                                break;
-                            }
-                        }
-                    }
-                }
-            }
-        }
-        "forest_rock" => {
-            if let Some(state) = config
-                .and_then(|c| c.get("state"))
-                .and_then(parse_block_state_json)
-            {
-                let rx = 1 + random.next_bounded_i32(2);
-                let ry = 1 + random.next_bounded_i32(2);
-                let rz = 1 + random.next_bounded_i32(2);
-                for dx in -rx..=rx {
-                    for dy in -ry..=ry {
-                        for dz in -rz..=rz {
-                            if dx * dx + dy * dy + dz * dz <= rx * rx + 1 {
-                                set_block_in_cache(
-                                    cache,
-                                    origin.0.x + dx,
-                                    origin.0.y + dy,
-                                    origin.0.z + dz,
-                                    state,
-                                );
-                            }
-                        }
-                    }
-                }
-            }
-        }
-        "tree" => {
-            let Some(cfg) = config.and_then(Value::as_object) else {
-                return;
-            };
-            let trunk_state = resolve_state_provider(cfg.get("trunk_provider"), random)
-                .unwrap_or(Block::OAK_LOG.default_state);
-            let foliage_state = resolve_state_provider(cfg.get("foliage_provider"), random)
-                .unwrap_or(Block::OAK_LEAVES.default_state);
-            let base_height = cfg
-                .get("trunk_placer")
-                .and_then(|tp| tp.get("base_height"))
-                .and_then(Value::as_i64)
-                .unwrap_or(5)
-                .clamp(2, 24) as i32;
-            let rand_a = cfg
-                .get("trunk_placer")
-                .and_then(|tp| tp.get("height_rand_a"))
-                .and_then(Value::as_i64)
-                .unwrap_or(2)
-                .clamp(0, 12) as i32;
-            let trunk_h = base_height
-                + if rand_a > 0 {
-                    random.next_bounded_i32(rand_a + 1)
-                } else {
-                    0
-                };
-            // Ensure ground below is solid and space is free.
-            if get_block_in_cache(cache, origin.0.x, origin.0.y - 1, origin.0.z)
-                .is_none_or(|b| b.is_air() || b.is_liquid())
-            {
-                return;
-            }
-            for dy in 0..trunk_h {
-                set_block_in_cache(cache, origin.0.x, origin.0.y + dy, origin.0.z, trunk_state);
-            }
-            for dy in (trunk_h - 3).max(1)..=trunk_h + 1 {
-                let rad: i32 = if dy >= trunk_h { 1 } else { 2 };
-                for dx in -rad..=rad {
-                    for dz in -rad..=rad {
-                        if dx == 0 && dz == 0 && dy < trunk_h {
-                            continue;
-                        }
-                        if dx.abs() == rad && dz.abs() == rad && dy >= trunk_h {
-                            continue;
-                        }
-                        let x = origin.0.x + dx;
-                        let y = origin.0.y + dy;
-                        let z = origin.0.z + dz;
-                        if get_block_in_cache(cache, x, y, z).is_some_and(BlockState::is_air) {
-                            set_block_in_cache(cache, x, y, z, foliage_state);
-                        }
-                    }
-                }
-            }
-        }
-        "random_patch" | "flower" | "no_bonemeal_flower" => {
-            let Some(cfg) = config.and_then(Value::as_object) else {
-                return;
-            };
-            let tries = cfg
-                .get("tries")
-                .and_then(Value::as_i64)
-                .unwrap_or(32)
-                .clamp(1, 96) as i32;
-            let xz_spread = cfg
-                .get("xz_spread")
-                .and_then(Value::as_i64)
-                .unwrap_or(7)
-                .clamp(1, 15) as i32;
-            let y_spread = cfg
-                .get("y_spread")
-                .and_then(Value::as_i64)
-                .unwrap_or(3)
-                .clamp(1, 8) as i32;
-            let Some(inner_placed) = cfg.get("feature") else {
-                return;
-            };
-            let resolved_inner = match inner_placed {
-                Value::String(id) => snapshot.get_placed_feature(id),
-                Value::Object(_) => Some(inner_placed),
-                _ => None,
-            };
-            let Some(inner) = resolved_inner else {
-                return;
-            };
-            for _ in 0..tries {
-                let dx =
-                    random.next_bounded_i32(xz_spread + 1) - random.next_bounded_i32(xz_spread + 1);
-                let dy =
-                    random.next_bounded_i32(y_spread + 1) - random.next_bounded_i32(y_spread + 1);
-                let dz =
-                    random.next_bounded_i32(xz_spread + 1) - random.next_bounded_i32(xz_spread + 1);
-                let target = BlockPos::new(origin.0.x + dx, origin.0.y + dy, origin.0.z + dz);
-                if let Some(inner_feat) = inner.get("feature") {
-                    let cfg_inner = match inner_feat {
-                        Value::String(id) => snapshot.get_configured_feature(id),
-                        Value::Object(_) => Some(inner_feat),
-                        _ => None,
-                    };
-                    if let Some(cfg_val) = cfg_inner {
-                        run_configured_feature(
-                            snapshot,
-                            cfg_val,
-                            cache,
-                            min_y,
-                            height,
-                            random,
-                            target,
-                            depth + 1,
-                        );
-                    }
-                }
-            }
-        }
-        "simple_random_selector" => {
-            if let Some(features) = config
-                .and_then(|c| c.get("features"))
-                .and_then(Value::as_array)
-                && !features.is_empty()
-            {
-                let pick = &features[random.next_bounded_i32(features.len() as i32) as usize];
-                let inner = match pick {
-                    Value::String(id) => snapshot.get_placed_feature(id),
-                    Value::Object(_) => Some(pick),
-                    _ => None,
-                };
-                if let Some(placed) = inner
-                    && let Some(feat) = placed.get("feature")
-                {
-                    let cfg_inner = match feat {
-                        Value::String(id) => snapshot.get_configured_feature(id),
-                        Value::Object(_) => Some(feat),
-                        _ => None,
-                    };
-                    if let Some(cfg_val) = cfg_inner {
-                        run_configured_feature(
-                            snapshot,
-                            cfg_val,
-                            cache,
-                            min_y,
-                            height,
-                            random,
-                            origin,
-                            depth + 1,
-                        );
-                    }
-                }
-            }
-        }
-        "random_selector" => {
-            let Some(cfg) = config.and_then(Value::as_object) else {
-                return;
-            };
-            if let Some(entries) = cfg.get("features").and_then(Value::as_array) {
-                for entry in entries {
-                    let chance = entry.get("chance").and_then(Value::as_f64).unwrap_or(0.5);
-                    if f64::from(random.next_f32()) < chance
-                        && let Some(feat_ref) = entry.get("feature")
-                    {
-                        let inner = match feat_ref {
-                            Value::String(id) => snapshot.get_placed_feature(id),
-                            Value::Object(_) => Some(feat_ref),
-                            _ => None,
-                        };
-                        if let Some(placed) = inner
-                            && let Some(feat) = placed.get("feature")
-                        {
-                            let cfg_inner = match feat {
-                                Value::String(id) => snapshot.get_configured_feature(id),
-                                Value::Object(_) => Some(feat),
-                                _ => None,
-                            };
-                            if let Some(cfg_val) = cfg_inner {
-                                run_configured_feature(
-                                    snapshot,
-                                    cfg_val,
-                                    cache,
-                                    min_y,
-                                    height,
-                                    random,
-                                    origin,
-                                    depth + 1,
-                                );
-                                return;
-                            }
-                        }
-                    }
-                }
-            }
-            if let Some(default_ref) = cfg.get("default") {
-                let inner = match default_ref {
-                    Value::String(id) => snapshot.get_placed_feature(id),
-                    Value::Object(_) => Some(default_ref),
-                    _ => None,
-                };
-                if let Some(placed) = inner
-                    && let Some(feat) = placed.get("feature")
-                {
-                    let cfg_inner = match feat {
-                        Value::String(id) => snapshot.get_configured_feature(id),
-                        Value::Object(_) => Some(feat),
-                        _ => None,
-                    };
-                    if let Some(cfg_val) = cfg_inner {
-                        run_configured_feature(
-                            snapshot,
-                            cfg_val,
-                            cache,
-                            min_y,
-                            height,
-                            random,
-                            origin,
-                            depth + 1,
-                        );
-                    }
-                }
-            }
-        }
-        "disk" => {
-            let Some(cfg) = config.and_then(Value::as_object) else {
-                return;
-            };
-            let radius = eval_int_provider(cfg.get("radius"), random, 2).clamp(1, 8);
-            let half_h = cfg
-                .get("half_height")
-                .and_then(Value::as_i64)
-                .unwrap_or(1)
-                .clamp(1, 4) as i32;
-            let state = cfg
-                .get("state_provider")
-                .and_then(|sp| sp.get("fallback"))
-                .and_then(|fb| resolve_state_provider(Some(fb), random))
-                .or_else(|| resolve_state_provider(cfg.get("state_provider"), random));
-            let Some(state) = state else {
-                return;
-            };
-            for dx in -radius..=radius {
-                for dz in -radius..=radius {
-                    if dx * dx + dz * dz > radius * radius {
-                        continue;
-                    }
-                    for dy in -half_h..=half_h {
-                        let x = origin.0.x + dx;
-                        let y = origin.0.y + dy;
-                        let z = origin.0.z + dz;
-                        if get_block_in_cache(cache, x, y, z)
-                            .is_some_and(|b| !b.is_air() && !b.is_liquid())
-                        {
-                            set_block_in_cache(cache, x, y, z, state);
-                        }
-                    }
-                }
-            }
-        }
-        "block_column" => {
-            let Some(layers) = config
-                .and_then(|c| c.get("layers"))
-                .and_then(Value::as_array)
-            else {
-                return;
-            };
-            let dir_y = if config
-                .and_then(|c| c.get("direction"))
-                .and_then(Value::as_str)
-                == Some("down")
-            {
-                -1
-            } else {
-                1
-            };
-            let mut y = origin.0.y;
-            for layer in layers {
-                let h = eval_int_provider(layer.get("height"), random, 1).clamp(0, 32);
-                if let Some(state) = resolve_state_provider(layer.get("provider"), random) {
-                    for _ in 0..h {
-                        set_block_in_cache(cache, origin.0.x, y, origin.0.z, state);
-                        y += dir_y;
-                    }
-                }
-            }
-        }
-        "vegetation_patch" | "waterlogged_vegetation_patch" => {
-            let Some(cfg) = config.and_then(Value::as_object) else {
-                return;
-            };
-            let xz_radius = eval_int_provider(cfg.get("xz_radius"), random, 4).clamp(1, 10);
-            let depth_blocks = eval_int_provider(cfg.get("depth"), random, 1).clamp(1, 4);
-            let veg_chance = cfg
-                .get("vegetation_chance")
-                .and_then(Value::as_f64)
-                .unwrap_or(0.5);
-            let replaceable = cfg
-                .get("replaceable")
-                .and_then(Value::as_str)
-                .map(|s| s.trim_start_matches('#'));
-            let ground_state = resolve_state_provider(cfg.get("ground_state"), random);
-            let veg_feature = cfg.get("vegetation_feature").and_then(|vf| match vf {
-                Value::String(id) => snapshot.get_placed_feature(id),
-                Value::Object(_) => Some(vf),
-                _ => None,
-            });
-            let is_ceiling = cfg.get("surface").and_then(Value::as_str) == Some("ceiling");
-            let dy_step = if is_ceiling { 1 } else { -1 };
-
-            for dx in -xz_radius..=xz_radius {
-                for dz in -xz_radius..=xz_radius {
-                    if dx * dx + dz * dz > xz_radius * xz_radius + 1 {
-                        continue;
-                    }
-                    let wx = origin.0.x + dx;
-                    let wz = origin.0.z + dz;
-                    // Find ground surface near origin.y
-                    let mut surface_y = None;
-                    for off in -2..=2 {
-                        let y = origin.0.y + off;
-                        let Some(cur) = get_block_in_cache(cache, wx, y, wz) else {
-                            continue;
-                        };
-                        let Some(above) = get_block_in_cache(cache, wx, y - dy_step, wz) else {
-                            continue;
-                        };
-                        if !cur.is_air() && !cur.is_liquid() && above.is_air() {
-                            surface_y = Some(y);
-                            break;
-                        }
-                    }
-                    let Some(sy) = surface_y else {
-                        continue;
-                    };
-                    if let Some(gs) = ground_state {
-                        for d in 0..depth_blocks {
-                            let y = sy + d * dy_step;
-                            let Some(existing) = get_block_in_cache(cache, wx, y, wz) else {
-                                break;
-                            };
-                            let ok = replaceable.is_none_or(|tag| {
-                                let key = normalize_id(tag);
-                                lodatium_data::tag_runtime::contains_name(
-                                    lodatium_data::tag::RegistryKey::Block,
-                                    &key,
-                                    Block::from_state_id(existing.id).name,
-                                )
-                            });
-                            if ok {
-                                set_block_in_cache(cache, wx, y, wz, gs);
-                            }
-                        }
-                    }
-                    if f64::from(random.next_f32()) < veg_chance
-                        && let Some(placed) = veg_feature
-                        && let Some(feat) = placed.get("feature")
-                    {
-                        let cfg_inner = match feat {
-                            Value::String(id) => snapshot.get_configured_feature(id),
-                            Value::Object(_) => Some(feat),
-                            _ => None,
-                        };
-                        if let Some(cfg_val) = cfg_inner {
-                            run_configured_feature(
-                                snapshot,
-                                cfg_val,
-                                cache,
-                                min_y,
-                                height,
-                                random,
-                                BlockPos::new(wx, sy - dy_step, wz),
-                                depth + 1,
-                            );
-                        }
-                    }
-                }
-            }
-        }
-        "root_system" => {
-            let Some(cfg) = config.and_then(Value::as_object) else {
-                return;
-            };
-            let max_height = cfg
-                .get("required_vertical_space_for_tree")
-                .and_then(Value::as_i64)
-                .unwrap_or(4)
-                .clamp(1, 16) as i32;
-            let root_max = cfg
-                .get("root_column_max_height")
-                .and_then(Value::as_i64)
-                .unwrap_or(24)
-                .clamp(1, 64) as i32;
-            let root_state = resolve_state_provider(cfg.get("root_state_provider"), random);
-            let hanging_state =
-                resolve_state_provider(cfg.get("hanging_root_state_provider"), random);
-            // Search upward from origin for surface and place root column + tree feature.
-            for dy in 1..=root_max {
-                let y = origin.0.y + dy;
-                let Some(cur) = get_block_in_cache(cache, origin.0.x, y, origin.0.z) else {
-                    break;
-                };
-                if cur.is_air() {
-                    let has_room = (0..max_height).all(|h| {
-                        get_block_in_cache(cache, origin.0.x, y + h, origin.0.z)
-                            .is_some_and(BlockState::is_air)
-                    });
-                    if has_room {
-                        if let Some(rs) = root_state {
-                            for ry in origin.0.y..y {
-                                set_block_in_cache(cache, origin.0.x, ry, origin.0.z, rs);
-                            }
-                        }
-                        if let Some(hs) = hanging_state
-                            && get_block_in_cache(cache, origin.0.x, origin.0.y - 1, origin.0.z)
-                                .is_some_and(BlockState::is_air)
-                        {
-                            set_block_in_cache(cache, origin.0.x, origin.0.y - 1, origin.0.z, hs);
-                        }
-                        if let Some(tree_ref) = cfg.get("feature") {
-                            let placed = match tree_ref {
-                                Value::String(id) => snapshot.get_placed_feature(id),
-                                Value::Object(_) => Some(tree_ref),
-                                _ => None,
-                            };
-                            if let Some(p) = placed
-                                && let Some(feat) = p.get("feature")
-                            {
-                                let cfg_inner = match feat {
-                                    Value::String(id) => snapshot.get_configured_feature(id),
-                                    Value::Object(_) => Some(feat),
-                                    _ => None,
-                                };
-                                if let Some(cfg_val) = cfg_inner {
-                                    run_configured_feature(
-                                        snapshot,
-                                        cfg_val,
-                                        cache,
-                                        min_y,
-                                        height,
-                                        random,
-                                        BlockPos::new(origin.0.x, y, origin.0.z),
-                                        depth + 1,
-                                    );
-                                }
-                            }
-                        }
-                    }
-                    break;
-                }
-            }
-        }
-        other => {
-            static WARNED_TYPES: LazyLock<dashmap::DashSet<String>> =
-                LazyLock::new(dashmap::DashSet::new);
-            if WARNED_TYPES.insert(other.to_owned()) {
-                warn!("Unsupported custom configured_feature type '{kind}' skipped");
-            }
-        }
     }
 }
 

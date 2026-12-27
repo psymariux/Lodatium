@@ -4,10 +4,13 @@ use lodatium_util::math::vector3::Vector3;
 use super::density_volume::DensityVolume;
 
 pub(crate) mod beardifier;
+pub(crate) mod domain_warp;
 pub(crate) mod math;
 pub(crate) mod misc;
 pub(crate) mod noise;
+pub(crate) mod range;
 pub(crate) mod spline;
+pub(crate) mod upscale;
 
 #[cfg(test)]
 mod test;

@@ -1,11 +1,89 @@
 use lodatium_data::tag::Taggable;
-use lodatium_data::{Block, BlockState, block_properties::BrownMushroomBlockLikeProperties, tag};
+use lodatium_data::{
+    Block, BlockState,
+    block_properties::{BlockProperties, BrownMushroomBlockLikeProperties},
+    tag,
+};
 use lodatium_util::{
     math::position::BlockPos,
     random::{RandomGenerator, RandomImpl},
 };
 
 use crate::generation::proto_chunk::GenerationCache;
+use crate::generation::{
+    block_predicate::BlockPredicate, block_state_provider::BlockStateProvider,
+};
+use crate::world::WorldPortalExt;
+
+/// The fields a datapack can set on a huge mushroom. Built-in ones use fixed values.
+pub struct HugeMushroomConfig {
+    pub cap_provider: BlockStateProvider,
+    pub stem_provider: BlockStateProvider,
+    pub foliage_radius: i32,
+    pub can_place_on: BlockPredicate,
+}
+
+pub type ConfiguredMushroom<'a> = Option<(&'a HugeMushroomConfig, &'a dyn WorldPortalExt)>;
+
+/// The cap block with the faces of `faces`, which also sets `up` for a red cap.
+pub fn mushroom_cap_state<T: GenerationCache>(
+    configured: ConfiguredMushroom<'_>,
+    chunk: &T,
+    random: &mut RandomGenerator,
+    origin: BlockPos,
+    block: &Block,
+    faces: BrownMushroomBlockLikeProperties,
+    set_up: bool,
+) -> &'static BlockState {
+    let Some((config, block_registry)) = configured else {
+        return BlockState::from_id(faces.to_state_id(block));
+    };
+    let state = config
+        .cap_provider
+        .get(random, origin, chunk, block_registry);
+    let cap = Block::from_state_id(state.id);
+    if !BrownMushroomBlockLikeProperties::handles_block_id(cap.id) {
+        return state;
+    }
+    let mut own = BrownMushroomBlockLikeProperties::from_state_id(state.id);
+    own.west = faces.west;
+    own.east = faces.east;
+    own.north = faces.north;
+    own.south = faces.south;
+    if set_up {
+        own.up = faces.up;
+    }
+    BlockState::from_id(own.to_state_id(cap))
+}
+
+pub fn place_mushroom_stem<T: GenerationCache>(
+    configured: ConfiguredMushroom<'_>,
+    chunk: &mut T,
+    random: &mut RandomGenerator,
+    origin: BlockPos,
+    tree_height: i32,
+) {
+    let stem_props = BrownMushroomBlockLikeProperties {
+        up: false,
+        down: false,
+        north: true,
+        east: true,
+        south: true,
+        west: true,
+    };
+    for i in 0..tree_height {
+        let stem_state = configured.map_or_else(
+            || BlockState::from_id(stem_props.to_state_id(&Block::MUSHROOM_STEM)),
+            |(config, block_registry)| {
+                config
+                    .stem_provider
+                    .get(random, origin, chunk, block_registry)
+            },
+        );
+        let stem_pos = BlockPos::new(origin.0.x, origin.0.y + i, origin.0.z);
+        place_mushroom_block(chunk, &stem_pos, stem_state);
+    }
+}
 
 pub fn mushroom_tree_height(random: &mut RandomGenerator) -> i32 {
     let mut height = random.next_bounded_i32(3) + 4;
@@ -43,6 +121,17 @@ impl HugeBrownMushroomFeature {
         random: &mut RandomGenerator,
         pos: BlockPos,
     ) -> bool {
+        Self::grow(None, chunk, min_y, height, random, pos)
+    }
+
+    pub fn grow<T: GenerationCache>(
+        configured: ConfiguredMushroom<'_>,
+        chunk: &mut T,
+        min_y: i8,
+        height: u16,
+        random: &mut RandomGenerator,
+        pos: BlockPos,
+    ) -> bool {
         let tree_height = mushroom_tree_height(random);
 
         let min_y = i32::from(min_y);
@@ -51,13 +140,22 @@ impl HugeBrownMushroomFeature {
             return false;
         }
 
-        let below_block = chunk.get_block(&pos.down());
-        if !below_block.has_tag(&tag::Block::MINECRAFT_HUGE_BROWN_MUSHROOM_CAN_PLACE_ON) {
+        let can_place = configured.map_or_else(
+            || {
+                chunk
+                    .get_block(&pos.down())
+                    .has_tag(&tag::Block::MINECRAFT_HUGE_BROWN_MUSHROOM_CAN_PLACE_ON)
+            },
+            |(config, block_registry)| config.can_place_on.test(block_registry, chunk, &pos.down()),
+        );
+        if !can_place {
             return false;
         }
+        let foliage_radius =
+            configured.map_or(Self::FOLIAGE_RADIUS, |(config, _)| config.foliage_radius);
 
         for dy in 0..=tree_height {
-            let radius = if dy <= 3 { 0 } else { Self::FOLIAGE_RADIUS };
+            let radius = if dy <= 3 { 0 } else { foliage_radius };
             for dx in -radius..=radius {
                 for dz in -radius..=radius {
                     let check_pos = BlockPos::new(pos.0.x + dx, pos.0.y + dy, pos.0.z + dz);
@@ -69,7 +167,7 @@ impl HugeBrownMushroomFeature {
             }
         }
 
-        let radius = Self::FOLIAGE_RADIUS;
+        let radius = foliage_radius;
         let cap_y = pos.0.y + tree_height;
         for j in -radius..=radius {
             for k in -radius..=radius {
@@ -88,25 +186,21 @@ impl HugeBrownMushroomFeature {
                     north: k == -radius || (on_x_edge && k == 1 - radius),
                     south: k == radius || (on_x_edge && k == radius - 1),
                 };
-                let state_id = props.to_state_id(&Block::BROWN_MUSHROOM_BLOCK);
+                let state = mushroom_cap_state(
+                    configured,
+                    chunk,
+                    random,
+                    pos,
+                    &Block::BROWN_MUSHROOM_BLOCK,
+                    props,
+                    false,
+                );
                 let cap_pos = BlockPos::new(pos.0.x + j, cap_y, pos.0.z + k);
-                place_mushroom_block(chunk, &cap_pos, BlockState::from_id(state_id));
+                place_mushroom_block(chunk, &cap_pos, state);
             }
         }
 
-        let stem_props = BrownMushroomBlockLikeProperties {
-            up: false,
-            down: false,
-            north: true,
-            east: true,
-            south: true,
-            west: true,
-        };
-        let stem_state = BlockState::from_id(stem_props.to_state_id(&Block::MUSHROOM_STEM));
-        for i in 0..tree_height {
-            let stem_pos = BlockPos::new(pos.0.x, pos.0.y + i, pos.0.z);
-            place_mushroom_block(chunk, &stem_pos, stem_state);
-        }
+        place_mushroom_stem(configured, chunk, random, pos, tree_height);
 
         true
     }

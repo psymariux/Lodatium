@@ -622,6 +622,50 @@ fn parity_base_amplitude(base_octave: i32, amplitudes: &[f64]) -> f64 {
     }
 }
 
+/// How a noise definition scales the sum of its octaves.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum Normalization {
+    Disabled,
+    Enabled,
+    Legacy,
+}
+
+/// Rescales a noise definition to the amplitudes [`NormalNoise::new`] expects, which always
+/// applies the pre-26.4 normalisation itself.
+#[must_use]
+pub fn parity_amplitudes(
+    base_amplitude: f64,
+    octave_count: usize,
+    normalization: Normalization,
+    modifiers: &[f64],
+) -> Vec<f64> {
+    let octaves = build_octaves(0, 1.0, octave_count, true, modifiers);
+    let target_amplitude: f64 = octaves.iter().map(|o| o.amplitude.abs()).sum();
+    let factor = compute_normalization_factor(target_amplitude, &octaves);
+    if factor == 0.0 {
+        return vec![0.0; octave_count];
+    }
+    let parity = parity_normalization_factor(1.0, octave_count, modifiers);
+    let scale = match normalization {
+        Normalization::Enabled => base_amplitude * factor / parity,
+        Normalization::Legacy => base_amplitude * base_amplitude,
+        Normalization::Disabled => {
+            let octave_scale = PERSISTENCE.powi(-(octave_count as i32 - 1))
+                / (PERSISTENCE.powi(-(octave_count as i32)) - 1.0);
+            base_amplitude * factor / (parity * octave_scale)
+        }
+    };
+    // Vanilla's own noises store the rounded inverse of this factor.
+    let scale = if (scale - 1.0).abs() < 1.0e-12 {
+        1.0
+    } else {
+        scale
+    };
+    (0..octave_count)
+        .map(|i| amplitude_modifier(modifiers, i) * scale)
+        .collect()
+}
+
 pub fn legacy_fbm(
     random: &mut impl RandomImpl,
     first_octave: i32,

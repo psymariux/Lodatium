@@ -1,14 +1,14 @@
-use lodatium_data::{BlockState, BlockStateId};
+use lodatium_data::BlockState;
 use lodatium_util::math::int_provider::{IntProvider, UniformIntProvider};
 use lodatium_util::math::position::BlockPos;
 use lodatium_util::random::{RandomGenerator, RandomImpl};
 
-use super::TrunkPlacer;
+use super::{TrunkPlacer, with_axis};
 use crate::generation::block_state_provider::BlockStateProvider;
 use crate::generation::feature::features::tree::TreeNode;
 use crate::generation::proto_chunk::GenerationCache;
 use crate::world::WorldPortalExt;
-use lodatium_data::block_properties::{Axis, PaleOakWoodLikeProperties};
+use lodatium_data::block_properties::Axis;
 
 pub struct CherryTrunkPlacer {
     pub count: IntProvider,
@@ -161,7 +161,7 @@ impl CherryTrunkPlacer {
         } else {
             Axis::Z
         };
-        let sideways_state = Self::get_sideways_state(trunk_state.id, axis).to_state();
+        let sideways_state = with_axis(trunk_state.id, axis).to_state();
 
         for _ in 0..steps_horizontally {
             log_pos = log_pos.add(branch_direction.0.x, 0, branch_direction.0.z);
@@ -206,12 +206,5 @@ impl CherryTrunkPlacer {
                 }
             }
         }
-    }
-
-    fn get_sideways_state(id: BlockStateId, axis: Axis) -> BlockStateId {
-        let block = id.to_block();
-        let mut props = PaleOakWoodLikeProperties::from_state_id(id);
-        props.axis = axis;
-        props.to_state_id(block)
     }
 }

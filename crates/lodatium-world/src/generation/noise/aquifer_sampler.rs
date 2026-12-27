@@ -1,7 +1,7 @@
 use lodatium_data::{Block, BlockState, noise_settings::NoiseSettings};
 use lodatium_util::{
     math::{clamped_map, floor_div, vector3::Vector3},
-    random::{RandomImpl, xoroshiro128::XoroshiroSplitter},
+    random::{RandomDeriverImpl, RandomImpl},
 };
 
 use crate::generation::{
@@ -95,7 +95,7 @@ impl<'a> CarverAquiferSampler<'a> {
             aquifer: WorldAquiferSampler::new(
                 chunk_x,
                 chunk_z,
-                &random_config.aquifer_random_deriver,
+                random_config,
                 shape.min_y,
                 shape.height,
                 fluid_level,
@@ -131,7 +131,7 @@ impl<'a> CarverAquiferSampler<'a> {
                 WorldAquiferSampler::new(
                     chunk_x,
                     chunk_z,
-                    &random_config.aquifer_random_deriver,
+                    random_config,
                     shape.min_y,
                     shape.height,
                     fluid_level,
@@ -256,7 +256,7 @@ impl WorldAquiferSampler {
     pub fn new(
         chunk_x: i32,
         chunk_z: i32,
-        random_deriver: &XoroshiroSplitter,
+        random_config: &GlobalRandomConfig,
         minimum_y: i8,
         height: u16,
         fluid_level: StandardChunkFluidLevelSampler,
@@ -289,10 +289,17 @@ impl WorldAquiferSampler {
                     let y = start_y as i32 + offset_y as i32;
                     let z = start_z + offset_z as i32;
 
-                    let mut random = random_deriver.split_pos(x, y, z);
-                    let rand_x = x * 16 + random.next_bounded_i32(10);
-                    let rand_y = y * 12 + random.next_bounded_i32(9);
-                    let rand_z = z * 16 + random.next_bounded_i32(10);
+                    let [random_x, random_y, random_z] =
+                        random_config.legacy_aquifer_deriver.as_ref().map_or_else(
+                            || {
+                                let deriver = &random_config.aquifer_random_deriver;
+                                Self::cell_offset(deriver.split_pos(x, y, z))
+                            },
+                            |deriver| Self::cell_offset(deriver.split_pos(x, y, z)),
+                        );
+                    let rand_x = x * 16 + random_x;
+                    let rand_y = y * 12 + random_y;
+                    let rand_z = z * 16 + random_z;
 
                     let index =
                         packed_position_index!(offset_x, offset_y, offset_z, size_y, size_z);
@@ -317,6 +324,14 @@ impl WorldAquiferSampler {
             surface_level_sample_max_z,
             skip_sampling_above_y: None,
         }
+    }
+
+    fn cell_offset(mut random: impl RandomImpl) -> [i32; 3] {
+        [
+            random.next_bounded_i32(10),
+            random.next_bounded_i32(9),
+            random.next_bounded_i32(10),
+        ]
     }
 
     fn skip_sampling_above_y(
@@ -345,7 +360,7 @@ impl WorldAquiferSampler {
             z += 4;
         }
 
-        let adjusted_surface_level = max_surface_level + 8;
+        let adjusted_surface_level = max_surface_level.wrapping_add(8);
         let skip_sampling_above_grid_y = local_y!(adjusted_surface_level + 12) + 1;
         let y = from_grid_y!(skip_sampling_above_grid_y, 11) - 1;
 
@@ -416,11 +431,11 @@ impl WorldAquiferSampler {
         if (block_state1 != &LAVA_BLOCK || block_state2 != &WATER_BLOCK)
             && (block_state1 != &WATER_BLOCK || block_state2 != &LAVA_BLOCK)
         {
-            let level_diff = (level_1.max_y - level_2.max_y).abs();
+            let level_diff = level_1.max_y.wrapping_sub(level_2.max_y).wrapping_abs();
             if level_diff == 0 {
                 0.0
             } else {
-                let avg_level = 0.5 * (level_1.max_y + level_2.max_y) as f32;
+                let avg_level = 0.5 * level_1.max_y.wrapping_add(level_2.max_y) as f32;
                 let scaled_level = y as f32 + 0.5 - avg_level;
                 let halved_diff = level_diff as f32 / 2.0;
 
@@ -500,7 +515,7 @@ impl WorldAquiferSampler {
             let z = block_z + section_coords::section_to_block(offset_z as i32);
 
             let n = height_estimator.estimate_height(x, z);
-            let o = n + 8;
+            let o = n.wrapping_add(8);
             let bl2 = offset_x == 0 && offset_z == 0;
 
             if bl2 && k > o {
@@ -550,12 +565,12 @@ impl WorldAquiferSampler {
     ) -> i32 {
         let pos = Vector3::new(block_x, block_y, block_z);
 
-        let is_deep_dark = router.erosion(&pos) < -0.225 && router.depth(&pos) > 0.9;
-
-        let (d, e) = if is_deep_dark {
+        let (d, e) = if router.excludes_aquifer(&pos) {
             (-1.0, -1.0)
         } else {
-            let top_y = surface_height_estimate + 8 - block_y;
+            let top_y = surface_height_estimate
+                .wrapping_add(8)
+                .wrapping_sub(block_y);
             let f = if map_y {
                 clamped_map(top_y as f32, 0.0, 64.0, 1.0, 0.0)
             } else {
@@ -598,8 +613,8 @@ impl WorldAquiferSampler {
         let local_y = y * 40 + 20;
 
         let sample = router.fluid_level_spread_noise(&Vector3::new(x, y, z)) * 10.0;
-        let to_nearest_multiple_of_three = (sample / 3.0).floor() as i32 * 3;
-        let local_height = to_nearest_multiple_of_three + local_y;
+        let to_nearest_multiple_of_three = ((sample / 3.0).floor() as i32).wrapping_mul(3);
+        let local_height = to_nearest_multiple_of_three.wrapping_add(local_y);
 
         surface_height_estimate.min(local_height)
     }

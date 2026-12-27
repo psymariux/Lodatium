@@ -563,6 +563,7 @@ impl World {
     ) -> Self {
         // TODO
         let generation_settings = NoiseSettings::from_dimension(&dimension);
+        let sea_level = level.world_gen().noise_settings().sea_level;
         let level_time = LevelTime::for_dimension(&dimension, &level_info.load());
 
         // POI regions are loaded from disk when queried.
@@ -617,7 +618,7 @@ impl World {
             sleep_status: std::sync::Mutex::new(sleep_status::SleepStatus::default()),
             scoreboard_save: std::sync::Mutex::default(),
             block_registry,
-            sea_level: generation_settings.sea_level,
+            sea_level,
             min_y: i32::from(generation_settings.shape.min_y),
             synced_block_event_queue: std::sync::Mutex::new(RingSet::default()),
             handling_tick: std::sync::atomic::AtomicBool::new(false),

@@ -24,6 +24,7 @@ pub enum BlockPredicate {
     AllOf(AllOfBlockPredicate),
     Not(NotBlockPredicate),
     Unobstructed(UnobstructedBlockPredicate),
+    VolumeMatch(VolumeMatchBlockPredicate),
     AlwaysTrue,
 }
 
@@ -49,6 +50,9 @@ impl BlockPredicate {
             Self::AllOf(predicate) => predicate.test(block_registry, chunk, pos),
             Self::Not(predicate) => predicate.test(block_registry, chunk, pos),
             Self::Unobstructed(predicate) => predicate.test(chunk, pos),
+            Self::VolumeMatch(volume) => volume
+                .positions(pos)
+                .all(|p| volume.predicate.test(block_registry, chunk, &p)),
             Self::AlwaysTrue => true,
         }
     }
@@ -74,6 +78,9 @@ impl BlockPredicate {
             Self::AllOf(predicate) => predicate.test_world(block_registry, world, pos),
             Self::Not(predicate) => predicate.test_world(block_registry, world, pos),
             Self::Unobstructed(predicate) => predicate.test_world(world, pos),
+            Self::VolumeMatch(volume) => volume
+                .positions(pos)
+                .all(|p| volume.predicate.test_world(world, block_registry, &p)),
             Self::AlwaysTrue => true,
         }
     }
@@ -416,6 +423,19 @@ impl UnobstructedBlockPredicate {
 
     pub const fn test_world(&self, _world: &dyn BlockAccessor, _pos: &BlockPos) -> bool {
         true
+    }
+}
+
+/// `minecraft:volume_match`: every position of the box around `pos` has to match.
+pub struct VolumeMatchBlockPredicate {
+    pub min: Vector3<i32>,
+    pub max: Vector3<i32>,
+    pub predicate: Box<BlockPredicate>,
+}
+
+impl VolumeMatchBlockPredicate {
+    fn positions(&self, pos: &BlockPos) -> impl Iterator<Item = BlockPos> {
+        BlockPos::iterate(pos.offset(self.min), pos.offset(self.max))
     }
 }
 

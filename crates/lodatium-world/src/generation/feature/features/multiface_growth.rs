@@ -218,6 +218,9 @@ impl MultifaceGrowthFeature {
 
         let state_id = props.to_state_id(block);
         chunk.set_block_state(&pos.0, BlockState::from_id(state_id));
+        if let Some(owner) = chunk.get_chunk_mut(pos.0.x >> 4, pos.0.z >> 4) {
+            owner.post_processing.push(pos.as_long());
+        }
     }
 
     fn get_valid_directions(&self) -> Vec<BlockDirection> {
