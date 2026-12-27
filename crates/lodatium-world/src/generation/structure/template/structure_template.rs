@@ -1052,7 +1052,8 @@ impl StructureTemplate {
 
     /// Loads a structure template from gzipped NBT bytes.
     pub fn from_nbt_bytes(bytes: &[u8]) -> Result<Self, TemplateError> {
-        let compound = read_gzip_compound_tag(Cursor::new(bytes))?;
+        let mut compound = read_gzip_compound_tag(Cursor::new(bytes))?;
+        lodatium_datafix::structure_blocks::update_structure_blocks(&mut compound);
         Self::from_nbt_compound(&compound)
     }
 
@@ -1510,9 +1511,14 @@ impl StructureTemplate {
 
 #[cfg(test)]
 mod tests {
-    use lodatium_data::block_properties::{Facing, Half, Property};
+    use lodatium_data::{
+        Block,
+        block_properties::{Facing, Half, Property},
+    };
+    use lodatium_nbt::nbt_compress::write_gzip_compound_tag_to_bytes;
 
     use super::*;
+    use crate::generation::structure::template::BlockStateResolver;
 
     #[test]
     fn packed_palettes_preserve_block_order_and_states() -> Result<(), TemplateError> {
@@ -1558,6 +1564,50 @@ mod tests {
             ],
         );
         assert_eq!(entry_with_props.properties.len(), 2);
+    }
+
+    #[test]
+    fn old_template_blocks_keep_their_properties() {
+        let list = |values: [i32; 3]| values.map(NbtTag::Int).to_vec();
+        let mut properties = NbtCompound::new();
+        properties.put_string("axis", "x".to_string());
+        properties.put_string("waterlogged", "true".to_string());
+        let mut chain = NbtCompound::new();
+        chain.put_string("Name", "minecraft:chain".to_string());
+        chain.put_compound("Properties", properties);
+        let mut grass = NbtCompound::new();
+        grass.put_string("Name", "minecraft:grass".to_string());
+        let block = |state: i32| {
+            let mut block = NbtCompound::new();
+            block.put_list("pos", list([state, 0, 0]));
+            block.put_int("state", state);
+            NbtTag::Compound(block)
+        };
+        let mut template = NbtCompound::new();
+        template.put_int("DataVersion", 2975);
+        template.put_list("size", list([2, 1, 1]));
+        template.put_list(
+            "palette",
+            vec![NbtTag::Compound(chain), NbtTag::Compound(grass)],
+        );
+        template.put_list("blocks", vec![block(0), block(1)]);
+        let bytes = write_gzip_compound_tag_to_bytes(template).expect("template serializes");
+
+        let template = StructureTemplate::from_nbt_bytes(&bytes).expect("template loads");
+        let resolved: Vec<_> = template
+            .palette
+            .iter()
+            .map(|entry| {
+                BlockStateResolver::resolve_simple(entry)
+                    .expect("block is known")
+                    .id
+            })
+            .collect();
+        let iron_chain = PaletteEntry::from_string("minecraft:iron_chain[axis=x,waterlogged=true]");
+        let iron_chain = BlockStateResolver::resolve_simple(&iron_chain).expect("block is known");
+        assert_ne!(iron_chain.id, Block::IRON_CHAIN.default_state.id);
+        assert!(resolved.contains(&iron_chain.id));
+        assert!(resolved.contains(&Block::SHORT_GRASS.default_state.id));
     }
 
     /// Loads a real template from the shipped 26.4 datapack, which names the palette keys id and
