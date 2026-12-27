@@ -266,6 +266,8 @@ impl ShulkerBulletEntity {
 }
 
 impl EntityBase for ShulkerBulletEntity {
+    fn clear_motion_on_chunk_load(&self) {}
+
     fn write_custom_nbt(&self, nbt: &mut NbtCompound) {
         self.target.write_nbt(nbt, "Target");
         let direction = self.current_dir.load(Ordering::Relaxed);

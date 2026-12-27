@@ -38,7 +38,29 @@ pub mod trident;
 pub mod wind_charge;
 pub mod wither_skull;
 
+use lodatium_data::item::Item;
 use lodatium_data::item_stack::ItemStack;
+
+/// Vanilla `ValueInput.getBooleanOr(key, false)`: any number counts.
+#[must_use]
+pub(crate) fn read_bool_nbt(nbt: &NbtCompound, key: &str) -> bool {
+    nbt.get_numeric_byte(key).is_some_and(|value| value != 0)
+}
+
+/// An empty stack is left out, `ItemStack.CODEC` cannot hold it.
+pub(crate) fn write_item_nbt(nbt: &mut NbtCompound, key: &str, stack: &ItemStack) {
+    if let Some(item) = stack.to_nbt() {
+        nbt.put_compound(key, item);
+    }
+}
+
+/// The stack under `key`, or one `default` when it is absent or unreadable.
+#[must_use]
+pub(crate) fn read_item_nbt(nbt: &NbtCompound, key: &str, default: &'static Item) -> ItemStack {
+    nbt.get_compound(key)
+        .and_then(ItemStack::read_item_stack)
+        .unwrap_or_else(|| ItemStack::new(1, default))
+}
 
 /// Helper to apply projectile spawned enchantment effects matching vanilla `Projectile::applyOnProjectileSpawned`.
 pub fn apply_on_projectile_spawned(
@@ -400,7 +422,7 @@ impl HurtingProjectile {
 
     fn read_nbt_with_default(&self, nbt: &NbtCompound, default_power: f64) {
         self.set_acceleration_power(
-            nbt.get_double("acceleration_power")
+            nbt.get_numeric_double("acceleration_power")
                 .unwrap_or(default_power),
         );
     }
@@ -768,5 +790,148 @@ impl ProjectileHit {
             Self::Block { face, .. } => Some(*face),
             Self::Entity { .. } => None,
         }
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use crate::entity::{ai::test_support, r#type::load_entity};
+    use lodatium_data::entity::EntityType;
+    use lodatium_nbt::compound::NbtCompound;
+    use lodatium_nbt::tag::NbtTag;
+    use lodatium_util::math::vector3::Vector3;
+    use uuid::Uuid;
+
+    fn item(id: &str, count: i32) -> NbtCompound {
+        let mut nbt = NbtCompound::new();
+        nbt.put_string("id", id.into());
+        nbt.put_int("count", count);
+        nbt
+    }
+
+    /// Every key of `expected` that `saved` lost or changed.
+    fn lost(saved: &NbtCompound, expected: &NbtCompound, path: &str, out: &mut Vec<String>) {
+        for (key, value) in &expected.child_tags {
+            match (value, saved.get(key)) {
+                (NbtTag::Compound(value), Some(NbtTag::Compound(saved))) => {
+                    lost(saved, value, &format!("{path}.{key}"), out);
+                }
+                (_, Some(saved)) if saved == value => {}
+                (_, saved) => out.push(format!("{path}.{key} = {saved:?}")),
+            }
+        }
+    }
+
+    /// Keys and types as the Java `addAdditionalSaveData` chain writes them.
+    fn vanilla_saves() -> Vec<(&'static EntityType, NbtCompound)> {
+        let projectile = || {
+            let mut nbt = NbtCompound::new();
+            nbt.put(
+                "Motion",
+                NbtTag::List(vec![0.5f64.into(), 0.25f64.into(), (-0.5f64).into()]),
+            );
+            nbt.put_uuid("Owner", Uuid::from_u128(7));
+            nbt.put_bool("LeftOwner", true);
+            nbt.put_bool("HasBeenShot", true);
+            nbt
+        };
+        let with_item = |key: &str, id: &str| {
+            let mut nbt = projectile();
+            nbt.put_compound(key, item(id, 1));
+            nbt
+        };
+        let hurting = || {
+            let mut nbt = projectile();
+            nbt.put_double("acceleration_power", 0.05);
+            nbt
+        };
+        let arrow = |id: &str| {
+            let mut state = NbtCompound::new();
+            state.put_string("Name", "minecraft:stone".into());
+            let mut nbt = with_item("item", id);
+            nbt.put_short("life", 40);
+            nbt.put_compound("inBlockState", state);
+            nbt.put_byte("shake", 3);
+            nbt.put_bool("inGround", true);
+            nbt.put_byte("pickup", 2);
+            nbt.put_double("damage", 3.5);
+            nbt.put_bool("crit", true);
+            nbt.put_byte("PierceLevel", 2);
+            nbt.put_string("SoundEvent", "minecraft:item.crossbow.hit".into());
+            nbt.put_compound("weapon", item("minecraft:crossbow", 1));
+            nbt
+        };
+
+        let mut saves = vec![
+            (&EntityType::ARROW, arrow("minecraft:arrow")),
+            (&EntityType::LLAMA_SPIT, projectile()),
+            (&EntityType::DRAGON_FIREBALL, hurting()),
+            (&EntityType::WIND_CHARGE, hurting()),
+            (&EntityType::BREEZE_WIND_CHARGE, hurting()),
+        ];
+        let mut spectral = arrow("minecraft:spectral_arrow");
+        spectral.put_int("Duration", 55);
+        saves.push((&EntityType::SPECTRAL_ARROW, spectral));
+        let mut trident = arrow("minecraft:trident");
+        trident.put_bool("DealtDamage", true);
+        saves.push((&EntityType::TRIDENT, trident));
+
+        for entity_type in [
+            &EntityType::SNOWBALL,
+            &EntityType::ICE_BALL,
+            &EntityType::EGG,
+            &EntityType::ENDER_PEARL,
+            &EntityType::EXPERIENCE_BOTTLE,
+            &EntityType::SPLASH_POTION,
+            &EntityType::LINGERING_POTION,
+        ] {
+            saves.push((entity_type, with_item("Item", "minecraft:diamond")));
+        }
+
+        let mut small_fireball = hurting();
+        small_fireball.put_compound("Item", item("minecraft:diamond", 1));
+        saves.push((&EntityType::SMALL_FIREBALL, small_fireball.clone()));
+        small_fireball.put_byte("ExplosionPower", 4);
+        saves.push((&EntityType::FIREBALL, small_fireball));
+        let mut skull = hurting();
+        skull.put_bool("dangerous", true);
+        saves.push((&EntityType::WITHER_SKULL, skull));
+
+        let mut firework = with_item("FireworksItem", "minecraft:paper");
+        firework.put_int("Life", 7);
+        firework.put_int("LifeTime", 42);
+        firework.put_bool("ShotAtAngle", true);
+        saves.push((&EntityType::FIREWORK_ROCKET, firework));
+
+        let mut eye = NbtCompound::new();
+        eye.put_compound("Item", item("minecraft:diamond", 1));
+        saves.push((&EntityType::EYE_OF_ENDER, eye));
+        let mut fangs = NbtCompound::new();
+        fangs.put_int("Warmup", 5);
+        fangs.put_uuid("Owner", Uuid::from_u128(7));
+        saves.push((&EntityType::EVOKER_FANGS, fangs));
+        saves
+    }
+
+    #[tokio::test]
+    async fn projectiles_keep_vanilla_save_data_across_a_reload()
+    -> Result<(), Box<dyn std::error::Error>> {
+        let folder = tempfile::tempdir()?;
+        let world = test_support::world(&folder);
+        let mut out = Vec::new();
+
+        for (entity_type, expected) in vanilla_saves() {
+            let position = Vector3::new(0.5, 64.0, 0.5);
+            let entity = load_entity(entity_type, position, &expected, &world);
+            // The chunk loader runs this on every saved entity.
+            entity.clear_motion_on_chunk_load();
+            let mut saved = NbtCompound::new();
+            entity.write_nbt(&mut saved);
+            lost(&saved, &expected, entity_type.resource_name, &mut out);
+        }
+
+        assert!(out.is_empty(), "{}", out.join("\n"));
+        world.level.shutdown().await;
+        Ok(())
     }
 }

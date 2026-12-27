@@ -5,6 +5,7 @@ use crate::plugin::api::events::player::player_teleport::TeleportCause;
 use lodatium_util::math::position::BlockPos;
 
 use crate::entity::projectile::ProjectileHit;
+use crate::entity::projectile::{read_item_nbt, write_item_nbt};
 use crate::world::World;
 use crate::{
     entity::{
@@ -15,11 +16,16 @@ use crate::{
 };
 use lodatium_data::damage::DamageType;
 use lodatium_data::entity::{EntityPose, EntityStatus};
+use lodatium_data::item::Item;
+use lodatium_data::item_stack::ItemStack;
 use lodatium_data::particle::Particle;
 use lodatium_data::sound::{Sound, SoundCategory};
+use lodatium_nbt::compound::NbtCompound;
 use lodatium_protocol::bedrock::server::actor_event::ActorEventID;
+use lodatium_protocol::codec::item_stack_seralizer::ItemStackSerializer;
 use lodatium_util::math::vector3::Vector3;
 use std::sync::Arc;
+use std::sync::RwLock;
 use std::sync::atomic::Ordering;
 
 const GRAVITY: f64 = 0.03;
@@ -28,6 +34,7 @@ const ENDERMITE_SPAWN_CHANCE: f32 = 0.05;
 
 pub struct EnderPearlEntity {
     pub thrown: ThrownItemEntity,
+    item_stack: RwLock<ItemStack>,
 }
 
 impl EnderPearlEntity {
@@ -40,17 +47,42 @@ impl EnderPearlEntity {
             gravity: GRAVITY,
         };
 
-        Self { thrown }
+        Self {
+            thrown,
+            item_stack: RwLock::new(ItemStack::new(1, &Item::ENDER_PEARL)),
+        }
     }
 
     pub fn new_shot(entity: Entity, shooter: &Entity) -> Self {
         let thrown = ThrownItemEntity::new(entity, shooter, GRAVITY);
         thrown.entity.set_velocity(Vector3::new(0.0, 0.1, 0.0));
-        Self { thrown }
+        Self {
+            thrown,
+            item_stack: RwLock::new(ItemStack::new(1, &Item::ENDER_PEARL)),
+        }
     }
 }
 
 impl EntityBase for EnderPearlEntity {
+    fn clear_motion_on_chunk_load(&self) {}
+
+    fn write_custom_nbt(&self, nbt: &mut NbtCompound) {
+        let stack = self
+            .item_stack
+            .read()
+            .unwrap_or_else(std::sync::PoisonError::into_inner);
+        write_item_nbt(nbt, "Item", &stack);
+    }
+
+    fn read_custom_nbt(&self, nbt: &NbtCompound) {
+        *self
+            .item_stack
+            .write()
+            .unwrap_or_else(std::sync::PoisonError::into_inner) =
+            read_item_nbt(nbt, "Item", &Item::ENDER_PEARL).copy_with_count(1);
+        self.init_data_tracker();
+    }
+
     /// Pearls take the regular entity push, not the projectile one.
     fn on_above_bubble_column(&self, drag_down: bool, pos: &BlockPos) {
         let entity = self.get_entity();
@@ -60,6 +92,17 @@ impl EntityBase for EnderPearlEntity {
 
     fn on_inside_bubble_column(&self, drag_down: bool) {
         bubble_column::push_entity(self.get_entity(), drag_down, false);
+    }
+
+    fn init_data_tracker(&self) {
+        let stack = self
+            .item_stack
+            .read()
+            .unwrap_or_else(std::sync::PoisonError::into_inner);
+        self.get_entity().set_synced_data(
+            lodatium_data::tracked_data::ender_pearl::ITEM_STACK,
+            ItemStackSerializer::from(stack.clone()),
+        );
     }
 
     fn get_projectile_owner(&self) -> Option<&ProjectileOwner> {

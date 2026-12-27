@@ -46,6 +46,8 @@ impl DragonFireballEntity {
 }
 
 impl EntityBase for DragonFireballEntity {
+    fn clear_motion_on_chunk_load(&self) {}
+
     fn can_hit(&self) -> bool {
         super::is_redirectable(self.get_entity())
     }

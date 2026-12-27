@@ -9,6 +9,7 @@ use lodatium_util::math::position::BlockPos;
 use uuid::Uuid;
 
 use crate::entity::player::Player;
+use crate::entity::projectile::read_bool_nbt;
 use crate::entity::{Entity, EntityBase};
 use crate::world::World;
 use crate::world::game_event::GameEventContext;
@@ -258,11 +259,11 @@ impl ProjectileOwner {
         }
         if nbt.has("LeftOwner") {
             self.left_owner
-                .store(nbt.get_bool("LeftOwner").unwrap_or(false), Relaxed);
+                .store(read_bool_nbt(nbt, "LeftOwner"), Relaxed);
         }
         if nbt.has("HasBeenShot") {
             self.has_been_shot
-                .store(nbt.get_bool("HasBeenShot").unwrap_or(false), Relaxed);
+                .store(read_bool_nbt(nbt, "HasBeenShot"), Relaxed);
         }
     }
 

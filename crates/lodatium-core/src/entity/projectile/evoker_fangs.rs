@@ -39,9 +39,10 @@ impl EntityBase for EvokerFangsEntity {
     }
 
     fn read_custom_nbt(&self, nbt: &lodatium_nbt::compound::NbtCompound) {
-        if let Some(warmup) = nbt.get_int("Warmup") {
-            self.warmup_delay_ticks.store(warmup, Ordering::Relaxed);
-        }
+        self.warmup_delay_ticks.store(
+            nbt.get_numeric_int("Warmup").unwrap_or(0),
+            Ordering::Relaxed,
+        );
         self.owner.read_nbt(nbt, "Owner");
     }
 

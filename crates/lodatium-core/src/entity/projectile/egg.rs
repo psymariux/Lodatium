@@ -1,5 +1,7 @@
 use crate::entity::projectile::owner::ProjectileOwner;
+use crate::entity::projectile::{read_item_nbt, write_item_nbt};
 use lodatium_data::damage::DamageType;
+use lodatium_nbt::compound::NbtCompound;
 use std::sync::RwLock;
 
 use crate::plugin::api::events::entity::thrown_egg_hatch::ThrownEggHatchEvent;
@@ -62,6 +64,25 @@ impl EggEntity {
 }
 
 impl EntityBase for EggEntity {
+    fn clear_motion_on_chunk_load(&self) {}
+
+    fn write_custom_nbt(&self, nbt: &mut NbtCompound) {
+        let stack = self
+            .item_stack
+            .read()
+            .unwrap_or_else(std::sync::PoisonError::into_inner);
+        write_item_nbt(nbt, "Item", &stack);
+    }
+
+    fn read_custom_nbt(&self, nbt: &NbtCompound) {
+        *self
+            .item_stack
+            .write()
+            .unwrap_or_else(std::sync::PoisonError::into_inner) =
+            read_item_nbt(nbt, "Item", &Item::EGG).copy_with_count(1);
+        self.init_data_tracker();
+    }
+
     fn get_projectile_owner(&self) -> Option<&ProjectileOwner> {
         Some(&self.thrown.owner)
     }

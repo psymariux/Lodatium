@@ -1,18 +1,21 @@
 use core::f32;
 use std::sync::{
     Arc,
-    atomic::{AtomicI32, AtomicU32, Ordering},
+    atomic::{AtomicI32, Ordering},
 };
 
-use lodatium_data::{damage::DamageType, entity::EntityType};
+use lodatium_data::{damage::DamageType, entity::EntityType, tracked_data};
 use lodatium_nbt::compound::NbtCompound;
+use lodatium_protocol::codec::var_int::VarInt;
 use lodatium_util::math::{
     boundingbox::BoundingBox,
     vector3::{Axis, Vector3},
 };
+use rand::RngExt;
 
 use crate::{
     block::blocks::bubble_column::SURFACE_UPWARD_ACCELERATION,
+    plugin::api::events::entity::experience_orb_merge::ExperienceOrbMergeEvent,
     plugin::api::events::player::player_pickup_experience::PlayerPickupExperienceEvent,
     plugin::player::player_exp_cooldown_change::PlayerExpCooldownChangeEvent,
     server::Server,
@@ -26,29 +29,116 @@ use super::{Entity, EntityBase, living::LivingEntity, player::Player, weak_slot:
 
 pub struct ExperienceOrbEntity {
     entity: Entity,
-    amount: u32,
+    value: AtomicI32,
+    /// How many orbs of `value` this one stands for.
+    count: AtomicI32,
     health: AtomicI32,
-    orb_age: AtomicU32,
+    orb_age: AtomicI32,
     following_player: WeakSlot<Player>,
 }
 
 impl ExperienceOrbEntity {
     #[cfg(test)]
-    pub(crate) const fn experience_amount(&self) -> u32 {
-        self.amount
+    pub(crate) fn experience_amount(&self) -> u32 {
+        let total = self
+            .value
+            .load(Ordering::Relaxed)
+            .saturating_mul(self.count.load(Ordering::Relaxed));
+        u32::try_from(total).unwrap_or(0)
     }
 
     const AIR_DRAG: f32 = 0.98;
     const DEFAULT_HEALTH: i32 = 5;
+    const LIFETIME: i32 = 6000;
+    const ENTITY_SCAN_PERIOD: i32 = 20;
+    const ORB_GROUPS_PER_AREA: i32 = 40;
+    const ORB_MERGE_DISTANCE: f64 = 0.5;
 
     pub fn new(entity: Entity, amount: u32) -> Self {
         entity.yaw.store(rand::random::<f32>() * 360.0);
-        Self {
+        let orb = Self {
             entity,
-            amount,
+            value: AtomicI32::new(0),
+            count: AtomicI32::new(1),
             health: AtomicI32::new(Self::DEFAULT_HEALTH),
-            orb_age: AtomicU32::new(0),
+            orb_age: AtomicI32::new(0),
             following_player: WeakSlot::new(),
+        };
+        orb.set_value(i32::try_from(amount).unwrap_or(i32::MAX));
+        orb
+    }
+
+    fn set_value(&self, value: i32) {
+        self.value.store(value, Ordering::Relaxed);
+        self.entity
+            .set_synced_data(tracked_data::experience_orb::DATA_VALUE, VarInt(value));
+    }
+
+    fn can_merge(&self, group: i32, value: i32) -> bool {
+        !self.entity.is_removed()
+            && self.entity.entity_id.wrapping_sub(group) % Self::ORB_GROUPS_PER_AREA == 0
+            && self.value.load(Ordering::Relaxed) == value
+    }
+
+    fn add_count(&self, count: i32) {
+        let _ = self
+            .count
+            .fetch_update(Ordering::Relaxed, Ordering::Relaxed, |current| {
+                Some(current.saturating_add(count))
+            });
+    }
+
+    fn orbs_in(world: &World, area: &BoundingBox) -> Vec<Arc<dyn EntityBase>> {
+        world.get_entities_of_type_at_box(area, |kind| kind == &EntityType::EXPERIENCE_ORB)
+    }
+
+    /// Adds an orb of `value` to one already at `position` instead of spawning it.
+    fn try_merge_to_existing(world: &World, position: Vector3<f64>, value: u32) -> bool {
+        let area = BoundingBox::new(position, position).expand_all(Self::ORB_MERGE_DISTANCE);
+        let group = rand::rng().random_range(0..Self::ORB_GROUPS_PER_AREA);
+        let value = i32::try_from(value).unwrap_or(i32::MAX);
+        let orbs = Self::orbs_in(world, &area);
+        let Some(orb) = orbs
+            .iter()
+            .filter_map(|orb| orb.cast_any().downcast_ref::<Self>())
+            .find(|orb| orb.can_merge(group, value))
+        else {
+            return false;
+        };
+        orb.add_count(1);
+        orb.orb_age.store(0, Ordering::Relaxed);
+        true
+    }
+
+    fn scan_for_merges(&self) {
+        let world = self.entity.world.load();
+        let area = self
+            .entity
+            .bounding_box
+            .load()
+            .expand_all(Self::ORB_MERGE_DISTANCE);
+        let id = self.entity.entity_id;
+        let value = self.value.load(Ordering::Relaxed);
+        for other in Self::orbs_in(&world, &area) {
+            let Some(other) = other.cast_any().downcast_ref::<Self>() else {
+                continue;
+            };
+            if other.entity.entity_id == id || !other.can_merge(id, value) {
+                continue;
+            }
+            if world
+                .cancelled_by_plugin(|| ExperienceOrbMergeEvent::new(id, other.entity.entity_id))
+            {
+                continue;
+            }
+            // A handler may have removed either orb.
+            if self.entity.is_removed() || other.entity.is_removed() {
+                continue;
+            }
+            self.add_count(other.count.load(Ordering::Relaxed));
+            self.orb_age
+                .fetch_min(other.orb_age.load(Ordering::Relaxed), Ordering::Relaxed);
+            other.entity.remove();
         }
     }
 
@@ -141,8 +231,10 @@ impl ExperienceOrbEntity {
         while amount > 0 {
             let i = Self::round_to_orb_size(amount);
             amount -= i;
-            let orb = Arc::new(Self::new_with_direction(world, position, direction, i));
-            world.spawn_entity(orb);
+            if !Self::try_merge_to_existing(world, position, i) {
+                let orb = Arc::new(Self::new_with_direction(world, position, direction, i));
+                world.spawn_entity(orb);
+            }
         }
     }
 
@@ -270,7 +362,7 @@ impl EntityBase for ExperienceOrbEntity {
                 velocity.x.hypot(velocity.z) + fluid_push,
                 velocity.y.abs() + self.get_gravity() + SURFACE_UPWARD_ACCELERATION + fluid_push,
             ),
-            entities: 0.0,
+            entities: Self::ORB_MERGE_DISTANCE,
             players: 0.0,
             block_reads: 1.0,
             route: None,
@@ -282,16 +374,28 @@ impl EntityBase for ExperienceOrbEntity {
         Some(reach)
     }
 
+    fn clear_motion_on_chunk_load(&self) {}
+
     fn write_custom_nbt(&self, nbt: &mut NbtCompound) {
         nbt.put_short("Health", self.health.load(Ordering::Relaxed) as i16);
+        nbt.put_short("Age", self.orb_age.load(Ordering::Relaxed) as i16);
+        nbt.put_short("Value", self.value.load(Ordering::Relaxed) as i16);
+        nbt.put_int("Count", self.count.load(Ordering::Relaxed));
     }
 
     fn read_custom_nbt(&self, nbt: &NbtCompound) {
         self.health.store(
-            nbt.get_short("Health")
+            nbt.get_numeric_short("Health")
                 .map_or(Self::DEFAULT_HEALTH, i32::from),
             Ordering::Relaxed,
         );
+        self.orb_age.store(
+            i32::from(nbt.get_numeric_short("Age").unwrap_or(0)),
+            Ordering::Relaxed,
+        );
+        self.set_value(i32::from(nbt.get_numeric_short("Value").unwrap_or(0)));
+        let count = nbt.get_numeric_int("Count").filter(|count| *count > 0);
+        self.count.store(count.unwrap_or(1), Ordering::Relaxed);
     }
 
     fn tick(&self, caller: &dyn EntityBase, server: &Server) {
@@ -315,6 +419,9 @@ impl EntityBase for ExperienceOrbEntity {
         }
 
         entity.velocity.store(velo);
+        if entity.tick_count.load(Ordering::Relaxed) % Self::ENTITY_SCAN_PERIOD == 1 {
+            self.scan_for_merges();
+        }
         self.follow_nearby_player();
         let velo = entity.velocity.load();
 
@@ -335,8 +442,8 @@ impl EntityBase for ExperienceOrbEntity {
         }
         entity.velocity.store(velocity);
 
-        let age = self.orb_age.fetch_add(1, Ordering::Relaxed);
-        if age >= 6000 {
+        let age = self.orb_age.fetch_add(1, Ordering::Relaxed) + 1;
+        if age >= Self::LIFETIME {
             entity.remove();
         }
     }
@@ -410,7 +517,7 @@ impl EntityBase for ExperienceOrbEntity {
             false
         };
         if can_pickup {
-            let mut amount = i32::try_from(self.amount).unwrap_or(i32::MAX);
+            let mut amount = self.value.load(Ordering::Relaxed);
             if let Some(event) = player.plugin_event(|player| {
                 PlayerPickupExperienceEvent::new(player, self.entity.entity_id, amount)
             }) {
@@ -447,10 +554,12 @@ impl EntityBase for ExperienceOrbEntity {
                     .unwrap_or_else(std::sync::PoisonError::into_inner) = cooldown;
             }
             player.living_entity.pickup(&self.entity, 1);
-            self.entity.remove();
             let remaining = player.apply_mending_from_xp(amount);
             if remaining > 0 {
                 player.add_experience_points(remaining);
+            }
+            if self.count.fetch_sub(1, Ordering::Relaxed) <= 1 {
+                self.entity.remove();
             }
         }
     }
@@ -494,5 +603,184 @@ mod tests {
             closest_free_center(allowed, center, [allowed].into_iter()),
             None
         );
+    }
+
+    use crate::entity::{ai::test_support, r#type::load_entity};
+    use crate::plugin::api::events::{
+        EventPriority, entity::experience_orb_merge::ExperienceOrbMergeEvent,
+    };
+    use crate::plugin::{BoxFuture, EventRwHandler};
+    use lodatium_nbt::tag::NbtTag;
+
+    type TestResult = Result<(), Box<dyn std::error::Error>>;
+
+    fn load_orb(world: &Arc<World>, nbt: &NbtCompound) -> Arc<dyn EntityBase> {
+        let position = Vector3::new(0.5, 64.0, 0.5);
+        load_entity(&EntityType::EXPERIENCE_ORB, position, nbt, world)
+    }
+
+    fn orb_nbt(value: i16, count: i32, age: i16) -> NbtCompound {
+        let mut nbt = NbtCompound::new();
+        nbt.put_short("Value", value);
+        nbt.put_int("Count", count);
+        nbt.put_short("Age", age);
+        nbt
+    }
+
+    fn saved(orb: &dyn EntityBase) -> NbtCompound {
+        let mut nbt = NbtCompound::new();
+        orb.write_nbt(&mut nbt);
+        nbt
+    }
+
+    fn orbs_near(world: &World) -> Vec<Arc<dyn EntityBase>> {
+        let center = Vector3::new(0.5, 64.0, 0.5);
+        let area = BoundingBox::new(center, center).expand_all(2.0);
+        world.get_entities_of_type_at_box(&area, |kind| kind == &EntityType::EXPERIENCE_ORB)
+    }
+
+    #[tokio::test]
+    async fn orbs_keep_vanilla_save_data_and_sync_their_value() -> TestResult {
+        let folder = tempfile::tempdir()?;
+        let world = test_support::world(&folder);
+
+        let mut nbt = orb_nbt(500, 4, 1200);
+        nbt.put_short("Health", 3);
+        let orb = load_orb(&world, &nbt);
+        let written = saved(orb.as_ref());
+        assert_eq!(written.get("Health"), Some(&NbtTag::Short(3)));
+        assert_eq!(written.get("Age"), Some(&NbtTag::Short(1200)));
+        assert_eq!(written.get("Value"), Some(&NbtTag::Short(500)));
+        assert_eq!(written.get("Count"), Some(&NbtTag::Int(4)));
+
+        // Metadata index 8, serializer INT, VarInt 500.
+        let metadata = orb
+            .get_entity()
+            .synched_data
+            .get_non_default_values_for_version(&lodatium_data::packet::CURRENT_MC_VERSION)
+            .ok_or("no metadata")?;
+        assert!(metadata.windows(4).any(|bytes| bytes == [8, 1, 0xF4, 0x03]));
+
+        let mut malformed = NbtCompound::new();
+        malformed.put_int("Value", 7);
+        malformed.put_int("Count", 0);
+        malformed.put_string("Age", "old".into());
+        let written = saved(load_orb(&world, &malformed).as_ref());
+        assert_eq!(written.get("Health"), Some(&NbtTag::Short(5)));
+        assert_eq!(written.get("Age"), Some(&NbtTag::Short(0)));
+        assert_eq!(written.get("Value"), Some(&NbtTag::Short(7)));
+        assert_eq!(written.get("Count"), Some(&NbtTag::Int(1)));
+
+        world.level.shutdown().await;
+        Ok(())
+    }
+
+    #[tokio::test]
+    async fn awarded_experience_joins_a_matching_orb() -> TestResult {
+        let folder = tempfile::tempdir()?;
+        let world = test_support::world(&folder);
+        let position = Vector3::new(0.5, 64.0, 0.5);
+
+        // One orb in every one of the 40 groups, so whichever is drawn has one.
+        let mut groups = std::collections::HashSet::new();
+        let mut spawned = 0;
+        while groups.len() < 40 {
+            let orb = load_orb(&world, &orb_nbt(7, 1, 0));
+            groups.insert(orb.get_entity().entity_id.rem_euclid(40));
+            world.spawn_entity(orb);
+            spawned += 1;
+        }
+
+        ExperienceOrbEntity::spawn(&world, position, 7);
+
+        let orbs = orbs_near(&world);
+        assert_eq!(orbs.len(), spawned);
+        let count: i32 = orbs
+            .iter()
+            .map(|orb| saved(orb.as_ref()).get_int("Count").unwrap_or(1))
+            .sum();
+        assert_eq!(count, i32::try_from(spawned)? + 1);
+
+        world.level.shutdown().await;
+        Ok(())
+    }
+
+    struct MergeCanceller;
+
+    impl EventRwHandler<ExperienceOrbMergeEvent> for MergeCanceller {
+        fn handle<'a>(
+            &'a self,
+            _server: &'a Arc<Server>,
+            event: &'a mut ExperienceOrbMergeEvent,
+        ) -> BoxFuture<'a, ()> {
+            Box::pin(async move { event.cancelled = true })
+        }
+    }
+
+    #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+    async fn nearby_orbs_of_one_value_and_group_merge() -> TestResult {
+        let folder = tempfile::tempdir()?;
+        let server = test_support::server(&folder).await?;
+        let world =
+            server.get_world_from_dimension(&lodatium_data::dimension::Dimension::OVERWORLD);
+
+        let target = load_orb(&world, &orb_nbt(7, 1, 100));
+        let target_id = target.get_entity().entity_id;
+        world.spawn_entity(target.clone());
+        let spawn = |value, count, age, same_group: bool| loop {
+            let orb = load_orb(&world, &orb_nbt(value, count, age));
+            if ((orb.get_entity().entity_id - target_id) % 40 == 0) == same_group {
+                world.spawn_entity(orb.clone());
+                break orb;
+            }
+        };
+        let source = spawn(7, 2, 10, true);
+        let other_value = spawn(3, 1, 0, true);
+        let other_group = spawn(7, 1, 0, false);
+        let scan = || {
+            target.get_entity().set_pos(Vector3::new(0.5, 64.0, 0.5));
+            target.get_entity().tick_count.store(1, Ordering::Relaxed);
+            target.tick(target.as_ref(), &server);
+        };
+
+        server.plugin_manager.register_blocking(
+            Arc::new(MergeCanceller),
+            EventPriority::Normal,
+            None,
+        );
+        scan();
+        assert!(!source.get_entity().is_removed(), "a cancelled merge");
+
+        // A second server without the handler runs the merge itself.
+        let folder = tempfile::tempdir()?;
+        let other_server = test_support::server(&folder).await?;
+        let other_world =
+            other_server.get_world_from_dimension(&lodatium_data::dimension::Dimension::OVERWORLD);
+        let target = load_orb(&other_world, &orb_nbt(7, 1, 100));
+        let target_id = target.get_entity().entity_id;
+        other_world.spawn_entity(target.clone());
+        let spawn = |value, count, age, same_group: bool| loop {
+            let orb = load_orb(&other_world, &orb_nbt(value, count, age));
+            if ((orb.get_entity().entity_id - target_id) % 40 == 0) == same_group {
+                other_world.spawn_entity(orb.clone());
+                break orb;
+            }
+        };
+        let merged = spawn(7, 2, 10, true);
+        let other_value_kept = spawn(3, 1, 0, true);
+        let other_group_kept = spawn(7, 1, 0, false);
+        target.get_entity().tick_count.store(1, Ordering::Relaxed);
+        target.tick(target.as_ref(), &other_server);
+
+        assert!(merged.get_entity().is_removed());
+        assert_eq!(saved(target.as_ref()).get_int("Count"), Some(3));
+        assert_eq!(saved(target.as_ref()).get_short("Age"), Some(11));
+        for orb in [other_value, other_group, other_value_kept, other_group_kept] {
+            assert!(!orb.get_entity().is_removed());
+        }
+
+        server.shutdown().await;
+        other_server.shutdown().await;
+        Ok(())
     }
 }

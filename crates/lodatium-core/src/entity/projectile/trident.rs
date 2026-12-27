@@ -14,14 +14,15 @@ use lodatium_data::sound::Sound;
 use lodatium_data::statistic::StatisticCategory;
 use lodatium_data::tracked_data;
 use lodatium_nbt::compound::NbtCompound;
+use lodatium_protocol::codec::var_int::VarInt;
 use lodatium_protocol::java::client::play::Metadata;
 use lodatium_util::math::position::BlockPos;
 use lodatium_util::math::vector3::Vector3;
 use lodatium_util::version::JavaMinecraftVersion;
 
-use super::ProjectileHit;
 use super::abstract_arrow::{self, AbstractArrow, ArrowFlight, get_entity_hit_result};
-use super::arrow::ArrowPickup;
+use super::arrow::{ArrowEntity, ArrowPickup};
+use super::{ProjectileHit, read_bool_nbt, read_item_nbt, write_item_nbt};
 use crate::block::blocks::bubble_column;
 use crate::enchantment::EnchantmentHelper;
 use crate::entity::projectile::owner::ProjectileOwner;
@@ -43,7 +44,10 @@ pub struct TridentEntity {
     loyalty: AtomicU8,
     foil: AtomicBool,
     return_ticks: AtomicU32,
+    /// Saved like any arrow's `damage`, a trident hit does not use it.
     base_damage: AtomicCell<f64>,
+    sound_event: AtomicCell<Sound>,
+    weapon: RwLock<Option<ItemStack>>,
 }
 
 impl TridentEntity {
@@ -93,9 +97,6 @@ impl TridentEntity {
         item_stack: ItemStack,
         pickup: ArrowPickup,
     ) -> Self {
-        entity
-            .data
-            .store(owner.map_or(0, |o| o.entity_id), Ordering::Relaxed);
         Self::with_item(entity, ProjectileOwner::new(owner), item_stack, pickup)
     }
 
@@ -108,7 +109,6 @@ impl TridentEntity {
         let mut owner_pos = shooter.pos.load();
         owner_pos.y += f64::from(shooter.entity_dimension.load().eye_height) - 0.1;
         entity.set_pos(owner_pos);
-        entity.data.store(shooter.entity_id, Ordering::Relaxed);
 
         let launch_event =
             crate::plugin::api::events::entity::projectile_launch::ProjectileLaunchEvent::new(
@@ -149,7 +149,9 @@ impl TridentEntity {
             loyalty: AtomicU8::new(loyalty),
             foil: AtomicBool::new(foil),
             return_ticks: AtomicU32::new(0),
-            base_damage: AtomicCell::new(Self::BASE_DAMAGE),
+            base_damage: AtomicCell::new(ArrowEntity::ARROW_BASE_DAMAGE),
+            sound_event: AtomicCell::new(Sound::ItemTridentHitGround),
+            weapon: RwLock::new(None),
         }
     }
 
@@ -358,8 +360,9 @@ impl TridentEntity {
                 &weapon_stack,
             );
         }
-        abstract_arrow::stick_in_block(self, Sound::ItemTridentHitGround);
+        abstract_arrow::stick_in_block(self, self.sound_event.load());
         self.set_critical(false);
+        self.sound_event.store(Sound::EntityArrowHit);
     }
 
     fn on_hit_entity(&self, target: &Arc<dyn EntityBase>, hit_pos: Vector3<f64>) {
@@ -367,7 +370,7 @@ impl TridentEntity {
         let weapon_stack = self.item();
         let damage = EnchantmentHelper::modify_damage_against(
             &weapon_stack,
-            self.base_damage.load(),
+            Self::BASE_DAMAGE,
             Some(target.get_entity().entity_type),
         );
 
@@ -559,11 +562,18 @@ impl EntityBase for TridentEntity {
         })
     }
 
+    fn java_spawn_data(&self) -> VarInt {
+        VarInt(
+            self.get_owner_entity()
+                .map_or(0, |owner| owner.get_entity().entity_id),
+        )
+    }
+
+    fn clear_motion_on_chunk_load(&self) {}
+
     fn write_custom_nbt(&self, nbt: &mut NbtCompound) {
         self.flight.write_nbt(nbt);
-        if let Some(item) = self.item().to_nbt() {
-            nbt.put_compound("item", item);
-        }
+        write_item_nbt(nbt, "item", &self.item());
         nbt.put_bool("crit", self.is_critical.load(Ordering::Relaxed));
         nbt.put_double("damage", self.base_damage.load());
         nbt.put_byte(
@@ -571,40 +581,46 @@ impl EntityBase for TridentEntity {
             self.pierce_level.load(Ordering::Relaxed) as i8,
         );
         nbt.put_byte("pickup", self.pickup.load().to_byte() as i8);
+        abstract_arrow::write_sound_event(nbt, self.sound_event.load());
+        let weapon = self
+            .weapon
+            .read()
+            .unwrap_or_else(std::sync::PoisonError::into_inner);
+        abstract_arrow::write_weapon(nbt, weapon.as_ref());
         nbt.put_bool("DealtDamage", self.dealt_damage.load(Ordering::Relaxed));
     }
 
     fn read_custom_nbt(&self, nbt: &NbtCompound) {
         let in_ground = self.flight.read_nbt(nbt);
         self.set_in_ground(in_ground);
-        let mut pickup = nbt
-            .get_byte("pickup")
+        let pickup = nbt
+            .get_numeric_byte("pickup")
             .map_or(ArrowPickup::Disallowed, |b| ArrowPickup::from_byte(b as u8));
-        if let Some(item) = nbt
-            .get_compound("item")
-            .and_then(ItemStack::read_item_stack)
-        {
-            let clean = Self::sanitize_pickup_stack(item, &mut pickup);
-            *self
-                .item_stack
-                .write()
-                .unwrap_or_else(std::sync::PoisonError::into_inner) = clean;
-        }
         self.pickup.store(pickup);
-        if let Some(crit) = nbt.get_bool("crit") {
-            self.is_critical.store(crit, Ordering::Relaxed);
-        }
-        if let Some(damage) = nbt.get_double("damage") {
-            self.base_damage.store(damage);
-        }
-        if let Some(pierce) = nbt.get_byte("PierceLevel") {
-            self.pierce_level
-                .store(pierce.max(0) as u8, Ordering::Relaxed);
-        }
-        self.dealt_damage.store(
-            nbt.get_bool("DealtDamage").unwrap_or(false),
-            Ordering::Relaxed,
+        *self
+            .item_stack
+            .write()
+            .unwrap_or_else(std::sync::PoisonError::into_inner) =
+            read_item_nbt(nbt, "item", &Item::TRIDENT).copy_with_count(1);
+        self.set_critical(read_bool_nbt(nbt, "crit"));
+        self.base_damage.store(
+            nbt.get_numeric_double("damage")
+                .unwrap_or(ArrowEntity::ARROW_BASE_DAMAGE),
         );
+        let pierce = nbt.get_numeric_byte("PierceLevel").unwrap_or(0).max(0) as u8;
+        self.pierce_level.store(pierce, Ordering::Relaxed);
+        self.entity
+            .set_synced_data(tracked_data::trident::PIERCE_LEVEL, pierce);
+        self.sound_event.store(abstract_arrow::read_sound_event(
+            nbt,
+            Sound::ItemTridentHitGround,
+        ));
+        *self
+            .weapon
+            .write()
+            .unwrap_or_else(std::sync::PoisonError::into_inner) = abstract_arrow::read_weapon(nbt);
+        self.dealt_damage
+            .store(read_bool_nbt(nbt, "DealtDamage"), Ordering::Relaxed);
         self.refresh_item_metadata(true);
     }
 

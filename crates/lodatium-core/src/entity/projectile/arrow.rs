@@ -4,6 +4,7 @@ use crate::entity::MoverType;
 use crate::entity::player::advancement::predicate::KilledArrowVictim;
 use crate::entity::player::advancement::trigger::AdvancementTrigger;
 use crate::entity::projectile::owner::ProjectileOwner;
+use crate::entity::projectile::read_bool_nbt;
 use crossbeam::atomic::AtomicCell;
 use std::sync::Arc;
 use std::sync::RwLock;
@@ -77,7 +78,7 @@ pub struct ArrowEntity {
 }
 
 impl ArrowEntity {
-    const ARROW_BASE_DAMAGE: f64 = 2.0;
+    pub(super) const ARROW_BASE_DAMAGE: f64 = 2.0;
     const WATER_INERTIA: f64 = 0.6;
     /// Seconds a flame arrow burns.
     const FLAME_SECONDS: f32 = 100.0;
@@ -484,6 +485,8 @@ impl ArrowEntity {
 }
 
 impl EntityBase for ArrowEntity {
+    fn clear_motion_on_chunk_load(&self) {}
+
     fn on_above_bubble_column(&self, drag_down: bool, pos: &BlockPos) {
         if !self.flight.is_in_ground() {
             let entity = self.get_entity();
@@ -515,22 +518,14 @@ impl EntityBase for ArrowEntity {
             "PierceLevel",
             self.pierce_level.load(Ordering::Relaxed) as i8,
         );
-        nbt.put_string(
-            "SoundEvent",
-            format!("minecraft:{}", self.get_sound_event().to_name()),
-        );
+        abstract_arrow::write_sound_event(nbt, self.get_sound_event());
         let item_stack = self
             .item_stack
             .read()
             .unwrap_or_else(std::sync::PoisonError::into_inner);
         Self::write_item_stack_nbt(&item_stack, nbt);
         drop(item_stack);
-        if let Some(weapon) = self.get_weapon_item()
-            && !weapon.is_empty()
-            && let Some(weapon_nbt) = weapon.copy_with_count(1).to_nbt()
-        {
-            nbt.put_compound("weapon", weapon_nbt);
-        }
+        abstract_arrow::write_weapon(nbt, self.get_weapon_item().as_ref());
         if self.entity.entity_type.id == EntityType::SPECTRAL_ARROW.id {
             nbt.put_int("Duration", self.duration.load(Ordering::Relaxed));
         }
@@ -549,28 +544,19 @@ impl EntityBase for ArrowEntity {
             nbt.get_numeric_double("damage")
                 .unwrap_or(Self::ARROW_BASE_DAMAGE),
         );
-        self.set_critical(nbt.get_bool("crit").unwrap_or(false));
+        self.set_critical(read_bool_nbt(nbt, "crit"));
         self.set_pierce_level(nbt.get_numeric_byte("PierceLevel").unwrap_or(0).max(0) as u8);
 
-        let sound_event = nbt
-            .get_string("SoundEvent")
-            .and_then(|name| Sound::from_name(name.strip_prefix("minecraft:").unwrap_or(name)))
-            .unwrap_or(Sound::EntityArrowHit);
-        self.set_sound_event(sound_event);
+        self.set_sound_event(abstract_arrow::read_sound_event(nbt, Sound::EntityArrowHit));
 
         let item_stack = Self::read_item_stack_nbt(nbt)
             .unwrap_or_else(|| ItemStack::new(1, Self::default_item(self.entity.entity_type)));
         self.set_pickup_item_stack(&item_stack);
 
-        let weapon = nbt
-            .get_compound("weapon")
-            .and_then(ItemStack::read_item_stack)
-            .filter(|stack| !stack.is_empty())
-            .map(|stack| stack.copy_with_count(1));
         *self
             .weapon
             .write()
-            .unwrap_or_else(std::sync::PoisonError::into_inner) = weapon;
+            .unwrap_or_else(std::sync::PoisonError::into_inner) = abstract_arrow::read_weapon(nbt);
 
         if self.entity.entity_type.id == EntityType::SPECTRAL_ARROW.id {
             let duration = nbt

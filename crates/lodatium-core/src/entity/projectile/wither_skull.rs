@@ -11,7 +11,7 @@ use lodatium_util::{Difficulty, math::vector3::Vector3};
 use crate::{
     entity::{
         Entity, EntityBase,
-        projectile::{HurtingProjectile, ProjectileHit, ThrownItemEntity},
+        projectile::{HurtingProjectile, ProjectileHit, ThrownItemEntity, read_bool_nbt},
     },
     server::Server,
     world::ExplosionInteraction,
@@ -82,6 +82,8 @@ impl WitherSkullEntity {
 }
 
 impl EntityBase for WitherSkullEntity {
+    fn clear_motion_on_chunk_load(&self) {}
+
     fn is_on_fire(&self) -> bool {
         false
     }
@@ -113,9 +115,7 @@ impl EntityBase for WitherSkullEntity {
 
     fn read_custom_nbt(&self, nbt: &NbtCompound) {
         self.thrown.read_nbt(nbt);
-        if let Some(dangerous) = nbt.get_bool("dangerous") {
-            self.dangerous.store(dangerous, Ordering::Relaxed);
-        }
+        self.set_dangerous(read_bool_nbt(nbt, "dangerous"));
     }
 
     fn init_data_tracker(&self) {

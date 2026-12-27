@@ -1,4 +1,5 @@
 use lodatium_data::entity::EntityType;
+use lodatium_data::item_stack::ItemStack;
 use std::sync::atomic::{AtomicBool, AtomicU8, AtomicU32, Ordering};
 use std::sync::{Arc, Mutex, PoisonError};
 
@@ -14,6 +15,7 @@ use lodatium_world::block::BlockStateCodec;
 use lodatium_world::clip::{ClipBlock, ClipContext, ClipFluid};
 
 use super::owner::ProjectileOwner;
+use super::read_bool_nbt;
 use super::{HitOutcome, ProjectileHit, compute_margin, hit_target_or_deflect_self};
 use crate::entity::player::advancement::predicate::KilledArrowVictim;
 use crate::entity::{Entity, EntityBase, MoverType};
@@ -110,8 +112,33 @@ impl ArrowFlight {
             nbt.get_numeric_byte("shake").unwrap_or(0) as u8,
             Ordering::Relaxed,
         );
-        nbt.get_bool("inGround").unwrap_or(false)
+        read_bool_nbt(nbt, "inGround")
     }
+}
+
+/// `SoundEvent`, the sound of the next hit.
+pub(super) fn write_sound_event(nbt: &mut NbtCompound, sound: Sound) {
+    nbt.put_string("SoundEvent", format!("minecraft:{}", sound.to_name()));
+}
+
+pub(super) fn read_sound_event(nbt: &NbtCompound, default: Sound) -> Sound {
+    nbt.get_string("SoundEvent")
+        .and_then(|name| Sound::from_name(name.strip_prefix("minecraft:").unwrap_or(name)))
+        .unwrap_or(default)
+}
+
+/// `weapon`, the stack that fired the arrow.
+pub(super) fn write_weapon(nbt: &mut NbtCompound, weapon: Option<&ItemStack>) {
+    if let Some(weapon) = weapon {
+        super::write_item_nbt(nbt, "weapon", &weapon.copy_with_count(1));
+    }
+}
+
+pub(super) fn read_weapon(nbt: &NbtCompound) -> Option<ItemStack> {
+    nbt.get_compound("weapon")
+        .and_then(ItemStack::read_item_stack)
+        .filter(|stack| !stack.is_empty())
+        .map(|stack| stack.copy_with_count(1))
 }
 
 /// Whether `entity_type` is one of the `AbstractArrow` subclasses.

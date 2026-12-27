@@ -20,6 +20,8 @@ use std::sync::{
 };
 
 use super::{Entity, EntityBase};
+use crate::entity::projectile::{read_item_nbt, write_item_nbt};
+use lodatium_nbt::compound::NbtCompound;
 
 /// Maximum horizontal distance the eye will travel before signalling at an elevated height.
 const TOO_FAR_DISTANCE: f64 = 12.0;
@@ -169,6 +171,25 @@ impl EntityBase for EyeOfEnder {
                 );
             }
         }
+    }
+
+    fn clear_motion_on_chunk_load(&self) {}
+
+    fn write_custom_nbt(&self, nbt: &mut NbtCompound) {
+        let stack = self
+            .item_stack
+            .lock()
+            .unwrap_or_else(std::sync::PoisonError::into_inner);
+        write_item_nbt(nbt, "Item", &stack);
+    }
+
+    fn read_custom_nbt(&self, nbt: &NbtCompound) {
+        *self
+            .item_stack
+            .lock()
+            .unwrap_or_else(std::sync::PoisonError::into_inner) =
+            read_item_nbt(nbt, "Item", &Item::ENDER_EYE).copy_with_count(1);
+        self.init_data_tracker();
     }
 
     fn init_data_tracker(&self) {

@@ -1,4 +1,5 @@
 use crate::entity::projectile::owner::ProjectileOwner;
+use crate::entity::projectile::{read_bool_nbt, read_item_nbt, write_item_nbt};
 use crate::{
     entity::{Entity, EntityBase, projectile::ThrownItemEntity},
     server::Server,
@@ -10,6 +11,7 @@ use lodatium_data::entity::EntityStatus;
 use lodatium_data::item::Item;
 use lodatium_data::item_stack::ItemStack;
 use lodatium_data::sound::{Sound, SoundCategory};
+use lodatium_nbt::compound::NbtCompound;
 use lodatium_protocol::bedrock::server::actor_event::ActorEventID;
 use lodatium_protocol::codec::item_stack_seralizer::ItemStackSerializer;
 use lodatium_protocol::codec::optional_int::OptionalInt;
@@ -19,26 +21,26 @@ use lodatium_util::{
 };
 use std::sync::{
     RwLock,
-    atomic::{AtomicBool, AtomicU32, Ordering},
+    atomic::{AtomicBool, AtomicI32, Ordering},
 };
 
 const GRAVITY: f64 = 0.0;
 
 pub struct FireworkRocketEntity {
     pub entity: ThrownItemEntity,
-    life: AtomicU32,
-    life_time: AtomicU32,
+    life: AtomicI32,
+    life_time: AtomicI32,
     item_stack: RwLock<ItemStack>,
     attached_to_entity: Option<i32>,
     shot_at_angle: AtomicBool,
 }
 
 impl FireworkRocketEntity {
-    fn compute_lifetime(stack: &ItemStack, random: &mut RandomGenerator) -> u32 {
+    fn compute_lifetime(stack: &ItemStack, random: &mut RandomGenerator) -> i32 {
         let flight_count = 1 + stack
             .get_data_component::<FireworksImpl>()
             .map_or(0, |fw| fw.flight_duration.max(0) as u32);
-        10 * flight_count + random.next_bounded_i32(6) as u32 + random.next_bounded_i32(7) as u32
+        (10 * flight_count) as i32 + random.next_bounded_i32(6) + random.next_bounded_i32(7)
     }
 
     pub fn new(entity: Entity) -> Self {
@@ -213,6 +215,35 @@ impl EntityBase for FireworkRocketEntity {
         super::knockback_away_from(self.get_entity(), hurt)
     }
 
+    fn clear_motion_on_chunk_load(&self) {}
+
+    fn write_custom_nbt(&self, nbt: &mut NbtCompound) {
+        nbt.put_int("Life", self.life.load(Ordering::Relaxed));
+        nbt.put_int("LifeTime", self.life_time.load(Ordering::Relaxed));
+        let stack = self
+            .item_stack
+            .read()
+            .unwrap_or_else(std::sync::PoisonError::into_inner);
+        write_item_nbt(nbt, "FireworksItem", &stack);
+        nbt.put_bool("ShotAtAngle", self.shot_at_angle.load(Ordering::Relaxed));
+    }
+
+    fn read_custom_nbt(&self, nbt: &NbtCompound) {
+        self.life
+            .store(nbt.get_numeric_int("Life").unwrap_or(0), Ordering::Relaxed);
+        self.life_time.store(
+            nbt.get_numeric_int("LifeTime").unwrap_or(0),
+            Ordering::Relaxed,
+        );
+        *self
+            .item_stack
+            .write()
+            .unwrap_or_else(std::sync::PoisonError::into_inner) =
+            read_item_nbt(nbt, "FireworksItem", &Item::FIREWORK_ROCKET);
+        self.set_shot_at_angle(read_bool_nbt(nbt, "ShotAtAngle"));
+        self.init_data_tracker();
+    }
+
     fn get_projectile_owner(&self) -> Option<&ProjectileOwner> {
         Some(&self.entity.owner)
     }
@@ -234,12 +265,10 @@ impl EntityBase for FireworkRocketEntity {
                 OptionalInt(Some(attached_id)),
             );
         }
-        if self.shot_at_angle.load(Ordering::Relaxed) {
-            entity.set_synced_data(
-                lodatium_data::tracked_data::firework_rocket::SHOT_AT_ANGLE,
-                true,
-            );
-        }
+        entity.set_synced_data(
+            lodatium_data::tracked_data::firework_rocket::SHOT_AT_ANGLE,
+            self.shot_at_angle.load(Ordering::Relaxed),
+        );
     }
 
     fn tick(&self, caller: &dyn EntityBase, server: &Server) {

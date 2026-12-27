@@ -1,4 +1,6 @@
 use crate::entity::projectile::owner::ProjectileOwner;
+use crate::entity::projectile::{read_item_nbt, write_item_nbt};
+use lodatium_nbt::compound::NbtCompound;
 use std::sync::atomic::Ordering;
 use std::sync::{Arc, RwLock};
 
@@ -7,6 +9,7 @@ use crate::{
     server::Server,
     world::World,
 };
+use lodatium_data::item::Item;
 use lodatium_data::item_stack::ItemStack;
 use lodatium_data::world::WorldEvent;
 use lodatium_data::{Block, BlockId};
@@ -218,6 +221,25 @@ pub(crate) fn extinguish_fire_if_water_potion(
 }
 
 impl EntityBase for SplashPotionEntity {
+    fn clear_motion_on_chunk_load(&self) {}
+
+    fn write_custom_nbt(&self, nbt: &mut NbtCompound) {
+        let stack = self
+            .item_stack
+            .read()
+            .unwrap_or_else(std::sync::PoisonError::into_inner);
+        write_item_nbt(nbt, "Item", &stack);
+    }
+
+    fn read_custom_nbt(&self, nbt: &NbtCompound) {
+        *self
+            .item_stack
+            .write()
+            .unwrap_or_else(std::sync::PoisonError::into_inner) =
+            read_item_nbt(nbt, "Item", &Item::SPLASH_POTION).copy_with_count(1);
+        self.init_data_tracker();
+    }
+
     fn hurt_knockback_direction(&self, hurt: &Entity) -> Option<(f64, f64)> {
         super::knockback_away_from(self.get_entity(), hurt)
     }

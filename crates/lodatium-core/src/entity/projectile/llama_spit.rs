@@ -53,6 +53,8 @@ impl LlamaSpitEntity {
 }
 
 impl EntityBase for LlamaSpitEntity {
+    fn clear_motion_on_chunk_load(&self) {}
+
     fn get_projectile_owner(&self) -> Option<&ProjectileOwner> {
         Some(&self.thrown.owner)
     }

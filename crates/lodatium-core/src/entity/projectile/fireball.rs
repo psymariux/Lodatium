@@ -13,7 +13,9 @@ use lodatium_util::math::vector3::Vector3;
 use crate::{
     entity::{
         Entity, EntityBase,
-        projectile::{HurtingProjectile, ProjectileHit, ThrownItemEntity},
+        projectile::{
+            HurtingProjectile, ProjectileHit, ThrownItemEntity, read_item_nbt, write_item_nbt,
+        },
     },
     server::Server,
 };
@@ -103,6 +105,8 @@ impl FireballEntity {
 }
 
 impl EntityBase for FireballEntity {
+    fn clear_motion_on_chunk_load(&self) {}
+
     fn can_hit(&self) -> bool {
         super::is_redirectable(self.get_entity())
     }
@@ -121,20 +125,16 @@ impl EntityBase for FireballEntity {
 
     fn write_custom_nbt(&self, nbt: &mut NbtCompound) {
         self.thrown.write_nbt(nbt);
-        if let Some(item) = self.get_item().to_nbt() {
-            nbt.put_compound("Item", item);
-        }
+        write_item_nbt(nbt, "Item", &self.get_item());
         nbt.put_byte("ExplosionPower", self.get_explosion_power() as i8);
     }
 
     fn read_custom_nbt(&self, nbt: &NbtCompound) {
         self.thrown.read_nbt(nbt);
-        self.set_item(
-            nbt.get_compound("Item")
-                .and_then(ItemStack::read_item_stack)
-                .unwrap_or_else(Self::get_default_item),
-        );
-        self.set_explosion_power(f32::from(nbt.get_byte("ExplosionPower").unwrap_or(1)));
+        self.set_item(read_item_nbt(nbt, "Item", &Item::FIRE_CHARGE));
+        self.set_explosion_power(f32::from(
+            nbt.get_numeric_byte("ExplosionPower").unwrap_or(1),
+        ));
     }
 
     fn init_data_tracker(&self) {

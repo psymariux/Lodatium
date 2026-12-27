@@ -1,8 +1,12 @@
 use crate::entity::projectile::owner::ProjectileOwner;
+use std::sync::RwLock;
 use std::sync::atomic::Ordering;
 
 use lodatium_data::damage::DamageType;
+use lodatium_data::item::Item;
+use lodatium_data::item_stack::ItemStack;
 use lodatium_nbt::compound::NbtCompound;
+use lodatium_protocol::codec::item_stack_seralizer::ItemStackSerializer;
 use lodatium_util::math::vector3::Vector3;
 use lodatium_world::world::BlockFlags;
 
@@ -10,18 +14,21 @@ use crate::{
     block::blocks::fire::{FireBlockBase, fire::FireBlock},
     entity::{
         Entity, EntityBase,
-        projectile::{HurtingProjectile, ProjectileHit, ThrownItemEntity},
+        projectile::{
+            HurtingProjectile, ProjectileHit, ThrownItemEntity, read_item_nbt, write_item_nbt,
+        },
     },
     server::Server,
 };
 
 pub struct SmallFireballEntity {
     pub thrown: HurtingProjectile,
+    item_stack: RwLock<ItemStack>,
 }
 
 impl SmallFireballEntity {
     #[must_use]
-    pub const fn new(entity: Entity) -> Self {
+    pub fn new(entity: Entity) -> Self {
         let thrown = ThrownItemEntity {
             entity,
             owner: ProjectileOwner::none(),
@@ -29,6 +36,7 @@ impl SmallFireballEntity {
         };
         Self {
             thrown: HurtingProjectile::new(thrown, HurtingProjectile::DEFAULT_ACCELERATION_POWER),
+            item_stack: RwLock::new(ItemStack::new(1, &Item::FIRE_CHARGE)),
         }
     }
 
@@ -39,11 +47,16 @@ impl SmallFireballEntity {
             HurtingProjectile::DEFAULT_ACCELERATION_POWER,
         );
         thrown.assign_directional_movement(direction);
-        Self { thrown }
+        Self {
+            thrown,
+            item_stack: RwLock::new(ItemStack::new(1, &Item::FIRE_CHARGE)),
+        }
     }
 }
 
 impl EntityBase for SmallFireballEntity {
+    fn clear_motion_on_chunk_load(&self) {}
+
     fn get_projectile_owner(&self) -> Option<&ProjectileOwner> {
         Some(&self.thrown.owner)
     }
@@ -58,10 +71,32 @@ impl EntityBase for SmallFireballEntity {
 
     fn write_custom_nbt(&self, nbt: &mut NbtCompound) {
         self.thrown.write_nbt(nbt);
+        let stack = self
+            .item_stack
+            .read()
+            .unwrap_or_else(std::sync::PoisonError::into_inner);
+        write_item_nbt(nbt, "Item", &stack);
     }
 
     fn read_custom_nbt(&self, nbt: &NbtCompound) {
         self.thrown.read_nbt(nbt);
+        *self
+            .item_stack
+            .write()
+            .unwrap_or_else(std::sync::PoisonError::into_inner) =
+            read_item_nbt(nbt, "Item", &Item::FIRE_CHARGE).copy_with_count(1);
+        self.init_data_tracker();
+    }
+
+    fn init_data_tracker(&self) {
+        let stack = self
+            .item_stack
+            .read()
+            .unwrap_or_else(std::sync::PoisonError::into_inner);
+        self.get_entity().set_synced_data(
+            lodatium_data::tracked_data::small_fireball::ITEM_STACK,
+            ItemStackSerializer::from(stack.clone()),
+        );
     }
 
     fn tick(&self, caller: &dyn EntityBase, server: &Server) {
