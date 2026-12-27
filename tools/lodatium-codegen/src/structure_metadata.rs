@@ -1,12 +1,15 @@
 use heck::ToPascalCase;
 use proc_macro2::TokenStream;
-use quote::{format_ident, quote};
+use quote::quote;
 use rayon::prelude::*;
 use std::{
     fs,
     io::Cursor,
     path::{Path, PathBuf},
 };
+
+use crate::blob::Blob;
+use crate::write_generated_bytes;
 
 struct ParsedJigsaw {
     pos: [i32; 3],
@@ -23,7 +26,6 @@ struct ParsedJigsaw {
 
 struct ParsedTemplate {
     id: String,
-    const_name: String,
     size: [i32; 3],
     jigsaws: Vec<ParsedJigsaw>,
 }
@@ -207,32 +209,18 @@ fn parse_template_nbt(id: String, path: &Path) -> Option<ParsedTemplate> {
         }
     }
 
-    let const_name = id.to_uppercase().replace(['/', '-', ':', '.'], "_");
-
-    Some(ParsedTemplate {
-        id,
-        const_name,
-        size,
-        jigsaws,
-    })
+    Some(ParsedTemplate { id, size, jigsaws })
 }
 
-fn direction_to_tokens(dir: &str) -> TokenStream {
+/// The position of a direction in the generated `DIRECTIONS`.
+fn direction_id(dir: &str) -> u8 {
     match dir {
-        "down" => quote!(lodatium_util::BlockDirection::Down),
-        "up" => quote!(lodatium_util::BlockDirection::Up),
-        "north" => quote!(lodatium_util::BlockDirection::North),
-        "south" => quote!(lodatium_util::BlockDirection::South),
-        "west" => quote!(lodatium_util::BlockDirection::West),
-        "east" => quote!(lodatium_util::BlockDirection::East),
-        _ => quote!(lodatium_util::BlockDirection::North),
-    }
-}
-
-fn joint_to_tokens(joint: &str) -> TokenStream {
-    match joint {
-        "aligned" => quote!(StaticJigsawJointType::Aligned),
-        _ => quote!(StaticJigsawJointType::Rollable),
+        "down" => 0,
+        "up" => 1,
+        "south" => 3,
+        "west" => 4,
+        "east" => 5,
+        _ => 2,
     }
 }
 
@@ -250,64 +238,49 @@ pub fn build() -> TokenStream {
 
     parsed_templates.sort_by(|a, b| a.id.cmp(&b.id));
 
-    let mut constants = Vec::new();
+    let mut blob = Blob::default();
+    let mut offsets = Vec::new();
     let mut by_id_entries = Vec::new();
     let mut all_names = Vec::new();
 
-    for tmpl in &parsed_templates {
-        let const_ident = format_ident!("{}", tmpl.const_name);
+    for (i, tmpl) in parsed_templates.iter().enumerate() {
+        offsets.push(blob.0.len());
+        for coordinate in tmpl.size {
+            blob.i32(coordinate);
+        }
+        blob.len(tmpl.jigsaws.len());
+        for jigsaw in &tmpl.jigsaws {
+            for coordinate in jigsaw.pos {
+                blob.i32(coordinate);
+            }
+            blob.str(&jigsaw.name);
+            blob.str(&jigsaw.target);
+            blob.str(&jigsaw.pool);
+            blob.str(&jigsaw.final_state);
+            blob.u8(u8::from(jigsaw.joint == "aligned"));
+            blob.u8(direction_id(&jigsaw.facing));
+            blob.u8(direction_id(&jigsaw.up));
+            blob.i32(jigsaw.selection_priority);
+            blob.i32(jigsaw.placement_priority);
+        }
+
         let id_str = &tmpl.id;
-        let full_id = format!("minecraft:{id_str}");
-        let [sx, sy, sz] = tmpl.size;
-
-        let jigsaw_tokens: Vec<TokenStream> = tmpl
-            .jigsaws
-            .iter()
-            .map(|j| {
-                let [jx, jy, jz] = j.pos;
-                let j_name = &j.name;
-                let j_target = &j.target;
-                let j_pool = &j.pool;
-                let j_final_state = &j.final_state;
-                let j_joint = joint_to_tokens(&j.joint);
-                let j_facing = direction_to_tokens(&j.facing);
-                let j_up = direction_to_tokens(&j.up);
-                let j_sel = j.selection_priority;
-                let j_place = j.placement_priority;
-
-                quote! {
-                    StaticJigsawBlock {
-                        pos: [#jx, #jy, #jz],
-                        name: #j_name,
-                        target: #j_target,
-                        pool: #j_pool,
-                        final_state: #j_final_state,
-                        joint: #j_joint,
-                        facing: #j_facing,
-                        up: #j_up,
-                        selection_priority: #j_sel,
-                        placement_priority: #j_place,
-                    }
-                }
-            })
-            .collect();
-
-        constants.push(quote! {
-            pub const #const_ident: StaticStructureMetadata = StaticStructureMetadata {
-                size: [#sx, #sy, #sz],
-                jigsaws: &[#(#jigsaw_tokens),*],
-            };
-        });
-
         by_id_entries.push(quote! {
-            #id_str => &StaticStructureMetadataList::#const_ident,
+            #id_str => #i,
         });
-
-        all_names.push(full_id);
+        all_names.push(format!("minecraft:{id_str}"));
     }
+    write_generated_bytes(&blob.0, "structure_metadata.bin");
+    let data_len = parsed_templates.len();
 
     quote! {
         /* This file is generated. Do not edit manually. */
+
+        use std::sync::OnceLock;
+
+        use lodatium_util::BlockDirection;
+
+        use crate::blob::Reader;
 
         #[derive(Clone, Copy, Debug, PartialEq, Eq, Default)]
         pub enum StaticJigsawJointType {
@@ -324,8 +297,8 @@ pub fn build() -> TokenStream {
             pub pool: &'static str,
             pub final_state: &'static str,
             pub joint: StaticJigsawJointType,
-            pub facing: lodatium_util::BlockDirection,
-            pub up: lodatium_util::BlockDirection,
+            pub facing: BlockDirection,
+            pub up: BlockDirection,
             pub selection_priority: i32,
             pub placement_priority: i32,
         }
@@ -338,17 +311,57 @@ pub fn build() -> TokenStream {
 
         pub struct StaticStructureMetadataList;
 
-        static STRUCTURE_METADATA_BY_ID: phf::Map<&'static str, &'static StaticStructureMetadata> = phf::phf_map! {
+        static STRUCTURE_METADATA_BY_ID: phf::Map<&'static str, usize> = phf::phf_map! {
             #(#by_id_entries)*
         };
 
-        impl StaticStructureMetadataList {
-            #(#constants)*
+        static BLOB: &[u8] = include_bytes!("structure_metadata.bin");
 
+        static METADATA_OFFSETS: [usize; #data_len] = [ #(#offsets),* ];
+
+        /// Each entry is decoded on its first use.
+        static METADATA: [OnceLock<StaticStructureMetadata>; #data_len] =
+            [const { OnceLock::new() }; #data_len];
+
+        const DIRECTIONS: [BlockDirection; 6] = [
+            BlockDirection::Down,
+            BlockDirection::Up,
+            BlockDirection::North,
+            BlockDirection::South,
+            BlockDirection::West,
+            BlockDirection::East,
+        ];
+
+        fn metadata(index: usize) -> &'static StaticStructureMetadata {
+            METADATA[index].get_or_init(|| {
+                let mut data = Reader(&BLOB[METADATA_OFFSETS[index]..]);
+                StaticStructureMetadata {
+                    size: data.pos(),
+                    jigsaws: data.list(|data| StaticJigsawBlock {
+                        pos: data.pos(),
+                        name: data.str(),
+                        target: data.str(),
+                        pool: data.str(),
+                        final_state: data.str(),
+                        joint: if data.u8() == 1 {
+                            StaticJigsawJointType::Aligned
+                        } else {
+                            StaticJigsawJointType::Rollable
+                        },
+                        facing: DIRECTIONS[usize::from(data.u8())],
+                        up: DIRECTIONS[usize::from(data.u8())],
+                        selection_priority: data.i32(),
+                        placement_priority: data.i32(),
+                    }),
+                }
+            })
+        }
+
+        impl StaticStructureMetadataList {
             #[must_use]
             pub fn get(id: &str) -> Option<&'static StaticStructureMetadata> {
                 let key = id.strip_prefix("minecraft:").unwrap_or(id);
-                STRUCTURE_METADATA_BY_ID.get(key).copied()
+                STRUCTURE_METADATA_BY_ID.get(key).map(|&index| metadata(index))
             }
 
             #[must_use]

@@ -3,10 +3,13 @@ use std::fs;
 use std::io::Cursor;
 use std::path::{Path, PathBuf};
 
-use proc_macro2::{Literal, TokenStream};
-use quote::{format_ident, quote};
+use proc_macro2::TokenStream;
+use quote::quote;
 use rayon::prelude::*;
 use serde::Deserialize;
+
+use crate::blob::Blob;
+use crate::write_generated_bytes;
 
 const DEFAULT_NAMESPACE: &str = "minecraft";
 
@@ -452,100 +455,74 @@ pub fn build() -> TokenStream {
         .map(|p| (p.hash_key, p))
         .collect();
 
-    let mut definitions = Vec::with_capacity(parsed_templates.len());
-    let mut const_refs = Vec::with_capacity(parsed_templates.len());
+    let mut blob = Blob::default();
+    let mut offsets = Vec::with_capacity(parsed_templates.len());
     let mut index: Vec<(&str, usize)> = Vec::with_capacity(parsed_templates.len() * 2);
+    // The distinct block properties, which the blob refers to by position.
+    let mut properties: Vec<TokenStream> = Vec::new();
+    let mut property_ids: BTreeMap<(&str, &str), u16> = BTreeMap::new();
 
     for (i, tmpl) in parsed_templates.iter().enumerate() {
-        let tmpl_ident = format_ident!("TEMPLATE_{}", i);
-        let [sx, sy, sz] = tmpl.size;
-        let author = &tmpl.author;
-        let packed_blocks_lit = Literal::byte_string(&tmpl.packed_blocks);
+        offsets.push(blob.0.len());
+        for coordinate in tmpl.size {
+            blob.i32(coordinate);
+        }
+        blob.str(&tmpl.author);
 
-        let palette_tokens: Vec<TokenStream> = tmpl
-            .palettes
-            .iter()
-            .map(|pal| {
-                let entries: Vec<TokenStream> = pal
-                    .iter()
-                    .map(|entry| {
-                        let name = &entry.name;
-                        let state_id =
-                            resolve_state_id(&block_map, &prop_map, name, &entry.properties);
-                        let props: Vec<TokenStream> = entry
-                            .properties
-                            .iter()
-                            .map(|(k, v)| crate::processor_list::prop_tokens(k, v))
-                            .collect();
-                        quote! {
-                            StaticPaletteEntry {
-                                name: #name,
-                                properties: &[#(#props),*],
-                                state_id: crate::BlockStateId::new_or_air(#state_id),
-                            }
-                        }
-                    })
-                    .collect();
-                quote! {
-                    &[#(#entries),*]
+        blob.len(tmpl.palettes.len());
+        for palette in &tmpl.palettes {
+            blob.len(palette.len());
+            for entry in palette {
+                blob.str(&entry.name);
+                blob.len(entry.properties.len());
+                for (k, v) in &entry.properties {
+                    let id = *property_ids.entry((k, v)).or_insert_with(|| {
+                        properties.push(crate::processor_list::prop_tokens(k, v));
+                        u16::try_from(properties.len() - 1).expect("too many properties")
+                    });
+                    blob.u16(id);
                 }
-            })
-            .collect();
+                blob.u16(resolve_state_id(
+                    &block_map,
+                    &prop_map,
+                    &entry.name,
+                    &entry.properties,
+                ));
+            }
+        }
 
-        let block_entities_tokens: Vec<TokenStream> = tmpl
-            .block_entities
-            .iter()
-            .map(|be| {
-                let [x, y, z] = be.pos;
-                let nbt_lit = Literal::byte_string(&be.nbt);
-                quote! {
-                    StaticBlockEntity {
-                        pos: [#x, #y, #z],
-                        nbt: #nbt_lit,
-                    }
-                }
-            })
-            .collect();
+        blob.bytes(&tmpl.packed_blocks);
 
-        let entities_tokens: Vec<TokenStream> = tmpl
-            .entities
-            .iter()
-            .map(|e| {
-                let [x, y, z] = e.pos;
-                let [bx, by, bz] = e.block_pos;
-                let nbt_lit = Literal::byte_string(&e.nbt);
-                quote! {
-                    StaticEntity {
-                        pos: [#x, #y, #z],
-                        block_pos: [#bx, #by, #bz],
-                        nbt: #nbt_lit,
-                    }
-                }
-            })
-            .collect();
+        blob.len(tmpl.block_entities.len());
+        for block_entity in &tmpl.block_entities {
+            for coordinate in block_entity.pos {
+                blob.i32(coordinate);
+            }
+            blob.bytes(&block_entity.nbt);
+        }
 
-        definitions.push(quote! {
-            static #tmpl_ident: StaticStructureTemplate = StaticStructureTemplate {
-                size: [#sx, #sy, #sz],
-                author: #author,
-                palettes: &[#(#palette_tokens),*],
-                packed_blocks: #packed_blocks_lit,
-                block_entities: &[#(#block_entities_tokens),*],
-                entities: &[#(#entities_tokens),*],
-            };
-        });
-
-        const_refs.push(quote! { &#tmpl_ident });
+        blob.len(tmpl.entities.len());
+        for entity in &tmpl.entities {
+            for coordinate in entity.pos {
+                blob.f64(coordinate);
+            }
+            for coordinate in entity.block_pos {
+                blob.i32(coordinate);
+            }
+            blob.bytes(&entity.nbt);
+        }
 
         index.push((&tmpl.resource_id, i));
         if tmpl.is_default {
             index.push((&tmpl.bare_id, i));
         }
     }
+    write_generated_bytes(&blob.0, "structure_template.bin");
 
     index.sort_by_key(|&(key, _)| key);
     let index_len = index.len();
     let data_len = parsed_templates.len();
+    let properties_len = properties.len();
     let index_rows = index.iter().map(|(key, i)| quote! { (#key, #i) });
 
     let names: Vec<&str> = parsed_templates
@@ -555,6 +532,10 @@ pub fn build() -> TokenStream {
     let pack_names: Vec<&str> = embedded_pack_names.iter().map(String::as_str).collect();
 
     quote! {
+        use std::sync::OnceLock;
+
+        use crate::blob::Reader;
+
         #[derive(Clone, Copy, Debug, PartialEq, Eq)]
         pub struct StaticPaletteEntry {
             pub name: &'static str,
@@ -585,11 +566,44 @@ pub fn build() -> TokenStream {
             pub entities: &'static [StaticEntity],
         }
 
-        #(#definitions)*
+        static BLOB: &[u8] = include_bytes!("structure_template.bin");
 
-        static TEMPLATES: [&StaticStructureTemplate; #data_len] = [
-            #(#const_refs),*
+        static TEMPLATE_OFFSETS: [usize; #data_len] = [ #(#offsets),* ];
+
+        static PROPERTIES: [crate::block_properties::Property; #properties_len] = [
+            #(#properties),*
         ];
+
+        /// Each template is decoded on its first use.
+        static TEMPLATES: [OnceLock<StaticStructureTemplate>; #data_len] =
+            [const { OnceLock::new() }; #data_len];
+
+        fn template(index: usize) -> &'static StaticStructureTemplate {
+            TEMPLATES[index].get_or_init(|| {
+                let mut data = Reader(&BLOB[TEMPLATE_OFFSETS[index]..]);
+                StaticStructureTemplate {
+                    size: data.pos(),
+                    author: data.str(),
+                    palettes: data.list(|data| {
+                        data.list(|data| StaticPaletteEntry {
+                            name: data.str(),
+                            properties: data.list(|data| PROPERTIES[usize::from(data.u16())]),
+                            state_id: crate::BlockStateId::new_or_air(data.u16()),
+                        })
+                    }),
+                    packed_blocks: data.bytes(),
+                    block_entities: data.list(|data| StaticBlockEntity {
+                        pos: data.pos(),
+                        nbt: data.bytes(),
+                    }),
+                    entities: data.list(|data| StaticEntity {
+                        pos: std::array::from_fn(|_| data.f64()),
+                        block_pos: data.pos(),
+                        nbt: data.bytes(),
+                    }),
+                }
+            })
+        }
 
         static TEMPLATE_INDEX: [(&str, usize); #index_len] = [
             #(#index_rows),*
@@ -600,7 +614,7 @@ pub fn build() -> TokenStream {
             TEMPLATE_INDEX
                 .binary_search_by_key(&path, |&(key, _)| key)
                 .ok()
-                .map(|i| TEMPLATES[TEMPLATE_INDEX[i].1])
+                .map(|i| template(TEMPLATE_INDEX[i].1))
         }
 
         #[must_use]

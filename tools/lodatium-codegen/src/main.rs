@@ -35,6 +35,7 @@ mod bedrock_recipe;
 mod bedrock_voxel_shape;
 mod biome;
 mod bitsets;
+mod blob;
 mod block;
 mod block_transformer;
 mod carver;
