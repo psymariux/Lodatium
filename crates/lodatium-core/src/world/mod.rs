@@ -5556,6 +5556,15 @@ impl World {
             )?;
         // Block.playerWillDestroy runs after the break veto and before removal.
         if let Some(player) = cause.filter(|_| mining) {
+            // Java `ShulkerBoxBlock.playerWillDestroy`: a player who gets the drop rolls the loot.
+            if !player.is_creative()
+                && let Some(entity) = self.get_block_entity(position)
+                && entity
+                    .as_any()
+                    .is::<crate::block::entities::shulker_box::ShulkerBoxBlockEntity>()
+            {
+                crate::block::entities::unpack_loot_table(self, entity.as_ref(), Some(player));
+            }
             self.emit_game_event_with_context(
                 lodatium_data::game_event::GameEvent::BlockDestroy.name(),
                 position.to_centered_f64(),

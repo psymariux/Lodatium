@@ -1,6 +1,7 @@
 use std::sync::Arc;
 use std::sync::Mutex;
 
+use crate::block::entities::loot_screen_factory;
 use crate::block::{GetComparatorOutputArgs, GetScreenHandlerFactoryArgs, OnPlaceArgs};
 use crate::block::{
     registry::BlockActionResult,
@@ -85,8 +86,12 @@ impl BlockBehaviour for BarrelBlock {
         args: GetScreenHandlerFactoryArgs<'_>,
     ) -> Option<Box<dyn ScreenHandlerFactory>> {
         let block_entity = args.world.get_block_entity(args.position)?;
-        let inventory = block_entity.get_inventory()?;
-        Some(Box::new(BarrelScreenFactory(inventory)))
+        let inventory = block_entity.clone().get_inventory()?;
+        Some(loot_screen_factory(
+            vec![block_entity],
+            args.player,
+            BarrelScreenFactory(inventory),
+        ))
     }
 
     fn get_comparator_output(&self, args: GetComparatorOutputArgs<'_>) -> Option<u8> {

@@ -25,15 +25,18 @@ pub struct CrafterBlockEntity {
     pub dirty: AtomicBool,
     pub comparator_dirty: AtomicBool,
     pub metadata: super::ContainerMetadata,
+    pub loot: super::PendingLoot,
 }
 
 impl BlockEntity for CrafterBlockEntity {
     fn write_nbt(&self, nbt: &mut NbtCompound) {
-        let items = self
-            .items
-            .read()
-            .unwrap_or_else(std::sync::PoisonError::into_inner);
-        sync_write_items_to_nbt(items.as_slice(), nbt);
+        if !self.loot.write_nbt(nbt) {
+            let items = self
+                .items
+                .read()
+                .unwrap_or_else(std::sync::PoisonError::into_inner);
+            sync_write_items_to_nbt(items.as_slice(), nbt);
+        }
         nbt.put_int(
             "crafting_ticks_remaining",
             self.crafting_ticks_remaining.load(Ordering::Relaxed),
@@ -74,15 +77,18 @@ impl BlockEntity for CrafterBlockEntity {
             dirty: AtomicBool::new(false),
             comparator_dirty: AtomicBool::new(false),
             metadata: super::ContainerMetadata::from_nbt(nbt),
+            loot: super::PendingLoot::from_nbt(nbt),
         };
 
-        sync_read_items_from_nbt(
-            nbt,
-            crafter
-                .items
-                .get_mut()
-                .unwrap_or_else(std::sync::PoisonError::into_inner),
-        );
+        if !crafter.loot.is_pending() {
+            sync_read_items_from_nbt(
+                nbt,
+                crafter
+                    .items
+                    .get_mut()
+                    .unwrap_or_else(std::sync::PoisonError::into_inner),
+            );
+        }
 
         if let Some(NbtTag::IntArray(disabled)) = nbt.get("disabled_slots") {
             let disabled_array = crafter
@@ -97,6 +103,16 @@ impl BlockEntity for CrafterBlockEntity {
         }
 
         crafter
+    }
+
+    fn pending_loot(&self) -> Option<&super::PendingLoot> {
+        Some(&self.loot)
+    }
+
+    fn unpack_loot_table_with(&self, generate: &mut dyn FnMut(String, i64) -> Vec<ItemStack>) {
+        if self.loot.unpack_into(&self.items, generate) {
+            self.mark_dirty();
+        }
     }
 
     fn is_ticking(&self) -> bool {
@@ -203,6 +219,9 @@ impl BlockEntity for CrafterBlockEntity {
 
     fn apply_item_components(&self, stack: &ItemStack) {
         self.metadata.apply_item_components(stack);
+        if self.loot.apply_item_component(stack) {
+            self.mark_dirty();
+        }
         let mut items = self
             .items
             .write()
@@ -212,6 +231,7 @@ impl BlockEntity for CrafterBlockEntity {
 
     fn collect_pick_item_components(&self, stack: &mut ItemStack) {
         self.metadata.collect_item_components(stack);
+        self.loot.collect_item_component(stack);
         let items = self
             .items
             .read()
@@ -247,6 +267,7 @@ impl CrafterBlockEntity {
             dirty: AtomicBool::new(false),
             comparator_dirty: AtomicBool::new(false),
             metadata: super::ContainerMetadata::default(),
+            loot: super::PendingLoot::default(),
         }
     }
 
@@ -346,6 +367,8 @@ impl Inventory for CrafterBlockEntity {
     }
 
     fn remove_stack(&self, slot: usize) -> ItemStack {
+        // Breaking goes through here and rolls; Java drops nothing from a crafter with pending loot.
+        super::unpack_pending_loot(self);
         let mut items = self
             .items
             .write()
@@ -356,6 +379,7 @@ impl Inventory for CrafterBlockEntity {
     }
 
     fn remove_stack_specific(&self, slot: usize, amount: u8) -> ItemStack {
+        super::unpack_pending_loot(self);
         let mut items = self
             .items
             .write()
@@ -373,6 +397,7 @@ impl Inventory for CrafterBlockEntity {
         if self.is_slot_disabled(slot) {
             self.set_slot_state(slot, true);
         }
+        super::unpack_pending_loot(self);
         let mut items = self
             .items
             .write()
@@ -382,6 +407,8 @@ impl Inventory for CrafterBlockEntity {
     }
 
     fn update_stack(&self, slot: usize, update: &mut dyn FnMut(&mut ItemStack) -> bool) -> bool {
+        // Java overwrites a rolled slot with what a hopper pushes; merging loses nothing.
+        super::unpack_pending_loot(self);
         let changed = lodatium_inventory::update_locked_stack(&self.items, slot, update);
         // Like `set_stack`, a write re-enables the slot.
         if changed && self.is_slot_disabled(slot) {

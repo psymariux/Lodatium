@@ -14,6 +14,7 @@ use crate::block::blocks::redstone::block_receives_redstone_power;
 use crate::block::blocks::redstone::rails::rails_tag_shape;
 use crate::block::blocks::tnt::TNTBlock;
 use crate::block::blocks::wither_skull;
+use crate::block::entities::loot_screen_factory;
 use crate::block::registry::BlockActionResult;
 use crate::block::{
     BlockBehaviour, GetComparatorOutputArgs, GetScreenHandlerFactoryArgs, NormalUseArgs,
@@ -216,8 +217,12 @@ impl BlockBehaviour for DispenserBlock {
         args: GetScreenHandlerFactoryArgs<'_>,
     ) -> Option<Box<dyn ScreenHandlerFactory>> {
         let block_entity = args.world.get_block_entity(args.position)?;
-        let inventory = block_entity.get_inventory()?;
-        Some(Box::new(DispenserScreenFactory(inventory)))
+        let inventory = block_entity.clone().get_inventory()?;
+        Some(loot_screen_factory(
+            vec![block_entity],
+            args.player,
+            DispenserScreenFactory(inventory),
+        ))
     }
 
     fn on_place(&self, args: OnPlaceArgs<'_>) -> BlockStateId {

@@ -18,10 +18,6 @@ macro_rules! impl_block_entity_for_chest {
             where
                 Self: Sized,
             {
-                // Read deferred loot-table fields first.
-                let loot_table_key = nbt.get_string("LootTable").map(|s| s.to_string());
-                let loot_table_seed = nbt.get_long("LootTableSeed").unwrap_or(0);
-
                 let mut chest = Self {
                     position,
                     items: std::sync::RwLock::new(std::array::from_fn(|_| {
@@ -30,18 +26,12 @@ macro_rules! impl_block_entity_for_chest {
                     dirty: std::sync::atomic::AtomicBool::new(false),
                     comparator_dirty: std::sync::atomic::AtomicBool::new(false),
                     viewers: $crate::block::viewer::ViewerCountTracker::new(),
-                    loot_table: StdMutex::new(loot_table_key),
-                    loot_table_seed,
                     metadata: $crate::block::entities::ContainerMetadata::from_nbt(nbt),
+                    loot: $crate::block::entities::PendingLoot::from_nbt(nbt),
                 };
 
                 // Only read saved items when there is no pending loot table.
-                let has_loot_table = chest
-                    .loot_table
-                    .lock()
-                    .unwrap_or_else(std::sync::PoisonError::into_inner)
-                    .is_some();
-                if !has_loot_table {
+                if !chest.loot.is_pending() {
                     lodatium_inventory::sync_read_items_from_nbt(
                         nbt,
                         chest
@@ -57,22 +47,7 @@ macro_rules! impl_block_entity_for_chest {
             fn write_nbt(&self, nbt: &mut lodatium_nbt::compound::NbtCompound) {
                 use lodatium_inventory::Inventory;
 
-                let loot_table_key = {
-                    let guard = self
-                        .loot_table
-                        .lock()
-                        .unwrap_or_else(std::sync::PoisonError::into_inner);
-                    guard.clone()
-                };
-
-                if let Some(key) = loot_table_key {
-                    // Persist deferred loot: write the key and seed; skip items.
-                    nbt.put_string("LootTable", key);
-                    if self.loot_table_seed != 0 {
-                        nbt.put_long("LootTableSeed", self.loot_table_seed);
-                    }
-                } else {
-                    // Loot has already been generated, so persist the actual items.
+                if !self.loot.write_nbt(nbt) {
                     self.write_inventory_nbt(nbt, true);
                 }
                 self.metadata.write_nbt(nbt);
@@ -116,12 +91,7 @@ macro_rules! impl_block_entity_for_chest {
 
             fn chunk_data_nbt(&self) -> Option<lodatium_nbt::compound::NbtCompound> {
                 let mut nbt = lodatium_nbt::compound::NbtCompound::new();
-                let has_loot_table = self
-                    .loot_table
-                    .lock()
-                    .unwrap_or_else(std::sync::PoisonError::into_inner)
-                    .is_some();
-                if !has_loot_table {
+                if !self.loot.is_pending() {
                     if let Ok(items) = self.items.try_read() {
                         lodatium_inventory::sync_write_items_to_nbt(&*items, &mut nbt);
                     }
@@ -144,46 +114,23 @@ macro_rules! impl_block_entity_for_chest {
                 self
             }
 
+            fn pending_loot(&self) -> Option<&$crate::block::entities::PendingLoot> {
+                Some(&self.loot)
+            }
+
             fn unpack_loot_table_with(
                 &self,
                 generate: &mut dyn FnMut(String, i64) -> Vec<ItemStack>,
             ) {
-                if $crate::world::loot::unpack_loot_into_slots(
-                    &self.loot_table,
-                    self.loot_table_seed,
-                    &self.items,
-                    |key, seed| generate(key, seed),
-                )
-                .is_some()
-                {
+                if self.loot.unpack_into(&self.items, generate) {
                     lodatium_inventory::Inventory::mark_dirty(self);
                 }
             }
 
-            fn loot_table_key(&self) -> Option<String> {
-                self.loot_table
-                    .lock()
-                    .unwrap_or_else(std::sync::PoisonError::into_inner)
-                    .clone()
-            }
-
-            fn has_loot_table(&self) -> bool {
-                self.loot_table
-                    .lock()
-                    .unwrap_or_else(std::sync::PoisonError::into_inner)
-                    .is_some()
-            }
-
             fn apply_item_components(&self, stack: &ItemStack) {
                 self.metadata.apply_item_components(stack);
-                if let Some(loot) = stack
-                    .get_data_component::<lodatium_data::data_component_impl::ContainerLootImpl>()
-                {
-                    *self
-                        .loot_table
-                        .lock()
-                        .unwrap_or_else(std::sync::PoisonError::into_inner) =
-                        Some(loot.loot_table.clone());
+                if self.loot.apply_item_component(stack) {
+                    lodatium_inventory::Inventory::mark_dirty(self);
                 }
                 let mut items = self
                     .items
@@ -198,6 +145,7 @@ macro_rules! impl_block_entity_for_chest {
 
             fn collect_pick_item_components(&self, stack: &mut ItemStack) {
                 self.metadata.collect_item_components(stack);
+                self.loot.collect_item_component(stack);
                 let items = self
                     .items
                     .read()
@@ -226,6 +174,7 @@ macro_rules! impl_inventory_for_chest {
             }
 
             fn is_empty(&self) -> bool {
+                $crate::block::entities::unpack_pending_loot(self);
                 let items = self
                     .items
                     .read()
@@ -234,6 +183,7 @@ macro_rules! impl_inventory_for_chest {
             }
 
             fn get_stack(&self, slot: usize) -> ItemStack {
+                $crate::block::entities::unpack_pending_loot(self);
                 let items = self
                     .items
                     .read()
@@ -242,6 +192,7 @@ macro_rules! impl_inventory_for_chest {
             }
 
             fn remove_stack(&self, slot: usize) -> ItemStack {
+                $crate::block::entities::unpack_pending_loot(self);
                 let mut items = self
                     .items
                     .write()
@@ -252,6 +203,7 @@ macro_rules! impl_inventory_for_chest {
             }
 
             fn remove_stack_specific(&self, slot: usize, amount: u8) -> ItemStack {
+                $crate::block::entities::unpack_pending_loot(self);
                 let mut items = self
                     .items
                     .write()
@@ -266,6 +218,7 @@ macro_rules! impl_inventory_for_chest {
             }
 
             fn set_stack(&self, slot: usize, stack: ItemStack) {
+                $crate::block::entities::unpack_pending_loot(self);
                 let mut items = self
                     .items
                     .write()
@@ -279,6 +232,7 @@ macro_rules! impl_inventory_for_chest {
                 slot: usize,
                 update: &mut dyn FnMut(&mut ItemStack) -> bool,
             ) -> bool {
+                $crate::block::entities::unpack_pending_loot(self);
                 lodatium_inventory::update_locked_stack(&self.items, slot, update)
             }
 
@@ -391,7 +345,6 @@ macro_rules! impl_chest_helper_methods {
             #[must_use]
             pub fn new(position: lodatium_util::math::position::BlockPos) -> Self {
                 use std::array::from_fn;
-                use std::sync::Mutex as StdMutex;
                 use std::sync::RwLock;
                 use std::sync::atomic::AtomicBool;
 
@@ -401,9 +354,8 @@ macro_rules! impl_chest_helper_methods {
                     dirty: AtomicBool::new(false),
                     comparator_dirty: AtomicBool::new(false),
                     viewers: $crate::block::viewer::ViewerCountTracker::new(),
-                    loot_table: StdMutex::new(None),
-                    loot_table_seed: 0,
                     metadata: $crate::block::entities::ContainerMetadata::default(),
+                    loot: $crate::block::entities::PendingLoot::default(),
                 }
             }
 
@@ -534,14 +486,15 @@ mod tests {
 
         let chest = ChestBlockEntity::new(BlockPos::new(0, 64, 0));
         *chest
-            .loot_table
+            .loot
+            .table
             .lock()
             .unwrap_or_else(std::sync::PoisonError::into_inner) =
             Some("minecraft:chests/simple_dungeon".into());
         chest.unpack_loot_table_with(&mut |_key, _seed| {
             // Generation runs with neither lock held, so a concurrent insert can happen here.
             assert!(chest.items.try_write().is_ok());
-            assert!(chest.loot_table.try_lock().is_ok());
+            assert!(chest.loot.table.try_lock().is_ok());
             chest.set_stack(0, ItemStack::new(1, &Item::DIAMOND));
             vec![
                 ItemStack::new(1, &Item::STONE),
@@ -558,13 +511,7 @@ mod tests {
         assert_eq!(placed.len(), 2);
         assert!(placed.contains(&Item::STONE.id));
         assert!(placed.contains(&Item::DIRT.id));
-        assert!(
-            chest
-                .loot_table
-                .lock()
-                .unwrap_or_else(std::sync::PoisonError::into_inner)
-                .is_none()
-        );
+        assert!(!chest.loot.is_pending());
 
         chest.unpack_loot_table_with(&mut |_key, _seed| vec![ItemStack::new(1, &Item::GOLD_INGOT)]);
         assert_eq!(chest.get_stack(0).item.id, Item::DIAMOND.id);

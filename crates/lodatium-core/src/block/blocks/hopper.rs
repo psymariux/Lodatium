@@ -2,6 +2,7 @@ use std::sync::Arc;
 use std::sync::Mutex;
 
 use crate::block::blocks::redstone::block_receives_redstone_power;
+use crate::block::entities::loot_screen_factory;
 use crate::block::{
     GetComparatorOutputArgs, GetScreenHandlerFactoryArgs, OnNeighborUpdateArgs, OnPlaceArgs,
     PathComputationType, PlacedArgs,
@@ -81,8 +82,12 @@ impl BlockBehaviour for HopperBlock {
         args: GetScreenHandlerFactoryArgs<'_>,
     ) -> Option<Box<dyn ScreenHandlerFactory>> {
         let block_entity = args.world.get_block_entity(args.position)?;
-        let inventory = block_entity.get_inventory()?;
-        Some(Box::new(HopperBlockScreenFactory(inventory)))
+        let inventory = block_entity.clone().get_inventory()?;
+        Some(loot_screen_factory(
+            vec![block_entity],
+            args.player,
+            HopperBlockScreenFactory(inventory),
+        ))
     }
 
     fn on_place(&self, args: OnPlaceArgs<'_>) -> BlockStateId {

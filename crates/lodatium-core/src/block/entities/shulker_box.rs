@@ -37,6 +37,7 @@ pub struct ShulkerBoxBlockEntity {
     // Viewer
     pub viewers: ViewerCountTracker,
     pub metadata: super::ContainerMetadata,
+    pub loot: super::PendingLoot,
 }
 
 impl BlockEntity for ShulkerBoxBlockEntity {
@@ -61,22 +62,37 @@ impl BlockEntity for ShulkerBoxBlockEntity {
             progress: AtomicCell::new(0.0),
             viewers: ViewerCountTracker::new(),
             metadata: super::ContainerMetadata::from_nbt(nbt),
+            loot: super::PendingLoot::from_nbt(nbt),
         };
 
-        lodatium_inventory::sync_read_items_from_nbt(
-            nbt,
-            shulker_box
-                .items
-                .get_mut()
-                .unwrap_or_else(std::sync::PoisonError::into_inner),
-        );
+        if !shulker_box.loot.is_pending() {
+            lodatium_inventory::sync_read_items_from_nbt(
+                nbt,
+                shulker_box
+                    .items
+                    .get_mut()
+                    .unwrap_or_else(std::sync::PoisonError::into_inner),
+            );
+        }
 
         shulker_box
     }
 
     fn write_nbt(&self, nbt: &mut NbtCompound) {
-        self.write_inventory_nbt(nbt, true);
+        if !self.loot.write_nbt(nbt) {
+            self.write_inventory_nbt(nbt, true);
+        }
         self.metadata.write_nbt(nbt);
+    }
+
+    fn pending_loot(&self) -> Option<&super::PendingLoot> {
+        Some(&self.loot)
+    }
+
+    fn unpack_loot_table_with(&self, generate: &mut dyn FnMut(String, i64) -> Vec<ItemStack>) {
+        if self.loot.unpack_into(&self.items, generate) {
+            self.mark_dirty();
+        }
     }
 
     fn is_ticking(&self) -> bool {
@@ -99,6 +115,7 @@ impl BlockEntity for ShulkerBoxBlockEntity {
 
     fn collect_item_components(&self, stack: &mut ItemStack) {
         self.metadata.collect_item_components(stack);
+        self.loot.collect_item_component(stack);
         let items = self
             .items
             .read()
@@ -117,6 +134,7 @@ impl BlockEntity for ShulkerBoxBlockEntity {
 
     fn apply_item_components(&self, stack: &ItemStack) {
         self.metadata.apply_item_components(stack);
+        self.loot.apply_item_component(stack);
         if let Some(container) = stack.get_data_component::<ContainerImpl>() {
             let mut items = self
                 .items
@@ -141,6 +159,7 @@ impl BlockEntity for ShulkerBoxBlockEntity {
     }
 
     fn drops_for_creative_player(&self) -> bool {
+        // Rolls a pending table before `BlockBreakEvent`; Java asks after it, so a cancel rolls nothing there.
         !self.is_empty()
     }
 
@@ -229,6 +248,7 @@ impl ShulkerBoxBlockEntity {
             progress: AtomicCell::new(0.0),
             viewers: ViewerCountTracker::new(),
             metadata: super::ContainerMetadata::default(),
+            loot: super::PendingLoot::default(),
         }
     }
 
@@ -334,6 +354,7 @@ impl Inventory for ShulkerBoxBlockEntity {
     }
 
     fn is_empty(&self) -> bool {
+        super::unpack_pending_loot(self);
         let items = self
             .items
             .read()
@@ -342,6 +363,7 @@ impl Inventory for ShulkerBoxBlockEntity {
     }
 
     fn get_stack(&self, slot: usize) -> ItemStack {
+        super::unpack_pending_loot(self);
         let items = self
             .items
             .read()
@@ -350,6 +372,7 @@ impl Inventory for ShulkerBoxBlockEntity {
     }
 
     fn remove_stack(&self, slot: usize) -> ItemStack {
+        super::unpack_pending_loot(self);
         let mut items = self
             .items
             .write()
@@ -360,6 +383,7 @@ impl Inventory for ShulkerBoxBlockEntity {
     }
 
     fn remove_stack_specific(&self, slot: usize, amount: u8) -> ItemStack {
+        super::unpack_pending_loot(self);
         let mut items = self
             .items
             .write()
@@ -374,6 +398,7 @@ impl Inventory for ShulkerBoxBlockEntity {
     }
 
     fn set_stack(&self, slot: usize, stack: ItemStack) {
+        super::unpack_pending_loot(self);
         let mut items = self
             .items
             .write()
@@ -383,6 +408,7 @@ impl Inventory for ShulkerBoxBlockEntity {
     }
 
     fn update_stack(&self, slot: usize, update: &mut dyn FnMut(&mut ItemStack) -> bool) -> bool {
+        super::unpack_pending_loot(self);
         lodatium_inventory::update_locked_stack(&self.items, slot, update)
     }
 

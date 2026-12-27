@@ -1,15 +1,13 @@
-use std::cell::RefCell;
 use std::sync::Arc;
 
 use crate::block::blocks::weathering_copper;
-use crate::block::entities::BlockEntity;
 use crate::block::entities::chest::ChestBlockEntity;
 use crate::block::entities::jukebox::JukeboxBlockEntity;
+use crate::block::entities::{BlockEntity, loot_screen_factory};
 use lodatium_data::BlockStateId;
 use lodatium_data::block_properties::{ChestLikeProperties, ChestType, HorizontalFacing};
 use lodatium_data::block_transformer::{get_unwaxed, get_waxed};
 use lodatium_data::entity::EntityPose;
-use lodatium_data::item_stack::ItemStack;
 use lodatium_data::sound::Sound;
 use lodatium_data::tag::{self, Taggable};
 use lodatium_data::{Block, BlockDirection, BlockId, translation};
@@ -24,7 +22,6 @@ use lodatium_inventory::screen_handler::{
 };
 use lodatium_inventory::window_property::PropertyDelegate;
 use lodatium_macros::{lodatium_block, lodatium_block_from_tag};
-use lodatium_util::GameMode;
 use lodatium_util::math::boundingbox::BoundingBox;
 use lodatium_util::math::position::BlockPos;
 use lodatium_util::text::TextComponent;
@@ -41,16 +38,13 @@ use crate::entity::EntityBase;
 use crate::entity::passive::cat::CatEntity;
 use crate::entity::passive::tamable::TamableAnimal;
 use crate::entity::player::Player;
-use crate::plugin::api::events::world::loot_generate::LootGenerateEvent;
 use crate::world::World;
-use crate::world::loot::{LootContextParameters, generate_loot_from_handle};
 use lodatium_data::BlockState;
 
 // TODO vanilla `BaseContainerBlockEntity.canOpen`: the `lock` component, with `container.isLocked` and the
 // `CHEST_LOCKED` sound on a failed open.
 struct ChestScreenFactory {
     inventory: Arc<dyn Inventory>,
-    loot_pending: bool,
     jukebox_data: Option<Arc<dyn PropertyDelegate>>,
 }
 
@@ -61,10 +55,6 @@ impl ScreenHandlerFactory for ChestScreenFactory {
         player_inventory: &Arc<PlayerInventory>,
         player: &dyn InventoryPlayer,
     ) -> Option<SharedScreenHandler> {
-        if self.loot_pending && player.is_spectator() {
-            return None;
-        }
-
         let concrete_handler = if self.inventory.size() > 27 {
             create_generic_9x6(sync_id, player_inventory, self.inventory.clone(), player)
         } else if let Some(jukebox_data) = &self.jukebox_data {
@@ -188,96 +178,7 @@ fn combine_halves(
     }
 }
 
-thread_local! {
-    /// Chests (world address, position) whose `LootGenerateEvent` is being handled on this thread.
-    static LOOT_EVENT_DISPATCH: RefCell<Vec<(usize, BlockPos)>> = const { RefCell::new(Vec::new()) };
-}
-
-/// Keeps a chest in [`LOOT_EVENT_DISPATCH`] while its event fires, also if a handler panics.
-struct LootEventDispatch;
-
-impl LootEventDispatch {
-    fn enter(chest: (usize, BlockPos)) -> Self {
-        LOOT_EVENT_DISPATCH.with_borrow_mut(|chests| chests.push(chest));
-        Self
-    }
-}
-
-impl Drop for LootEventDispatch {
-    fn drop(&mut self) {
-        LOOT_EVENT_DISPATCH.with_borrow_mut(Vec::pop);
-    }
-}
-
-/// Vanilla `RandomizableContainer.unpackLootTable`: fills the chest from its pending loot table once.
-fn unpack_loot_table(world: &World, entity: &Arc<dyn BlockEntity>, player: Option<&Player>) {
-    // Fired before the loot lock -> a handler reading this chest would unpack it again.
-    // A cancel still clears the key, the chest just stays empty.
-    // TODO let `LootGenerateEvent` carry the container, context and generated items so a plugin can edit the loot.
-    // TODO concurrent first unpacks on different threads each fire the event, only the one that takes the
-    // key decides. One event per unpack needs an "unpacking" loot state that other threads wait on.
-    let chest = (std::ptr::from_ref(world) as usize, entity.get_position());
-    // A handler reading this chest lands here again: it stays packed, the outer call decides.
-    if LOOT_EVENT_DISPATCH.with_borrow(|chests| chests.contains(&chest)) {
-        return;
-    }
-    let cancelled_key = entity.loot_table_key().filter(|key| {
-        let _dispatch = LootEventDispatch::enter(chest);
-        world.cancelled_by_plugin(|| LootGenerateEvent::new(key.clone()))
-    });
-    let mut unpacked = None;
-    entity.unpack_loot_table_with(&mut |loot_key, seed| {
-        // The cancel only covers the key the event saw.
-        let items = if cancelled_key.as_deref() == Some(loot_key.as_str()) {
-            Vec::new()
-        } else {
-            generate_chest_loot(world, entity, player, &loot_key, seed)
-        };
-        unpacked = Some(loot_key);
-        items
-    });
-    // Outside the loot lock: advancement handlers must not run while it is held.
-    // TODO vanilla `CriteriaTriggers.GENERATE_LOOT` runs before `setLootTable(null)` and `LootTable.fill`.
-    if let (Some(player), Some(loot_key)) = (player, unpacked) {
-        player.trigger_advancement(
-            crate::entity::player::advancement::trigger::AdvancementTrigger::PlayerGeneratesContainerLoot {
-                loot_table_id: loot_key,
-            },
-        );
-    }
-}
-
-fn generate_chest_loot(
-    world: &World,
-    entity: &Arc<dyn BlockEntity>,
-    player: Option<&Player>,
-    loot_key: &str,
-    seed: i64,
-) -> Vec<ItemStack> {
-    // Vanilla resolves an unknown key to `LootTable.EMPTY`: the key is cleared, nothing is placed.
-    let Some(table) = world.get_loot_table(loot_key) else {
-        return Vec::new();
-    };
-    let params = LootContextParameters {
-        world: Some(world),
-        // Vanilla `ORIGIN` is `Vec3.atCenterOf` of the half being unpacked.
-        position: Some(entity.get_position().to_centered_f64()),
-        this_entity: player.map(|player| player as &dyn EntityBase),
-        luck: player.map_or(0.0, |player| {
-            player
-                .living_entity
-                .get_attribute_value(&lodatium_data::attributes::Attributes::LUCK)
-                as f32
-        }),
-        ..Default::default()
-    };
-    generate_loot_from_handle(&table, seed, &params)
-}
-
 /// Vanilla `ChestBlock.getContainer` with `ignoreBeingBlocked = true`: a double chest is one container.
-///
-/// Vanilla unpacks a half on its first slot access. every caller reads slots right away, so both
-/// halves unpack here.
 pub fn chest_container(
     world: &World,
     block: &Block,
@@ -285,15 +186,11 @@ pub fn chest_container(
     state_id: BlockStateId,
     entity: &Arc<dyn BlockEntity>,
 ) -> Option<Arc<dyn Inventory>> {
-    unpack_loot_table(world, entity, None);
     let this = entity.clone().get_container()?;
     let props = ChestLikeProperties::from_state_id(state_id);
     let other = connected_half(world, block, position, props)
         .and_then(|other_pos| world.get_block_entity(&other_pos))
-        .and_then(|other| {
-            unpack_loot_table(world, &other, None);
-            other.get_container()
-        });
+        .and_then(BlockEntity::get_container);
     Some(match other {
         Some(other) => combine_halves(props.r#type, this, other),
         None => this,
@@ -315,12 +212,7 @@ fn get_chest_comparator_output(args: &GetComparatorOutputArgs<'_>) -> Option<u8>
         return Some(0);
     }
 
-    // Vanilla reads every slot through `getItem`, which unpacks pending loot first.
     let second_chest = other_pos.and_then(|other_pos| args.world.get_block_entity(&other_pos));
-    for entity in std::iter::once(&first_chest).chain(&second_chest) {
-        unpack_loot_table(args.world, entity, None);
-    }
-
     let first_inventory = first_chest.get_inventory()?;
     let inventory = match second_chest.and_then(BlockEntity::get_inventory) {
         Some(second_inventory) => {
@@ -335,8 +227,7 @@ fn get_chest_comparator_output(args: &GetComparatorOutputArgs<'_>) -> Option<u8>
 
 /// Returns a screen handler factory for opening a chest or double chest inventory.
 ///
-/// Unpacks deferred loot tables on first open (for non-spectator players) and combines
-/// connected inventories for double chests if neither chest half is obstructed.
+/// Combines connected inventories for double chests if neither chest half is obstructed.
 fn get_chest_screen_handler_factory(
     args: GetScreenHandlerFactoryArgs<'_>,
 ) -> Option<Box<dyn ScreenHandlerFactory>> {
@@ -355,16 +246,7 @@ fn get_chest_screen_handler_factory(
 
     let second = other_pos.and_then(|other_pos| args.world.get_block_entity(&other_pos));
     // Both halves of a double chest are unpacked at once, like vanilla's CompoundContainer.
-    if args.player.gamemode.load() != GameMode::Spectator {
-        for entity in first_chest.iter().chain(&second) {
-            unpack_loot_table(args.world, entity, Some(args.player));
-        }
-    }
-
-    let loot_pending = first_chest
-        .iter()
-        .chain(&second)
-        .any(|entity| entity.has_loot_table());
+    let halves = first_chest.iter().chain(&second).cloned().collect();
     let first_inventory = first_chest.and_then(BlockEntity::get_inventory)?;
 
     let inventory = match second.and_then(BlockEntity::get_inventory) {
@@ -379,11 +261,14 @@ fn get_chest_screen_handler_factory(
         .then(|| JukeboxBlockEntity::menu_data_below(args.world, args.position))
         .flatten();
 
-    Some(Box::new(ChestScreenFactory {
-        inventory,
-        loot_pending,
-        jukebox_data,
-    }))
+    Some(loot_screen_factory(
+        halves,
+        args.player,
+        ChestScreenFactory {
+            inventory,
+            jukebox_data,
+        },
+    ))
 }
 
 fn normal_use_chest_impl(args: &NormalUseArgs<'_>) -> BlockActionResult {

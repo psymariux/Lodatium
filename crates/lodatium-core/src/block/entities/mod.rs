@@ -1,14 +1,31 @@
-use std::{any::Any, sync::Arc};
+use std::{
+    any::Any,
+    cell::RefCell,
+    sync::{
+        Arc, Mutex, OnceLock, PoisonError, RwLock, Weak,
+        atomic::{AtomicI64, Ordering},
+    },
+};
 
-use lodatium_data::data_component_impl::{ContainerImpl, LockImpl};
+use lodatium_data::data_component_impl::{ContainerImpl, ContainerLootImpl, LockImpl};
 use lodatium_data::item_stack::ItemStack;
 use lodatium_data::{Block, block_properties::BLOCK_ENTITY_TYPES};
 use lodatium_nbt::compound::NbtCompound;
 use lodatium_util::math::position::BlockPos;
 
+use crate::entity::{EntityBase, player::Player};
+use crate::plugin::api::events::world::loot_generate::LootGenerateEvent;
 use crate::world::World;
+use crate::world::loot::{
+    LootContextParameters, generate_loot_from_handle, unpack_loot_into_slots,
+};
 use lodatium_data::BlockStateId;
 use lodatium_inventory::Inventory;
+use lodatium_inventory::player::player_inventory::PlayerInventory;
+use lodatium_inventory::screen_handler::{
+    InventoryPlayer, ScreenHandlerFactory, SharedScreenHandler,
+};
+use lodatium_util::text::TextComponent;
 
 pub mod barrel;
 pub mod beacon;
@@ -89,22 +106,25 @@ pub trait BlockEntity: Any + Send + Sync {
     fn resource_location(&self) -> &'static str;
     fn get_position(&self) -> BlockPos;
 
+    /// The pending loot table of a container that keeps it in a [`PendingLoot`].
+    fn pending_loot(&self) -> Option<&PendingLoot> {
+        None
+    }
+
     /// Clears the pending loot-table key and runs `generate` with it and the seed.
-    /// Implementations reserve the one-time unpack under the loot lock, release both chest locks
-    /// before generation, then place into still-empty slots.
-    // TODO vanilla `RandomizableContainerBlockEntity`: barrels, shulker boxes, dispensers, droppers, hoppers,
-    // crafters and decorated pots hold loot tables too. Only chests implement this.
+    /// Implementations reserve the one-time unpack under the loot lock, release both container
+    /// locks before generation, then place into still-empty slots.
     fn unpack_loot_table_with(&self, _generate: &mut dyn FnMut(String, i64) -> Vec<ItemStack>) {}
 
     /// Returns `true` if this block entity has a pending deferred loot table that has
     /// not yet been unpacked. Does not consume the loot table.
     fn has_loot_table(&self) -> bool {
-        false
+        self.pending_loot().is_some_and(PendingLoot::is_pending)
     }
 
     /// Vanilla `getLootTable`: the pending loot table key, without consuming it.
     fn loot_table_key(&self) -> Option<String> {
-        None
+        self.pending_loot().and_then(PendingLoot::key)
     }
 
     fn write_internal(&self, nbt: &mut NbtCompound) {
@@ -183,7 +203,12 @@ pub trait BlockEntity: Any + Send + Sync {
     }
 
     /// Removes NBT keys already carried as implicit item components.
-    fn remove_components_from_tag(&self, _nbt: &mut NbtCompound) {}
+    fn remove_components_from_tag(&self, nbt: &mut NbtCompound) {
+        if self.pending_loot().is_some() {
+            nbt.child_tags.remove("LootTable");
+            nbt.child_tags.remove("LootTableSeed");
+        }
+    }
 
     /// Restores the state from the item stack the block was placed from.
     fn apply_item_components(&self, _stack: &ItemStack) {}
@@ -202,7 +227,11 @@ pub trait BlockEntity: Any + Send + Sync {
 
     fn set_block_state(&mut self, _block_state: BlockStateId) {}
 
-    fn set_world(&self, _world: std::sync::Weak<World>) {}
+    fn set_world(&self, world: Weak<World>) {
+        if let Some(loot) = self.pending_loot() {
+            let _ = loot.world.set(world);
+        }
+    }
 
     /// Runs instance-specific `BlockEntity.setChanged` effects after a live edit.
     fn set_changed(&self, _world: &Arc<World>) {}
@@ -212,6 +241,10 @@ pub trait BlockEntity: Any + Send + Sync {
     fn on_nbt_loaded(&self, _world: &Arc<World>, _previous: Option<&dyn BlockEntity>) {}
 
     fn on_block_replaced(self: Arc<Self>, world: &Arc<World>, position: &BlockPos) {
+        // An entity decoded just for this removal has no world yet, and emptying it rolls the loot.
+        if self.pending_loot().is_some() {
+            self.set_world(Arc::downgrade(world));
+        }
         if let Some(inventory) = self.get_inventory() {
             world.scatter_inventory(position, &inventory);
         }
@@ -267,6 +300,229 @@ fn block_entity_type_ids() -> &'static rustc_hash::FxHashMap<&'static str, u32> 
             .enumerate()
             .map(|(index, &name)| (name, index as u32))
             .collect()
+    })
+}
+
+/// Vanilla `RandomizableContainer`: the loot table a container has not rolled yet.
+#[derive(Default)]
+pub struct PendingLoot {
+    table: Mutex<Option<String>>,
+    seed: AtomicI64,
+    world: OnceLock<Weak<World>>,
+}
+
+impl PendingLoot {
+    /// Vanilla `tryLoadLootTable`. A container with a pending table reads no items.
+    #[must_use]
+    pub fn from_nbt(nbt: &NbtCompound) -> Self {
+        Self {
+            table: Mutex::new(nbt.get_string("LootTable").map(ToString::to_string)),
+            seed: AtomicI64::new(nbt.get_numeric_long("LootTableSeed").unwrap_or(0)),
+            world: OnceLock::new(),
+        }
+    }
+
+    fn table(&self) -> std::sync::MutexGuard<'_, Option<String>> {
+        self.table.lock().unwrap_or_else(PoisonError::into_inner)
+    }
+
+    #[must_use]
+    pub fn key(&self) -> Option<String> {
+        self.table().clone()
+    }
+
+    #[must_use]
+    pub fn is_pending(&self) -> bool {
+        self.table().is_some()
+    }
+
+    /// Vanilla `trySaveLootTable`: writes a pending table, which then replaces the items.
+    pub fn write_nbt(&self, nbt: &mut NbtCompound) -> bool {
+        let Some(key) = self.key() else {
+            return false;
+        };
+        nbt.put_string("LootTable", key);
+        let seed = self.seed.load(Ordering::Relaxed);
+        if seed != 0 {
+            nbt.put_long("LootTableSeed", seed);
+        }
+        true
+    }
+
+    /// Takes the table of the placed item, returns whether it had one.
+    pub fn apply_item_component(&self, stack: &ItemStack) -> bool {
+        let Some(loot) = stack.get_data_component::<ContainerLootImpl>() else {
+            return false;
+        };
+        let mut table = self.table();
+        self.seed.store(loot.seed, Ordering::Relaxed);
+        *table = Some(loot.loot_table.clone());
+        true
+    }
+
+    pub fn collect_item_component(&self, stack: &mut ItemStack) {
+        if let Some(loot_table) = self.key() {
+            stack.set_data_component(ContainerLootImpl {
+                loot_table,
+                seed: self.seed.load(Ordering::Relaxed),
+            });
+        }
+    }
+
+    /// Rolls the pending table into `items`, returns whether there was one.
+    pub fn unpack_into<const N: usize>(
+        &self,
+        items: &RwLock<[ItemStack; N]>,
+        generate: &mut dyn FnMut(String, i64) -> Vec<ItemStack>,
+    ) -> bool {
+        unpack_loot_into_slots(
+            &self.table,
+            self.seed.load(Ordering::Relaxed),
+            items,
+            generate,
+        )
+        .is_some()
+    }
+}
+
+thread_local! {
+    /// Containers (world address, position) whose `LootGenerateEvent` is being handled on this thread.
+    static LOOT_EVENT_DISPATCH: RefCell<Vec<(usize, BlockPos)>> = const { RefCell::new(Vec::new()) };
+}
+
+/// Keeps a container in [`LOOT_EVENT_DISPATCH`] while its event fires, also if a handler panics.
+struct LootEventDispatch;
+
+impl LootEventDispatch {
+    fn enter(container: (usize, BlockPos)) -> Self {
+        LOOT_EVENT_DISPATCH.with_borrow_mut(|containers| containers.push(container));
+        Self
+    }
+}
+
+impl Drop for LootEventDispatch {
+    fn drop(&mut self) {
+        LOOT_EVENT_DISPATCH.with_borrow_mut(Vec::pop);
+    }
+}
+
+/// Vanilla `RandomizableContainer.unpackLootTable`: fills the container from its pending loot table once.
+pub(crate) fn unpack_loot_table(world: &World, entity: &dyn BlockEntity, player: Option<&Player>) {
+    // Fired before the loot lock -> a handler reading this container would unpack it again.
+    // A cancel still clears the key, the container just stays empty.
+    // TODO let `LootGenerateEvent` carry the container, context and generated items so a plugin can edit the loot.
+    // TODO concurrent first unpacks on different threads each fire the event, only the one that takes the
+    // key decides. One event per unpack needs an "unpacking" loot state that other threads wait on.
+    let container = (std::ptr::from_ref(world) as usize, entity.get_position());
+    // A handler reading this container lands here again: it stays packed, the outer call decides.
+    if LOOT_EVENT_DISPATCH.with_borrow(|containers| containers.contains(&container)) {
+        return;
+    }
+    let cancelled_key = entity.loot_table_key().filter(|key| {
+        let _dispatch = LootEventDispatch::enter(container);
+        world.cancelled_by_plugin(|| LootGenerateEvent::new(key.clone()))
+    });
+    let mut unpacked = None;
+    entity.unpack_loot_table_with(&mut |loot_key, seed| {
+        // The cancel only covers the key the event saw.
+        let items = if cancelled_key.as_deref() == Some(loot_key.as_str()) {
+            Vec::new()
+        } else {
+            generate_container_loot(world, entity, player, &loot_key, seed)
+        };
+        unpacked = Some(loot_key);
+        items
+    });
+    // Outside the loot lock: advancement handlers must not run while it is held.
+    // TODO vanilla `CriteriaTriggers.GENERATE_LOOT` runs before `setLootTable(null)` and `LootTable.fill`.
+    if let (Some(player), Some(loot_key)) = (player, unpacked) {
+        player.trigger_advancement(
+            crate::entity::player::advancement::trigger::AdvancementTrigger::PlayerGeneratesContainerLoot {
+                loot_table_id: loot_key,
+            },
+        );
+    }
+}
+
+fn generate_container_loot(
+    world: &World,
+    entity: &dyn BlockEntity,
+    player: Option<&Player>,
+    loot_key: &str,
+    seed: i64,
+) -> Vec<ItemStack> {
+    // Vanilla resolves an unknown key to `LootTable.EMPTY`: the key is cleared, nothing is placed.
+    let Some(table) = world.get_loot_table(loot_key) else {
+        return Vec::new();
+    };
+    let params = LootContextParameters {
+        world: Some(world),
+        // Vanilla `ORIGIN` is `Vec3.atCenterOf` of the block being unpacked.
+        position: Some(entity.get_position().to_centered_f64()),
+        this_entity: player.map(|player| player as &dyn EntityBase),
+        luck: player.map_or(0.0, |player| {
+            player
+                .living_entity
+                .get_attribute_value(&lodatium_data::attributes::Attributes::LUCK)
+                as f32
+        }),
+        ..Default::default()
+    };
+    generate_loot_from_handle(&table, seed, &params)
+}
+
+/// Vanilla `unpackLootTable(null)`, which the container accessors run before touching a slot.
+/// Call it before taking the items lock.
+pub(crate) fn unpack_pending_loot(entity: &dyn BlockEntity) {
+    if let Some(loot) = entity.pending_loot()
+        && loot.is_pending()
+        && let Some(world) = loot.world.get().and_then(Weak::upgrade)
+    {
+        unpack_loot_table(&world, entity, None);
+    }
+}
+
+/// Vanilla `RandomizableContainerBlockEntity.createMenu`: the loot is rolled for the player before
+/// `menu` reads the slots. Runs after the lock check in `open_handled_screen`.
+struct LootScreenFactory<M> {
+    /// Both halves of a double chest.
+    containers: Vec<Arc<dyn BlockEntity>>,
+    player: Arc<Player>,
+    menu: M,
+}
+
+impl<M: ScreenHandlerFactory> ScreenHandlerFactory for LootScreenFactory<M> {
+    fn create_screen_handler(
+        &self,
+        sync_id: u8,
+        player_inventory: &Arc<PlayerInventory>,
+        player: &dyn InventoryPlayer,
+    ) -> Option<SharedScreenHandler> {
+        // Vanilla `canOpen`: a spectator must not roll the loot.
+        if player.is_spectator() && self.containers.iter().any(|c| c.has_loot_table()) {
+            return None;
+        }
+        for container in &self.containers {
+            unpack_loot_table(&self.player.world(), container.as_ref(), Some(&self.player));
+        }
+        self.menu
+            .create_screen_handler(sync_id, player_inventory, player)
+    }
+
+    fn get_display_name(&self) -> TextComponent {
+        self.menu.get_display_name()
+    }
+}
+
+pub(crate) fn loot_screen_factory(
+    containers: Vec<Arc<dyn BlockEntity>>,
+    player: &Arc<Player>,
+    menu: impl ScreenHandlerFactory + 'static,
+) -> Box<dyn ScreenHandlerFactory> {
+    Box::new(LootScreenFactory {
+        containers,
+        player: player.clone(),
+        menu,
     })
 }
 
@@ -935,5 +1191,486 @@ mod test {
                 "`{name}` has a vanilla server ticker but is not ticking"
             );
         }
+    }
+}
+
+#[cfg(test)]
+mod loot_table_tests {
+    use super::BlockEntity;
+    use crate::{
+        entity::ai::test_support,
+        plugin::{
+            BoxFuture, EventPriority, EventRwHandler,
+            api::events::world::loot_generate::LootGenerateEvent,
+        },
+        server::Server,
+        world::{BlockFlags, World},
+    };
+    use lodatium_data::{
+        Block, data_component_impl::ContainerLootImpl, dimension::Dimension, item::Item,
+        item_stack::ItemStack,
+    };
+    use lodatium_inventory::Inventory;
+    use lodatium_nbt::compound::NbtCompound;
+    use lodatium_util::{GameMode, math::position::BlockPos, math::vector3::Vector3};
+    use lodatium_world::chunk::ChunkData;
+    use std::sync::{
+        Arc,
+        atomic::{AtomicUsize, Ordering},
+    };
+
+    type TestResult = Result<(), Box<dyn std::error::Error>>;
+
+    const POS: BlockPos = BlockPos::new(2, 65, 8);
+    /// Always rolls exactly one diamond block.
+    const TABLE: &str = "minecraft:blocks/diamond_block";
+    const CONTAINERS: [&Block; 8] = [
+        &Block::BARREL,
+        &Block::DISPENSER,
+        &Block::DROPPER,
+        &Block::HOPPER,
+        &Block::CRAFTER,
+        &Block::SHULKER_BOX,
+        &Block::CHEST,
+        &Block::TRAPPED_CHEST,
+    ];
+
+    fn load_world(server: &Server) -> Arc<World> {
+        let world = server.get_world_from_dimension(&Dimension::OVERWORLD);
+        world
+            .level
+            .loaded_chunks
+            .insert(POS.chunk_position(), ChunkData::empty_sync(0, 0));
+        world
+    }
+
+    fn place(world: &Arc<World>, pos: BlockPos, block: &Block) {
+        world.set_block_state(&pos, block.default_state.id, BlockFlags::NOTIFY_ALL);
+    }
+
+    fn place_pending(world: &Arc<World>, pos: BlockPos, block: &Block) {
+        place(world, pos, block);
+        let mut nbt = NbtCompound::new();
+        nbt.put_string("LootTable", TABLE.into());
+        nbt.put_long("LootTableSeed", 42);
+        assert!(world.load_block_entity_nbt(pos, &nbt).is_some());
+    }
+
+    /// Saves the chunk's block entities and drops the live ones, like an unload and reload.
+    fn reload(world: &World) {
+        use lodatium_world::level::ChunkSaveHook;
+        let (_, chunk) = world
+            .level
+            .loaded_chunks
+            .remove(&POS.chunk_position())
+            .unwrap();
+        world.before_chunk_save(&chunk, true);
+        world
+            .level
+            .loaded_chunks
+            .insert(POS.chunk_position(), chunk);
+    }
+
+    fn entity(world: &World, pos: BlockPos) -> Arc<dyn BlockEntity> {
+        world.get_block_entity(&pos).unwrap()
+    }
+
+    fn inventory(world: &World, pos: BlockPos) -> Arc<dyn Inventory> {
+        entity(world, pos).get_inventory().unwrap()
+    }
+
+    fn saved(world: &World, pos: BlockPos) -> NbtCompound {
+        let mut nbt = NbtCompound::new();
+        entity(world, pos).write_internal(&mut nbt);
+        nbt
+    }
+
+    fn diamond_blocks(inventory: &dyn Inventory) -> u32 {
+        (0..inventory.size())
+            .map(|slot| inventory.get_stack(slot))
+            .filter(|stack| stack.item.id == Item::DIAMOND_BLOCK.id)
+            .map(|stack| u32::from(stack.item_count))
+            .sum()
+    }
+
+    fn dropped(world: &World, item: &Item) -> Vec<ItemStack> {
+        world
+            .get_nearby_entities(POS.to_centered_f64(), 24.0)
+            .values()
+            .filter_map(|entity| entity.get_item_entity())
+            .map(|entity| entity.get_item_stack().lock().unwrap().clone())
+            .filter(|stack| stack.item.id == item.id)
+            .collect()
+    }
+
+    #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+    async fn pending_tables_survive_a_chunk_reload() -> TestResult {
+        let folder = tempfile::tempdir()?;
+        let server = test_support::server(&folder).await?;
+        let world = load_world(&server);
+        for block in CONTAINERS {
+            place_pending(&world, POS, block);
+            reload(&world);
+            let nbt = saved(&world, POS);
+            assert_eq!(nbt.get_string("LootTable"), Some(TABLE), "{}", block.name);
+            assert_eq!(nbt.get_long("LootTableSeed"), Some(42), "{}", block.name);
+            assert!(nbt.get("Items").is_none(), "{}", block.name);
+            place(&world, POS, &Block::AIR);
+        }
+        Ok(())
+    }
+
+    #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+    async fn opening_rolls_once_and_never_for_a_spectator() -> TestResult {
+        let folder = tempfile::tempdir()?;
+        let server = test_support::server(&folder).await?;
+        let world = load_world(&server);
+        let at = Vector3::new(4.5, 65.0, 4.5);
+        let spectator = server
+            .spawn_simulated_player(&world, "Watcher", at, GameMode::Spectator)
+            .await?;
+        let player = server
+            .spawn_simulated_player(&world, "Opener", at, GameMode::Survival)
+            .await?;
+        for block in CONTAINERS {
+            place_pending(&world, POS, block);
+            let open = |player: &Arc<crate::entity::player::Player>| {
+                server
+                    .block_registry
+                    .get_screen_handler_factory(block, player, &POS, &server, &world)
+                    .and_then(|factory| player.open_handled_screen(factory.as_ref(), Some(POS)))
+            };
+            assert!(open(spectator.player()).is_none(), "{}", block.name);
+            assert!(entity(&world, POS).has_loot_table(), "{}", block.name);
+
+            assert!(open(player.player()).is_some(), "{}", block.name);
+            assert!(!entity(&world, POS).has_loot_table(), "{}", block.name);
+            let contents = inventory(&world, POS);
+            assert_eq!(diamond_blocks(contents.as_ref()), 1, "{}", block.name);
+
+            for slot in 0..contents.size() {
+                contents.remove_stack(slot);
+            }
+            player.player().close_handled_screen();
+            reload(&world);
+            assert!(!entity(&world, POS).has_loot_table(), "{}", block.name);
+            assert_eq!(diamond_blocks(inventory(&world, POS).as_ref()), 0);
+            place(&world, POS, &Block::AIR);
+        }
+        Ok(())
+    }
+
+    #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+    async fn slot_access_rolls_the_loot_like_java() -> TestResult {
+        use crate::block::{
+            BlockBehaviour, OnScheduledTickArgs,
+            blocks::redstone::{dispenser::DispenserBlock, dropper::DropperBlock},
+        };
+        let folder = tempfile::tempdir()?;
+        let server = test_support::server(&folder).await?;
+        let world = load_world(&server);
+        let above = POS.up();
+
+        // A hopper pulls from an unopened barrel.
+        place(&world, POS, &Block::HOPPER);
+        place_pending(&world, above, &Block::BARREL);
+        entity(&world, POS).tick(&world);
+        assert_eq!(diamond_blocks(inventory(&world, POS).as_ref()), 1);
+        assert!(!entity(&world, above).has_loot_table());
+
+        // An unopened hopper pushes its own loot.
+        let below = POS.offset(Vector3::new(3, 0, 0));
+        let pushing = below.up();
+        place(&world, below, &Block::BARREL);
+        place_pending(&world, pushing, &Block::HOPPER);
+        entity(&world, pushing).tick(&world);
+        assert_eq!(diamond_blocks(inventory(&world, below).as_ref()), 1);
+
+        // A comparator reads the rolled items.
+        let compared = POS.offset(Vector3::new(6, 0, 0));
+        place_pending(&world, compared, &Block::BARREL);
+        let signal =
+            crate::block::calculate_comparator_output(inventory(&world, compared).as_ref());
+        assert!(signal > 0);
+
+        // `/item` and `/loot` write through `set_stack`, which must not lose the item.
+        let replaced = POS.offset(Vector3::new(9, 0, 0));
+        place_pending(&world, replaced, &Block::BARREL);
+        inventory(&world, replaced).set_stack(0, ItemStack::new(1, &Item::APPLE));
+        reload(&world);
+        assert_eq!(
+            inventory(&world, replaced).get_stack(0).item.id,
+            Item::APPLE.id
+        );
+        assert!(!entity(&world, replaced).has_loot_table());
+
+        for block in [&Block::DISPENSER, &Block::DROPPER] {
+            let pos = POS.offset(Vector3::new(0, 4, 0));
+            place_pending(&world, pos, block);
+            let args = OnScheduledTickArgs {
+                world: &world,
+                block,
+                state_id: block.default_state.id,
+                position: &pos,
+            };
+            if block == &Block::DISPENSER {
+                DispenserBlock.on_scheduled_tick(args);
+            } else {
+                DropperBlock.on_scheduled_tick(args);
+            }
+            assert!(!entity(&world, pos).has_loot_table(), "{}", block.name);
+            assert_eq!(diamond_blocks(inventory(&world, pos).as_ref()), 0);
+            place(&world, pos, &Block::AIR);
+        }
+
+        // Java `CrafterBlockEntity.getItem` reads the slots without rolling, taking an item does.
+        let crafter = POS.offset(Vector3::new(0, 8, 0));
+        place_pending(&world, crafter, &Block::CRAFTER);
+        let slots = inventory(&world, crafter);
+        assert_eq!(diamond_blocks(slots.as_ref()), 0);
+        assert!(entity(&world, crafter).has_loot_table());
+        slots.remove_stack(0);
+        assert!(!entity(&world, crafter).has_loot_table());
+        Ok(())
+    }
+
+    #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+    async fn breaking_an_unopened_container_drops_its_loot() -> TestResult {
+        let folder = tempfile::tempdir()?;
+        let server = test_support::server(&folder).await?;
+        let world = load_world(&server);
+        let blocks = [
+            &Block::BARREL,
+            &Block::DISPENSER,
+            &Block::DROPPER,
+            &Block::HOPPER,
+            &Block::CHEST,
+            &Block::TRAPPED_CHEST,
+        ];
+        for (broken, block) in blocks.into_iter().enumerate() {
+            let pos = POS.offset(Vector3::new(2 * broken as i32, 0, 0));
+            place_pending(&world, pos, block);
+            // Only the saved entry is left, as for a container nobody has woken yet.
+            reload(&world);
+            place(&world, pos, &Block::AIR);
+            let count: u32 = dropped(&world, &Item::DIAMOND_BLOCK)
+                .iter()
+                .map(|stack| u32::from(stack.item_count))
+                .sum();
+            assert_eq!(count, broken as u32 + 1, "{}", block.name);
+        }
+        Ok(())
+    }
+
+    #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+    async fn the_item_carries_a_pending_table() -> TestResult {
+        let folder = tempfile::tempdir()?;
+        let server = test_support::server(&folder).await?;
+        let world = load_world(&server);
+        let expected = ContainerLootImpl {
+            loot_table: TABLE.into(),
+            seed: 42,
+        };
+
+        place_pending(&world, POS, &Block::SHULKER_BOX);
+        world.break_block(&POS, None, BlockFlags::NOTIFY_ALL);
+        let boxes = dropped(&world, &Item::SHULKER_BOX);
+        assert_eq!(boxes.len(), 1);
+        assert_eq!(
+            boxes[0].get_data_component::<ContainerLootImpl>(),
+            Some(&expected)
+        );
+
+        for block in CONTAINERS {
+            place_pending(&world, POS, block);
+            let mut picked = ItemStack::new(1, Item::from_id(block.item_id).unwrap());
+            entity(&world, POS).collect_pick_item_components(&mut picked);
+            assert_eq!(
+                picked.get_data_component::<ContainerLootImpl>(),
+                Some(&expected),
+                "{}",
+                block.name
+            );
+            place(&world, POS, &Block::AIR);
+
+            place(&world, POS, block);
+            entity(&world, POS).apply_item_components(&picked);
+            reload(&world);
+            let mut nbt = saved(&world, POS);
+            assert_eq!(nbt.get_string("LootTable"), Some(TABLE), "{}", block.name);
+            assert_eq!(nbt.get_long("LootTableSeed"), Some(42), "{}", block.name);
+            entity(&world, POS).remove_components_from_tag(&mut nbt);
+            assert!(nbt.get("LootTable").is_none(), "{}", block.name);
+            assert!(nbt.get("LootTableSeed").is_none(), "{}", block.name);
+            place(&world, POS, &Block::AIR);
+        }
+        Ok(())
+    }
+
+    #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+    async fn a_write_into_an_unopened_chest_is_kept() -> TestResult {
+        let folder = tempfile::tempdir()?;
+        let server = test_support::server(&folder).await?;
+        let world = load_world(&server);
+        for block in [&Block::CHEST, &Block::TRAPPED_CHEST] {
+            place_pending(&world, POS, block);
+            // A slot the seed leaves free, so the written item does not replace the loot.
+            let contents = inventory(&world, POS);
+            contents.set_stack(0, ItemStack::new(1, &Item::APPLE));
+            reload(&world);
+            let contents = inventory(&world, POS);
+            assert_eq!(contents.get_stack(0).item.id, Item::APPLE.id);
+            assert!(!entity(&world, POS).has_loot_table(), "{}", block.name);
+            place(&world, POS, &Block::AIR);
+        }
+        Ok(())
+    }
+
+    fn place_double_chest(world: &Arc<World>, lock: Option<&NbtCompound>) -> [BlockPos; 2] {
+        use lodatium_data::block_properties::{ChestLikeProperties, ChestType, HorizontalFacing};
+        let halves = [POS, POS.offset(Vector3::new(1, 0, 0))];
+        for (pos, side) in halves.into_iter().zip([ChestType::Left, ChestType::Right]) {
+            let mut props = ChestLikeProperties::default(&Block::CHEST);
+            props.facing = HorizontalFacing::North;
+            props.r#type = side;
+            world.set_block_state(
+                &pos,
+                props.to_state_id(&Block::CHEST),
+                BlockFlags::NOTIFY_LISTENERS,
+            );
+            assert_eq!(
+                ChestLikeProperties::from_state_id(world.get_block_state_id(&pos)).r#type,
+                side
+            );
+            let mut nbt = NbtCompound::new();
+            nbt.put_string("LootTable", TABLE.into());
+            nbt.put_long("LootTableSeed", 42);
+            if let Some(lock) = lock {
+                nbt.put_compound("lock", lock.clone());
+            }
+            assert!(world.load_block_entity_nbt(pos, &nbt).is_some());
+        }
+        halves
+    }
+
+    #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+    async fn a_double_chest_rolls_for_whoever_may_use_it() -> TestResult {
+        let folder = tempfile::tempdir()?;
+        let server = test_support::server(&folder).await?;
+        let world = load_world(&server);
+        let at = Vector3::new(4.5, 65.0, 4.5);
+        let spectator = server
+            .spawn_simulated_player(&world, "Watcher", at, GameMode::Spectator)
+            .await?;
+        let player = server
+            .spawn_simulated_player(&world, "Opener", at, GameMode::Survival)
+            .await?;
+        let open = |player: &Arc<crate::entity::player::Player>| {
+            server
+                .block_registry
+                .get_screen_handler_factory(&Block::CHEST, player, &POS, &server, &world)
+                .and_then(|factory| player.open_handled_screen(factory.as_ref(), Some(POS)))
+        };
+        let pending =
+            |halves: [BlockPos; 2]| halves.map(|pos| entity(&world, pos).has_loot_table());
+
+        let mut lock = NbtCompound::new();
+        lock.put_string("items", "minecraft:stick".into());
+        let halves = place_double_chest(&world, Some(&lock));
+        assert!(open(player.player()).is_none());
+        assert_eq!(pending(halves), [true, true]);
+
+        let halves = place_double_chest(&world, None);
+        assert!(open(spectator.player()).is_none());
+        assert_eq!(pending(halves), [true, true]);
+        assert!(open(player.player()).is_some());
+        for pos in halves {
+            assert_eq!(diamond_blocks(inventory(&world, pos).as_ref()), 1);
+            inventory(&world, pos).remove_stack(0);
+        }
+        player.player().close_handled_screen();
+
+        let halves = place_double_chest(&world, None);
+        place(&world, halves[0], &Block::AIR);
+        let count: u32 = dropped(&world, &Item::DIAMOND_BLOCK)
+            .iter()
+            .map(|stack| u32::from(stack.item_count))
+            .sum();
+        assert_eq!(count, 1);
+        assert!(entity(&world, halves[1]).has_loot_table());
+        Ok(())
+    }
+
+    #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+    async fn mining_an_unopened_shulker_box_rolls_it_for_the_player() -> TestResult {
+        use lodatium_data::data_component_impl::ContainerImpl;
+        let folder = tempfile::tempdir()?;
+        let server = test_support::server(&folder).await?;
+        let world = load_world(&server);
+        let player = server
+            .spawn_simulated_player(
+                &world,
+                "Miner",
+                Vector3::new(4.5, 65.0, 8.5),
+                GameMode::Survival,
+            )
+            .await?;
+        // The test world's spawn varies, and spawn protection stops anyone below level four.
+        player
+            .player()
+            .permission_lvl
+            .store(lodatium_util::permission::PermissionLvl::Four);
+        place_pending(&world, POS, &Block::SHULKER_BOX);
+        let broken = world.mine_block(
+            &POS,
+            player.player(),
+            BlockFlags::NOTIFY_ALL,
+            &ItemStack::EMPTY.clone(),
+        );
+        assert!(broken.is_some());
+        let boxes = dropped(&world, &Item::SHULKER_BOX);
+        assert_eq!(boxes.len(), 1);
+        assert!(boxes[0].get_data_component::<ContainerLootImpl>().is_none());
+        let contents = boxes[0].get_data_component::<ContainerImpl>();
+        assert!(contents.is_some_and(|contents| {
+            contents
+                .items
+                .iter()
+                .any(|(_, stack)| stack.item.id == Item::DIAMOND_BLOCK.id)
+        }));
+        Ok(())
+    }
+
+    struct CancelLoot(Arc<AtomicUsize>);
+
+    impl EventRwHandler<LootGenerateEvent> for CancelLoot {
+        fn handle<'a>(
+            &'a self,
+            _: &'a Arc<Server>,
+            event: &'a mut LootGenerateEvent,
+        ) -> BoxFuture<'a, ()> {
+            Box::pin(async move {
+                self.0.fetch_add(1, Ordering::Relaxed);
+                event.cancelled = true;
+            })
+        }
+    }
+
+    #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+    async fn a_cancelled_roll_leaves_the_container_empty() -> TestResult {
+        let folder = tempfile::tempdir()?;
+        let server = test_support::server(&folder).await?;
+        let world = load_world(&server);
+        let events = Arc::new(AtomicUsize::new(0));
+        server.plugin_manager.register_blocking(
+            Arc::new(CancelLoot(events.clone())),
+            EventPriority::Normal,
+            None,
+        );
+        place_pending(&world, POS, &Block::BARREL);
+        assert!(inventory(&world, POS).is_empty());
+        assert!(!entity(&world, POS).has_loot_table());
+        assert_eq!(events.load(Ordering::Relaxed), 1);
+        Ok(())
     }
 }

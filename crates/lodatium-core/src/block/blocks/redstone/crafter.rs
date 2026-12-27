@@ -5,6 +5,7 @@ use std::sync::Mutex;
 use crate::block::blocks::redstone::block_receives_redstone_power;
 use crate::block::entities::crafter::CrafterBlockEntity;
 use crate::block::entities::hopper::HopperBlockEntity;
+use crate::block::entities::loot_screen_factory;
 use crate::block::registry::BlockActionResult;
 use crate::block::{
     BlockBehaviour, GetComparatorOutputArgs, GetScreenHandlerFactoryArgs, NormalUseArgs,
@@ -319,10 +320,14 @@ impl BlockBehaviour for CrafterBlock {
     ) -> Option<Box<dyn ScreenHandlerFactory>> {
         let block_entity = args.world.get_block_entity(args.position)?;
         let crafter = Arc::downcast::<CrafterBlockEntity>(block_entity).ok()?;
-        Some(Box::new(CrafterScreenFactory {
-            crafter,
-            recipe_manager: args.server.recipe_manager.clone(),
-        }))
+        Some(loot_screen_factory(
+            vec![crafter.clone()],
+            args.player,
+            CrafterScreenFactory {
+                crafter,
+                recipe_manager: args.server.recipe_manager.clone(),
+            },
+        ))
     }
 
     fn on_place(&self, args: OnPlaceArgs<'_>) -> BlockStateId {

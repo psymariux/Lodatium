@@ -40,6 +40,7 @@ pub struct HopperBlockEntity {
     pub cooldown_time: AtomicI32,
     pub ticked_game_time: AtomicI64,
     pub metadata: super::ContainerMetadata,
+    pub loot: super::PendingLoot,
 }
 
 #[must_use]
@@ -70,7 +71,9 @@ impl BlockEntity for HopperBlockEntity {
             TRANSFER_COOLDOWN_TAG,
             NbtTag::Int(self.cooldown_time.load(Ordering::Relaxed)),
         );
-        self.write_inventory_nbt(nbt, true);
+        if !self.loot.write_nbt(nbt) {
+            self.write_inventory_nbt(nbt, true);
+        }
         self.metadata.write_nbt(nbt);
     }
 
@@ -89,17 +92,30 @@ impl BlockEntity for HopperBlockEntity {
             ),
             ticked_game_time: AtomicI64::new(0),
             metadata: super::ContainerMetadata::from_nbt(nbt),
+            loot: super::PendingLoot::from_nbt(nbt),
         };
 
-        lodatium_inventory::sync_read_items_from_nbt(
-            nbt,
-            hopper
-                .items
-                .get_mut()
-                .unwrap_or_else(std::sync::PoisonError::into_inner),
-        );
+        if !hopper.loot.is_pending() {
+            lodatium_inventory::sync_read_items_from_nbt(
+                nbt,
+                hopper
+                    .items
+                    .get_mut()
+                    .unwrap_or_else(std::sync::PoisonError::into_inner),
+            );
+        }
 
         hopper
+    }
+
+    fn pending_loot(&self) -> Option<&super::PendingLoot> {
+        Some(&self.loot)
+    }
+
+    fn unpack_loot_table_with(&self, generate: &mut dyn FnMut(String, i64) -> Vec<ItemStack>) {
+        if self.loot.unpack_into(&self.items, generate) {
+            self.mark_dirty();
+        }
     }
 
     fn is_ticking(&self) -> bool {
@@ -177,6 +193,9 @@ impl BlockEntity for HopperBlockEntity {
 
     fn apply_item_components(&self, stack: &ItemStack) {
         self.metadata.apply_item_components(stack);
+        if self.loot.apply_item_component(stack) {
+            self.mark_dirty();
+        }
         let mut items = self
             .items
             .write()
@@ -190,6 +209,7 @@ impl BlockEntity for HopperBlockEntity {
 
     fn collect_pick_item_components(&self, stack: &mut ItemStack) {
         self.metadata.collect_item_components(stack);
+        self.loot.collect_item_component(stack);
         let items = self
             .items
             .read()
@@ -235,6 +255,7 @@ impl HopperBlockEntity {
             cooldown_time: AtomicI32::new(Self::NO_COOLDOWN_TIME),
             ticked_game_time: AtomicI64::new(0),
             metadata: super::ContainerMetadata::default(),
+            loot: super::PendingLoot::default(),
         }
     }
 
@@ -289,8 +310,6 @@ impl HopperBlockEntity {
         if ChestLikeProperties::handles_block_id(block.id) {
             chest_container(world, block, pos, state.id, &entity)
         } else {
-            // TODO vanilla `RandomizableContainerBlockEntity.getItem` unpacks barrels, shulker boxes,
-            // dispensers, droppers, hoppers and crafters. Only chests unpack in `chest_container`.
             entity.get_container()
         }
     }
@@ -684,6 +703,7 @@ impl HopperBlockEntity {
         // Vanilla `wasEmpty` only matters for a hopper target. Read under the same lock as the
         // insert and the cooldown, so two sources filling one empty hopper can't both see it empty.
         if let Some(hopper) = to.as_any().downcast_ref::<Self>() {
+            super::unpack_pending_loot(hopper);
             let mut items = hopper.write_items();
             let was_empty = items.iter().all(ItemStack::is_empty);
             let Some(dst) = items.get_mut(slot) else {
@@ -756,11 +776,13 @@ impl Inventory for HopperBlockEntity {
     }
 
     fn is_empty(&self) -> bool {
+        super::unpack_pending_loot(self);
         let items = self.read_items();
         items.iter().all(ItemStack::is_empty)
     }
 
     fn get_stack(&self, slot: usize) -> ItemStack {
+        super::unpack_pending_loot(self);
         let items = self.read_items();
         items
             .get(slot)
@@ -769,6 +791,7 @@ impl Inventory for HopperBlockEntity {
     }
 
     fn remove_stack(&self, slot: usize) -> ItemStack {
+        super::unpack_pending_loot(self);
         let mut items = self.write_items();
         let Some(slot_item) = items.get_mut(slot) else {
             return ItemStack::EMPTY.clone();
@@ -779,6 +802,7 @@ impl Inventory for HopperBlockEntity {
     }
 
     fn remove_stack_specific(&self, slot: usize, amount: u8) -> ItemStack {
+        super::unpack_pending_loot(self);
         let mut items = self.write_items();
         let Some(slot_item) = items.get_mut(slot) else {
             return ItemStack::EMPTY.clone();
@@ -793,6 +817,7 @@ impl Inventory for HopperBlockEntity {
     }
 
     fn set_stack(&self, slot: usize, stack: ItemStack) {
+        super::unpack_pending_loot(self);
         let mut items = self.write_items();
         if let Some(slot_item) = items.get_mut(slot) {
             *slot_item = stack;
@@ -801,6 +826,7 @@ impl Inventory for HopperBlockEntity {
     }
 
     fn update_stack(&self, slot: usize, update: &mut dyn FnMut(&mut ItemStack) -> bool) -> bool {
+        super::unpack_pending_loot(self);
         lodatium_inventory::update_locked_stack(&self.items, slot, update)
     }
 
