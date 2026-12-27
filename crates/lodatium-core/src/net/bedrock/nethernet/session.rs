@@ -10,6 +10,7 @@ use std::{
 
 use bytes::{BufMut, Bytes, BytesMut};
 use lodatium_auth::p384::PublicKey;
+use lodatium_protocol::MAX_PACKET_DATA_SIZE;
 use tokio::sync::{Mutex, RwLock, mpsc};
 use tokio_util::sync::CancellationToken;
 use tracing::{debug, warn};
@@ -355,6 +356,12 @@ impl FragmentBuffer {
                 ));
             }
         }
+        // Nothing bigger is accepted once reassembled, so stop buffering here.
+        if self.data.len() + payload.len() > MAX_PACKET_DATA_SIZE {
+            self.next_remaining = None;
+            self.data.clear();
+            return Err("fragmented packet exceeds the maximum packet size".to_string());
+        }
         self.data.extend_from_slice(payload);
         if remaining == 0 {
             self.next_remaining = None;
@@ -408,6 +415,15 @@ mod tests {
         let mut fragments = FragmentBuffer::default();
         assert!(fragments.push(2, b"one").unwrap().is_none());
         assert!(fragments.push(0, b"three").is_err());
+        assert_eq!(fragments.push(0, b"complete").unwrap().unwrap(), "complete");
+    }
+
+    #[test]
+    fn rejects_fragments_over_the_maximum_packet_size() {
+        let mut fragments = FragmentBuffer::default();
+        let payload = vec![0; MAX_PACKET_DATA_SIZE];
+        assert!(fragments.push(1, &payload).unwrap().is_none());
+        assert!(fragments.push(0, b"x").is_err());
         assert_eq!(fragments.push(0, b"complete").unwrap().unwrap(), "complete");
     }
 }
