@@ -13,7 +13,7 @@ Almost every vanilla class has a counterpart here. What is missing is behaviour 
 | Area | Vanilla | Lodatium | Known to be incomplete |
 | :-- | --: | --: | :-- |
 | Block classes in use | 265 | 265 | 8 |
-| Block entity types | 49 | 49 | 6, all about loot tables |
+| Block entity types | 49 | 49 | none known |
 | Items with their own use logic | 51 | 50 | not measured |
 | Entity types | 163 | 163 | 4, none of them mobs |
 | AI goal registrations | 790 | 790 | numbers inside goals not compared |
@@ -39,20 +39,21 @@ Not measured yet: lighting, chunk tickets, points of interest, Bedrock, and the 
 - **Failing generation retried without a pause**, which kept a core busy and stopped chunks from unloading.
 - **Crashes** from plugin commands in command blocks and from daylight detectors on upgraded worlds.
 - **Memory growth while exploring**, caused by allocator fragmentation on Linux.
+- **Loot lost in containers.** Chests, barrels, dispensers, droppers, hoppers, crafters and shulker boxes keep their loot table until something uses them (`PendingLoot` in `crates/lodatium-core/src/block/entities/mod.rs`).
+- **Orbs and projectiles saved in part.** Experience orbs keep their value, age and count, merge, and have the right size. Projectiles keep their item, motion and firework data.
 
 ## Phase 0: keep what players have
 
 Done when every block entity type and every saved entity type survives a save and reload without losing a vanilla NBT key, and generated camps, trial chambers and jungle temples hold no empty loot container.
 
-1. **Barrels, dispensers, droppers, hoppers, crafters and shulker boxes lose their loot table** (M). They look empty, and the first save makes that permanent. Only chests implement it. See `unpack_loot_table_with` in `crates/lodatium-core/src/block/entities/mod.rs`; vanilla is `RandomizableContainerBlockEntity`.
-2. **Reloaded experience orbs are worth 1** (S). `entity/experience_orb.rs` saves only `Health`.
-3. **Player commands race with the tick** (M, effect not reproduced). They run outside it. See `net/java/mod.rs`.
-4. **Projectiles lose their data on reload** (M): the item thrown, firework data, arrows stuck in the ground. See `entity/projectile/`.
-5. **Ender pearls in flight are not saved with the player and do not load chunks** (M).
-6. **Advancement files from an older data version are refused** (S). `entity/player/advancement/disk.rs` accepts only the current version. Upgrade old files instead.
-7. **Nether generation can deadlock the worker pool** (M, reported). Confirm it still happens, then look in `crates/lodatium-world/src/chunk_system/`.
-8. **A chunk replaced in place can still run old scheduled ticks** (M, reported). See `crates/lodatium-world/src/tick/`.
-9. **Memory grows with each join and leave** (M, reported, about 3 MB each). Measure first.
+1. **Player commands race with the tick** (M, effect not reproduced). They run outside it. See `net/java/mod.rs`.
+2. **Ender pearls in flight are not saved with the player and do not load chunks** (M).
+3. **Advancement files from an older data version are refused** (S). `entity/player/advancement/disk.rs` accepts only the current version. Upgrade old files instead.
+4. **Nether generation can deadlock the worker pool** (M, reported). Confirm it still happens, then look in `crates/lodatium-world/src/chunk_system/`.
+5. **A chunk replaced in place can still run old scheduled ticks** (M, reported). See `crates/lodatium-world/src/tick/`.
+6. **Memory grows with each join and leave** (M, reported, about 3 MB each). Measure first.
+7. **A double chest checks only the lock of the clicked half** (S). An unlocked half can open a locked one and roll its loot. See `block/blocks/chests.rs`; vanilla is `ChestBlock.MENU_PROVIDER_COMBINER`.
+8. **Fishing bobbers are saved with the chunk** (S, from reading). Vanilla never saves them. See `world/mod.rs`.
 
 Paths without a crate are under `crates/lodatium-core/src/`, here and below.
 
@@ -68,7 +69,7 @@ Done when each item has a GameTest or packet test that failed before the fix, an
 | No locator bar | M | `command/commands/waypoint.rs` is all there is | `ServerWaypointManager` |
 | The recipe book is always fully unlocked and never saved | M | `world/mod.rs` | `ServerRecipeBook` |
 | Explosions never light fires | S | `world/explosion/mod.rs` | `ServerExplosion.createFire` |
-| Experience orbs all look like the smallest and never merge | S | `entity/experience_orb.rs` | `ExperienceOrb` |
+| Experience orbs do not drift in water, bounce on lava or leave blocks; trades and breeding split them | S | `entity/experience_orb.rs` | `ExperienceOrb` |
 | Boats do not pick up mobs | S | `entity/vehicle/boat.rs` | `AbstractBoat.tick` |
 | Thrown items ignore the thrower's own movement | S | `entity/projectile/mod.rs` | `Projectile.shootFromRotation` |
 | Maps lack water depth and averaged colours, and refresh a small area | M | `world/map.rs` | `MapItem.update` |
@@ -97,7 +98,7 @@ Done when the same GameTests pass here and on the official server.
 - **Drops do not follow the world seed** (M). They use a thread random instead of vanilla's random sequences.
 - **Block placement is not fully validated against what the client is allowed to do** (M, reported). See `net/java/play/use_item_on.rs`.
 - **Worlds from other servers can load with wrong or missing blocks** (M each, reported): chunks with mixed biomes and worlds migrated from Paper. See `crates/lodatium-datafix/` and `crates/lodatium-world/src/chunk/`.
-- **Plugin events that wait for gameplay** (S each): `sculk-bloom`, `experience-orb-merge` and `player-armor-stand-manipulate`. `/summon` also reports success when a plugin refuses the vehicle.
+- **Plugin events that wait for gameplay** (S each): `sculk-bloom` and `player-armor-stand-manipulate`. `/summon` also reports success when a plugin refuses the vehicle.
 
 ## Phase 3: datapacks and commands
 
