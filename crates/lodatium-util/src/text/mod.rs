@@ -63,6 +63,25 @@ pub struct TextComponentBase {
     pub extra: Vec<Self>,
 }
 
+/// `translation` as looked up for `key`, or `fallback` when the lookup found nothing.
+fn or_fallback(translation: String, key: &str, fallback: Option<&str>) -> String {
+    let found = translation
+        .strip_prefix("minecraft:")
+        .unwrap_or(&translation);
+    match fallback {
+        Some(fallback) if found.eq_ignore_ascii_case(key) => fallback.to_owned(),
+        _ => translation,
+    }
+}
+
+fn java_translation(key: &str, fallback: Option<&str>, locale: Locale) -> String {
+    or_fallback(
+        get_translation(&format!("minecraft:{key}"), locale),
+        key,
+        fallback,
+    )
+}
+
 impl TextComponentBase {
     /// Converts this component to an NBT compound tag for the latest Minecraft version.
     #[must_use]
@@ -83,9 +102,15 @@ impl TextComponentBase {
                 compound.put_string("text", text.to_string());
             }
             TextContent::Translate {
-                translate, with, ..
+                translate,
+                fallback,
+                with,
+                ..
             } => {
                 compound.put_string("translate", translate.to_string());
+                if let Some(fallback) = fallback {
+                    compound.put_string("fallback", fallback.to_string());
+                }
                 if !with.is_empty() {
                     let list = with
                         .iter()
@@ -436,12 +461,21 @@ impl TextComponentBase {
                 );
             }
             TextContent::Translate {
-                translate, with, ..
+                translate,
+                fallback,
+                with,
+                ..
             } => {
                 map.insert(
                     "translate".to_string(),
                     serde_json::Value::String(translate.to_string()),
                 );
+                if let Some(fallback) = fallback {
+                    map.insert(
+                        "fallback".to_string(),
+                        serde_json::Value::String(fallback.to_string()),
+                    );
+                }
                 if !with.is_empty() {
                     let list: Vec<serde_json::Value> = with
                         .iter()
@@ -997,8 +1031,15 @@ impl TextComponentBase {
         let mut text = match *self.content {
             TextContent::Text { text } => text.into_owned(),
             TextContent::Translate {
-                translate, with, ..
-            } => translation_to_pretty(format!("minecraft:{translate}"), Locale::EnUs, with),
+                translate,
+                fallback,
+                with,
+                ..
+            } => substitute_translation(
+                &java_translation(&translate, fallback.as_deref(), Locale::EnUs),
+                with,
+                Self::to_pretty_console,
+            ),
             TextContent::EntityNames {
                 selector,
                 separator: _,
@@ -1050,6 +1091,7 @@ impl TextComponentBase {
             TextContent::Text { text: t } => text.push_str(t),
             TextContent::Translate {
                 translate,
+                fallback,
                 bedrock_translate,
                 with,
             } => {
@@ -1057,10 +1099,14 @@ impl TextComponentBase {
                 if with.is_empty() && has_bedrock_translation(key) {
                     let _ = write!(text, "%{key}");
                 } else {
-                    let translation = get_bedrock_translation(
+                    let translation = or_fallback(
+                        get_bedrock_translation(
+                            translate,
+                            bedrock_translate.as_deref(),
+                            Locale::EnUs,
+                        ),
                         translate,
-                        bedrock_translate.as_deref(),
-                        Locale::EnUs,
+                        fallback.as_deref(),
                     );
                     text.push_str(&substitute_translation(&translation, with.clone(), |sub| {
                         sub.get_text(Locale::EnUs)
@@ -1148,11 +1194,15 @@ impl TextComponentBase {
             TextContent::Text { text: t } => text.push_str(t),
             TextContent::Translate {
                 translate,
+                fallback,
                 bedrock_translate,
                 with,
             } => {
-                let translation =
-                    get_bedrock_translation(translate, bedrock_translate.as_deref(), locale);
+                let translation = or_fallback(
+                    get_bedrock_translation(translate, bedrock_translate.as_deref(), locale),
+                    translate,
+                    fallback.as_deref(),
+                );
                 let parent_codes = text.clone();
                 text.push_str(&substitute_translation(&translation, with.clone(), |sub| {
                     let rendered = sub.to_bedrock_legacy(locale);
@@ -1199,11 +1249,16 @@ impl TextComponentBase {
             TextContent::Text { text } => text.into_owned(),
             TextContent::Translate {
                 translate,
+                fallback,
                 bedrock_translate,
                 with,
             } => {
                 let key = bedrock_translate.as_ref().unwrap_or(&translate);
-                get_translation_text(format!("minecraft:{key}"), locale, with)
+                substitute_translation(
+                    &java_translation(key, fallback.as_deref(), locale),
+                    with,
+                    |sub| sub.get_text(locale),
+                )
             }
             TextContent::EntityNames {
                 selector,
@@ -1281,6 +1336,7 @@ impl TextComponentBase {
         let component = match *self.content {
             TextContent::Translate {
                 translate,
+                fallback,
                 bedrock_translate,
                 with,
             } => {
@@ -1291,6 +1347,7 @@ impl TextComponentBase {
                 Self {
                     content: Box::new(TextContent::Translate {
                         translate,
+                        fallback,
                         bedrock_translate,
                         with: translated_with,
                     }),
@@ -1422,6 +1479,7 @@ impl TextComponent {
         Self(TextComponentBase {
             content: Box::new(TextContent::Translate {
                 translate: key.into(),
+                fallback: None,
                 bedrock_translate: None,
                 with: with.into().into_iter().map(|x| x.0).collect(),
             }),
@@ -1456,6 +1514,7 @@ impl TextComponent {
         Self(TextComponentBase {
             content: Box::new(TextContent::Translate {
                 translate: java_key.into(),
+                fallback: None,
                 bedrock_translate: Some(bedrock_key.into()),
                 with: with.into().into_iter().map(|x| x.0).collect(),
             }),
@@ -2186,6 +2245,9 @@ pub enum TextContent {
     Translate {
         /// The translation key (e.g. "multiplayer.player.joined").
         translate: Cow<'static, str>,
+        /// What clients show when they do not know the key, as datapacks rely on.
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        fallback: Option<Cow<'static, str>>,
         /// Bedrock translation key. If specified, Bedrock clients receive an `SText::translation` packet.
         #[serde(skip, default)]
         bedrock_translate: Option<Cow<'static, str>>,
@@ -2780,6 +2842,26 @@ mod custom_name_nbt_tests {
         let tag = NbtTag::String("Bob".into());
         let component = TextComponent::from_nbt(&tag);
         assert_eq!(component.get_text(), "Bob");
+    }
+
+    #[test]
+    fn unknown_translations_keep_their_fallback() {
+        let json = r#"{"translate":"pack.advancement.root","fallback":"Desolation"}"#;
+        let component: TextComponent = serde_json::from_str(json).unwrap();
+        let sent = component.0.to_nbt_compound();
+        assert_eq!(sent.get_string("translate"), Some("pack.advancement.root"));
+        assert_eq!(sent.get_string("fallback"), Some("Desolation"));
+        assert_eq!(
+            component
+                .0
+                .to_bedrock_legacy(crate::translation::Locale::EnUs),
+            "Desolation"
+        );
+        assert_eq!(component.get_text(), "Desolation");
+
+        let known = r#"{"translate":"gui.done","fallback":"Nope"}"#;
+        let known: TextComponent = serde_json::from_str(known).unwrap();
+        assert_eq!(known.get_text(), "Done");
     }
 
     #[test]

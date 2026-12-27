@@ -843,6 +843,7 @@ mod tests {
         );
         let message = TextComponent::from_content(TextContent::Translate {
             translate: "commands.scoreboard.players.get.success".into(),
+            fallback: None,
             bedrock_translate: Some("commands.scoreboard.players.get.success".into()),
             with: vec![arg("7")],
         });
