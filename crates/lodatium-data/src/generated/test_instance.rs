@@ -947,6 +947,12 @@ pub fn get_test_instance_json(path: &str) -> Option<&'static str> {
         "lodatium:tripwire_entity_collision" => Some(include_str!(
             "../../../../assets/tests/datapacks/lodatium-unit-test/data/lodatium/test_instance/tripwire_entity_collision.json"
         )),
+        "lodatium:vault_player_detection" => Some(include_str!(
+            "../../../../assets/tests/datapacks/lodatium-unit-test/data/lodatium/test_instance/vault_player_detection.json"
+        )),
+        "lodatium:vault_unlock_and_eject" => Some(include_str!(
+            "../../../../assets/tests/datapacks/lodatium-unit-test/data/lodatium/test_instance/vault_unlock_and_eject.json"
+        )),
         "lodatium:villager_stays_when_player_is_far" => Some(include_str!(
             "../../../../assets/tests/datapacks/lodatium-unit-test/data/lodatium/test_instance/villager_stays_when_player_is_far.json"
         )),
@@ -1348,6 +1354,8 @@ pub const fn all_test_instance_names() -> &'static [&'static str] {
         "lodatium:trapdoor_wooden_variants_redstone",
         "lodatium:trial_spawner_loads_slime_data",
         "lodatium:tripwire_entity_collision",
+        "lodatium:vault_player_detection",
+        "lodatium:vault_unlock_and_eject",
         "lodatium:villager_stays_when_player_is_far",
         "lodatium:vindicator_ignores_baby_villager",
         "lodatium:vindicator_ignores_dropped_items",

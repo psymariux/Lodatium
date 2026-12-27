@@ -20,6 +20,7 @@ These fixes were ported from Pumpkin after that commit and adapted to Lodatium:
 | `7885fe15, b34b04f1` | sulfur pools and lakes | Megalith |
 | `0ff390e7` | code generator formatting | Zinedin Polic |
 | `7e06dabc` | NetherNet reassembly size limit | Batuhan |
+| `7a8734e1` | vault activation, keys and rewards | Megalith |
 
 ## Plugin API
 
