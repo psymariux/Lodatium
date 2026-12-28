@@ -376,6 +376,17 @@ fn check_condition(
     }
 }
 
+fn context_rng(params: &LootContextParameters<'_>) -> Xoroshiro {
+    let seed = params.world.map_or_else(rand::random, |world| {
+        world
+            .random
+            .lock()
+            .unwrap_or_else(std::sync::PoisonError::into_inner)
+            .next_i64() as u64
+    });
+    Xoroshiro::from_seed(seed)
+}
+
 pub(crate) fn test_loot_condition(
     condition: LootCondition,
     params: &LootContextParameters<'_>,
@@ -387,7 +398,7 @@ pub(crate) fn test_loot_condition(
         .tool
         .as_ref()
         .is_some_and(|tool| tool.item.id == lodatium_data::item::Item::SHEARS.id);
-    let mut rng = Xoroshiro::from_seed(rand::random());
+    let mut rng = context_rng(params);
     check_condition(condition, has_silk_touch, has_shears, params, &mut rng)
 }
 
@@ -573,7 +584,7 @@ pub fn evaluate_predicate_value(
                 .tool
                 .as_ref()
                 .is_some_and(|tool| tool.item.id == lodatium_data::item::Item::SHEARS.id);
-            let mut rng = Xoroshiro::from_seed(rand::random());
+            let mut rng = context_rng(params);
             check_dynamic_condition(&cond, has_silk_touch, has_shears, params, &mut rng)
         },
     )

@@ -449,7 +449,11 @@ impl Server {
             command_storage: std::sync::Mutex::new(std::collections::HashMap::new()),
             stopwatches: std::sync::Mutex::new(crate::world::stopwatches::Stopwatches::new()),
             random_sequences: std::sync::Mutex::new(
-                crate::world::random_sequences::RandomSequences::new(),
+                crate::world::random_sequences::RandomSequences::load_from_disk(&world_path)
+                    .unwrap_or_else(|err| {
+                        warn!("Failed to load random sequences: {err}");
+                        crate::world::random_sequences::RandomSequences::new()
+                    }),
             ),
             advancement_manager,
             white_list,
@@ -1115,6 +1119,14 @@ impl Server {
                 .unwrap_or_else(std::sync::PoisonError::into_inner);
             level_data.day_time = time.time_of_day;
             level_data.time = time.world_age;
+        }
+        if let Err(err) = self
+            .random_sequences
+            .lock()
+            .unwrap_or_else(std::sync::PoisonError::into_inner)
+            .save_to_disk(&self.basic_config.get_world_path())
+        {
+            warn!("Failed to save random sequences: {err}");
         }
         self.world_info_writer
             .write_world_info(&level_data, &self.basic_config.get_world_path())
