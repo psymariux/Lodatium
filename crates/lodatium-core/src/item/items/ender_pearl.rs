@@ -65,7 +65,10 @@ impl ItemBehaviour for EnderPearlItem {
         pearl
             .thrown
             .set_velocity_from(pitch, yaw, ROLL, POWER, DIVERGENCE);
-        world.spawn_entity(Arc::new(pearl));
+        let uuid = pearl.thrown.entity.entity_uuid;
+        if world.spawn_entity(Arc::new(pearl)) {
+            player.register_ender_pearl(uuid);
+        }
 
         let item_id = stack.item.id;
         stack.decrement_unless_creative(player.gamemode.load(), 1);

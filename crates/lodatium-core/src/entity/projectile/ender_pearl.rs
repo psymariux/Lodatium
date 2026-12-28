@@ -1,5 +1,6 @@
 use crate::block::blocks::bubble_column;
 use crate::entity::mob::spawn::{EntitySpawnReason, finalize_spawn};
+use crate::entity::player::Player;
 use crate::entity::projectile::owner::ProjectileOwner;
 use crate::plugin::api::events::player::player_teleport::TeleportCause;
 use lodatium_util::math::position::BlockPos;
@@ -9,7 +10,7 @@ use crate::entity::projectile::{read_item_nbt, write_item_nbt};
 use crate::world::World;
 use crate::{
     entity::{
-        Entity, EntityBase, EntityType, Teleported, mob::endermite::EndermiteEntity,
+        Entity, EntityBase, EntityType, RemovalReason, Teleported, mob::endermite::EndermiteEntity,
         player_changing_world, projectile::ThrownItemEntity,
     },
     server::Server,
@@ -26,7 +27,7 @@ use lodatium_protocol::codec::item_stack_seralizer::ItemStackSerializer;
 use lodatium_util::math::vector3::Vector3;
 use std::sync::Arc;
 use std::sync::RwLock;
-use std::sync::atomic::Ordering;
+use std::sync::atomic::{AtomicI64, Ordering};
 
 const GRAVITY: f64 = 0.03;
 const PARTICLE_COUNT: i32 = 32;
@@ -35,6 +36,8 @@ const ENDERMITE_SPAWN_CHANCE: f32 = 0.05;
 pub struct EnderPearlEntity {
     pub thrown: ThrownItemEntity,
     item_stack: RwLock<ItemStack>,
+    /// Ticks until the thrower's chunk ticket is renewed.
+    ticket_timer: AtomicI64,
 }
 
 impl EnderPearlEntity {
@@ -50,6 +53,7 @@ impl EnderPearlEntity {
         Self {
             thrown,
             item_stack: RwLock::new(ItemStack::new(1, &Item::ENDER_PEARL)),
+            ticket_timer: AtomicI64::new(0),
         }
     }
 
@@ -59,8 +63,44 @@ impl EnderPearlEntity {
         Self {
             thrown,
             item_stack: RwLock::new(ItemStack::new(1, &Item::ENDER_PEARL)),
+            ticket_timer: AtomicI64::new(0),
         }
     }
+
+    /// The online player who keeps this pearl in their data.
+    pub(crate) fn holder(&self) -> Option<Arc<Player>> {
+        let entity = self.get_entity();
+        self.thrown
+            .owner
+            .get_player(&entity.world.load())
+            .filter(|player| {
+                player.client.should_persist_player_data()
+                    && player.holds_ender_pearl(entity.entity_uuid)
+            })
+    }
+
+    /// Vanilla `ServerPlayer.registerAndUpdateEnderPearlTicket`.
+    fn register_and_update_ticket(&self, owner: &Player) {
+        let entity = self.get_entity();
+        owner.register_ender_pearl(entity.entity_uuid);
+        entity
+            .world
+            .load()
+            .place_ender_pearl_ticket(entity.chunk_pos.load());
+        self.ticket_timer
+            .store(World::ENDER_PEARL_TICKET_TIMEOUT - 1, Ordering::Relaxed);
+    }
+}
+
+fn vanishes_with(owner: &Player) -> bool {
+    owner.living_entity.health.load() <= 0.0
+        && !owner.won_game.load(Ordering::Relaxed)
+        && owner
+            .world()
+            .level_info
+            .load()
+            .game_rules
+            .ender_pearls_vanish_on_death
 }
 
 impl EntityBase for EnderPearlEntity {
@@ -110,7 +150,37 @@ impl EntityBase for EnderPearlEntity {
     }
 
     fn tick(&self, caller: &dyn EntityBase, server: &Server) {
-        self.thrown.process_tick(caller, server);
+        let entity = self.get_entity();
+        let previous_chunk = entity.chunk_pos.load();
+        // A dead thrower still counts.
+        let owner = self.thrown.owner.get_player(&entity.world.load());
+        if owner.as_deref().is_some_and(vanishes_with) {
+            entity.remove();
+        } else {
+            self.thrown.process_tick(caller, server);
+        }
+
+        if !entity.is_removed()
+            && let Some(owner) = owner
+            && (self.ticket_timer.fetch_sub(1, Ordering::Relaxed) <= 1
+                || previous_chunk != entity.chunk_pos.load())
+        {
+            self.register_and_update_ticket(&owner);
+        }
+    }
+
+    fn on_remove(&self, reason: RemovalReason) {
+        // A pearl leaving with its thrower stays theirs, and a copy in another world keeps the UUID.
+        if matches!(
+            reason,
+            RemovalReason::UnloadedWithPlayer | RemovalReason::ChangedDimension
+        ) {
+            return;
+        }
+        let entity = self.get_entity();
+        if let Some(owner) = self.thrown.owner.get_player(&entity.world.load()) {
+            owner.deregister_ender_pearl(entity.entity_uuid);
+        }
     }
 
     fn get_entity(&self) -> &Entity {

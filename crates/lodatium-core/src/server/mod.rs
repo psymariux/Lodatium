@@ -1446,6 +1446,7 @@ impl Server {
                     player.client.clear_player();
                     return None;
                 }
+                player.spawn_ender_pearls();
                 Some({
                     if player.client.should_persist_player_data() {
                         let mut user_cache = self
