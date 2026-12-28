@@ -43,7 +43,7 @@ pub trait RedstoneGateBlock<T: Send + Sync + BlockProperties + RedstoneGateBlock
         _pos: BlockPos,
         state: &BlockState,
     ) -> bool {
-        state.is_side_solid(BlockDirection::Up)
+        state.is_side_rigid(BlockDirection::Up)
     }
 
     fn get_weak_redstone_power(&self, args: GetRedstonePowerArgs<'_>) -> u8

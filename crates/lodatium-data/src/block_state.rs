@@ -251,18 +251,44 @@ impl BlockState {
             || Self::collision_shape_is_face_full(self.get_block_collision_shapes(), face)
     }
 
+    /// Checks whether a face of this block provides rigid support (`SupportType.RIGID`).
+    #[must_use]
+    pub fn is_side_rigid(&self, side: BlockDirection) -> bool {
+        if self.is_side_solid(side) {
+            return true;
+        }
+        let block = self.id.to_block();
+        if block.has_tag(&tag::Block::MINECRAFT_LEAVES) || block == &Block::CHORUS_FLOWER {
+            return false;
+        }
+        Self::collision_shape_covers_face(self.get_block_collision_shapes(), side, true)
+    }
+
     /// Checks a collision shape's face, including entity-dependent shapes.
     pub fn collision_shape_is_face_full(
         shapes: impl Iterator<Item = BoundingBox>,
         face: BlockDirection,
+    ) -> bool {
+        Self::collision_shape_covers_face(shapes, face, false)
+    }
+
+    /// Checks whether collision shapes cover a face, optionally ignoring the central 12x12 cutout.
+    fn collision_shape_covers_face(
+        shapes: impl Iterator<Item = BoundingBox>,
+        face: BlockDirection,
+        rim_only: bool,
     ) -> bool {
         use lodatium_util::math::vector3::Axis;
         let axis: Axis = face.to_axis().into();
         let [first, second] = Axis::excluding(axis);
         let positive = face.to_offset().get_axis(axis) > 0;
         let mut boxes = Vec::new();
-        let mut xs = vec![0.0, 1.0];
-        let mut zs = vec![0.0, 1.0];
+        let mut xs = if rim_only {
+            vec![0.0, 0.125, 0.875, 1.0]
+        } else {
+            vec![0.0, 1.0]
+        };
+        let mut zs = xs.clone();
         for shape in shapes {
             if (positive && (shape.min.get_axis(axis) >= 1.0 || shape.max.get_axis(axis) < 1.0))
                 || (!positive
@@ -295,6 +321,10 @@ impl BlockState {
         zs.dedup();
         xs.windows(2).all(|xw| {
             zs.windows(2).all(|zw| {
+                if rim_only && xw[0] >= 0.125 && xw[1] <= 0.875 && zw[0] >= 0.125 && zw[1] <= 0.875
+                {
+                    return true;
+                }
                 boxes.iter().any(|&(x0, x1, z0, z1)| {
                     x0 <= xw[0] && xw[1] <= x1 && z0 <= zw[0] && zw[1] <= z1
                 })
@@ -649,5 +679,39 @@ mod tests {
         assert_close(shifted_shape.max.x, 0.84375);
         assert_close(shifted_shape.min.z, 0.65625);
         assert_close(shifted_shape.max.z, 0.84375);
+    }
+
+    #[test]
+    fn rigid_support_matches_outer_rim() {
+        use crate::BlockDirection;
+
+        for block in [
+            &Block::STONE,
+            &Block::HOPPER,
+            &Block::CAULDRON,
+            &Block::COMPOSTER,
+            &Block::SOUL_SAND,
+            &Block::HONEY_BLOCK,
+        ] {
+            assert!(
+                block.default_state.is_side_rigid(BlockDirection::Up),
+                "{} should rigidly support Up",
+                block.name
+            );
+        }
+        for block in [
+            &Block::AIR,
+            &Block::OAK_FENCE,
+            &Block::GLASS_PANE,
+            &Block::TORCH,
+            &Block::OAK_LEAVES,
+            &Block::CHORUS_FLOWER,
+        ] {
+            assert!(
+                !block.default_state.is_side_rigid(BlockDirection::Up),
+                "{} should not rigidly support Up",
+                block.name
+            );
+        }
     }
 }

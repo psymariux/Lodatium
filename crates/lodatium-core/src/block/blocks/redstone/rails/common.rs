@@ -37,7 +37,7 @@ pub(super) fn rail_placement_is_valid(world: &World, block: &Block, pos: &BlockP
 
 pub(super) fn can_place_rail_at(world: &dyn BlockAccessor, pos: &BlockPos) -> bool {
     let state = world.get_block_state(&pos.down());
-    state.is_side_solid(BlockDirection::Up)
+    state.is_side_rigid(BlockDirection::Up)
 }
 
 pub(super) fn compute_placed_rail_shape(

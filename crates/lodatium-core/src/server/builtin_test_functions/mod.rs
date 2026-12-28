@@ -43,6 +43,7 @@ mod redstone_logic_circuits;
 mod redstone_observer;
 mod redstone_parity;
 mod redstone_wire_and_power;
+mod rigid_support;
 mod scaffolding;
 mod sculk_shrieker;
 mod sheep_shearing;
@@ -100,6 +101,7 @@ static REGISTER_BUILTIN_TEST_FUNCTIONS: Once = Once::new();
 pub fn ensure_builtin_test_functions_registered() {
     REGISTER_BUILTIN_TEST_FUNCTIONS.call_once(|| {
         register_test_function("lodatium:shrieker_preserves_placed_state", sculk_shrieker::test_shrieker_preserves_placed_state);
+        register_test_function("lodatium:rigid_block_support", rigid_support::test_rigid_block_support);
         register_test_function("lodatium:shrieker_vibration_and_duration", sculk_shrieker::test_shrieker_vibration_and_duration);
         register_test_function("lodatium:allay_interaction", allay_interaction::test_allay_interaction);
         register_test_function("lodatium:fox_eating_pickup_and_death_drop", fox::test_fox_eating_pickup_and_death_drop);
