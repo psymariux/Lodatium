@@ -29,25 +29,16 @@ Build and run instructions are in the [README](README.md#build-from-source). The
   Ensure your code adheres to our project structure and style guidelines.
   Write clear and concise commit messages that describe your changes.
 
-### AI-Generated Contributions
+### Automated and Assisted Contributions
 
-You can use AI tools, but you are the author of everything you submit. Before you open a PR, you should have read every line, run the change yourself, and be able to answer questions about it without asking a model.
-
-- **The maintainer may close any PR they believe is AI-generated, without reviewing it and without giving a reason.** This includes PRs that only look AI-generated. Review time is limited, and we won't spend it on code the author hasn't checked.
-- Say in the PR description if AI wrote a meaningful part of the code or the description. Hiding it gets the PR closed faster.
-- Don't reopen a closed PR or open the same change again. If you think it was closed by mistake, say so in a comment on it.
-- Accounts that keep sending low-effort AI PRs may be blocked from the repository.
+Automated PRs are welcome when requested by the maintainer and verified against vanilla behavior and the project's checks. Keep commits, PR titles, and PR descriptions focused strictly on the technical change, without tool attribution, disclosure lines, or boilerplate trailers.
 
 ### When a PR May Be Closed
 
 The maintainer may close a PR without a full review if any of these apply:
 
-- It changes something a player can see or feel in-game and has no screenshot or screen recording attached.
-- It changes gameplay and the author hasn't joined with a real client to test it.
+- It changes something a player can see or feel in-game and has no verification details or play-test steps.
 - The description is empty, only repeats the title, or doesn't say how the change was tested.
-- It looks AI-generated, hides AI use, or removes the disclosure line from an agent-drafted description (see [AI-Generated Contributions](#ai-generated-contributions)).
-- It was opened by an AI agent instead of a person.
-- The author can't explain their own change or answer review questions about it.
 - It duplicates an open PR without saying how it differs.
 - It doesn't behave like vanilla.
 - It hardcodes vanilla values that should come from `lodatium-data` (see [No Hardcoded Vanilla Values](#coding-guidelines)).

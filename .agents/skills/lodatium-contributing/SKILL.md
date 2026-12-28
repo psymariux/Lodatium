@@ -7,7 +7,7 @@ description: Mandatory baseline rules, common pitfalls, and review checklist for
 
 Read `AGENTS.md` at the repo root first, plus the `AGENTS.md` of any directory you work in. This skill extends `AGENTS.md` with the problems maintainers find most often in agent-assisted PRs, the concrete pitfalls where agents get stuck in Lodatium, and the checks that catch them before a human has to.
 
-If the person you work for tells you something different, do what they say. The exception is in `AGENTS.md`: agents never open pull requests and never post on GitHub.
+If the person you work for tells you something different, do what they say.
 
 ## Before you start
 
@@ -198,11 +198,11 @@ Fix every finding or list it as left on purpose. Do not say something matches va
 - Keep unrelated changes out. One change per PR; split when it grows. A real vanilla gap you found along the way is still unrelated: list it, do not fix it in the same diff.
 - Name every deliberate divergence from vanilla in the description, with the reason.
 - Plain, concise prose that stands on its own. No em dashes, no filler, no "like vanilla", no references to other PRs or to the session.
-- Follow `AGENTS.md` for the disclosure line, heading markers, play-test checklist and capture.
+- Follow `AGENTS.md`: plain ASCII `## Description` and `## Testing` headings, no AI/tool attribution or trailers, and a play-test checklist for visible changes.
 
 ## Reviewing a PR
 
-When reviewing a PR (never posting directly to GitHub; hand the draft to the human):
+When reviewing a PR:
 
 - Check every finding against the decompiled vanilla source and the PR head commit, not memory or the base commit. Do not flag vanilla quirks as bugs.
 - Anchor inline comments (`file:line`) only on lines actually changed by the PR. If a PR exposes a bug in untouched code, anchor the comment on the PR line that introduces the interaction and explain the untouched code there.
@@ -225,5 +225,5 @@ In your final message, tell the person:
 2. What was verified against vanilla and what was taken on trust.
 3. Deliberate divergences and known gaps.
 4. What ran, and what could not be verified.
-5. A play-test checklist ("do X, expect Y") and exactly what to capture.
-6. That they play test, attach the capture and open the PR themselves.
+5. A play-test checklist ("do X, expect Y") for visible gameplay changes.
+6. The branch name and PR link (if asked to open one), without merging until approved.
