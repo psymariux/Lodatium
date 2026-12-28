@@ -47,6 +47,7 @@ mod raycast;
 pub(crate) use game_event::vibration;
 pub mod loot;
 pub mod map;
+mod player_spawn_finder;
 pub mod poi;
 pub use poi::poi_scan;
 pub mod portal;
@@ -172,6 +173,7 @@ use lodatium_world::{
     tick::{TickPriority, order},
 };
 pub use lodatium_world::{world::BlockFlags, world_info::LevelData};
+use player_spawn_finder::PlayerSpawnFinder;
 use rand::rng;
 use rand::seq::{IndexedRandom, SliceRandom};
 use scoreboard::Scoreboard;
@@ -2596,20 +2598,6 @@ impl World {
         self.is_close_to_village(pos, 1)
     }
 
-    /// Returns the y to spawn at for the given column, keeping `spawn_y` in dimensions with a
-    /// ceiling where the top block is the ceiling.
-    fn spawn_y_at(&self, position: Vector2<i32>, spawn_y: i32) -> i32 {
-        if self.dimension.has_ceiling {
-            return spawn_y;
-        }
-        let top = self.get_top_block(position);
-        if top > self.dimension.min_y {
-            top + 1
-        } else {
-            spawn_y
-        }
-    }
-
     /// Gets the y position of the first non air block from the top down
     pub fn get_top_block(&self, position: Vector2<i32>) -> i32 {
         let chunk_pos = Vector2::new(position.x >> 4, position.y >> 4);
@@ -2691,17 +2679,9 @@ impl World {
 
             (position, yaw, pitch)
         } else {
-            let spawn_position = Vector2::new(level_info.spawn_x, level_info.spawn_z);
-            let chunk_pos = Vector2::new(level_info.spawn_x >> 4, level_info.spawn_z >> 4);
-            self.level.get_or_fetch_chunk(chunk_pos, |_| ()).await;
-            let pos_y = self.spawn_y_at(spawn_position, level_info.spawn_y);
-
-            let position = Vector3::new(
-                f64::from(level_info.spawn_x) + 0.5,
-                f64::from(pos_y),
-                f64::from(level_info.spawn_z) + 0.5,
-            );
-            (position, level_info.spawn_yaw, level_info.spawn_pitch)
+            let (spawn, yaw, pitch) = self.get_spawn_location();
+            let found = PlayerSpawnFinder::find_spawn(self, spawn).await;
+            (found.unwrap_or(spawn).to_f64(), yaw, pitch)
         };
 
         // Keep the server-side transform aligned with the StartGame position. In
@@ -3273,21 +3253,12 @@ impl World {
 
             (position, yaw, pitch)
         } else {
-            let info = &self.level_info.load();
-            let spawn_position = Vector2::new(info.spawn_x, info.spawn_z);
-            let chunk_pos = Vector2::new(info.spawn_x >> 4, info.spawn_z >> 4);
-            tokio::select! {
+            let (spawn, yaw, pitch) = self.get_spawn_location();
+            let found = tokio::select! {
                 () = client.await_close_interrupt() => return false,
-                () = self.level.get_or_fetch_chunk(chunk_pos, |_| ()) => {}
-            }
-            let pos_y = self.spawn_y_at(spawn_position, info.spawn_y);
-
-            let position = Vector3::new(
-                f64::from(info.spawn_x) + 0.5,
-                f64::from(pos_y),
-                f64::from(info.spawn_z) + 0.5,
-            );
-            (position, info.spawn_yaw, info.spawn_pitch)
+                found = PlayerSpawnFinder::find_spawn(self, spawn) => found,
+            };
+            (found.unwrap_or(spawn).to_f64(), yaw, pitch)
         };
 
         // Load chunks around the real spawn position before teleporting the client there.
@@ -3688,17 +3659,7 @@ impl World {
             .map_or_else(|| self.clone(), |s| s.find_respawn_dimension());
 
         // Copy spawn info from default world level_info to avoid holding lock across await
-        let (spawn_x, spawn_y, spawn_z, spawn_yaw, spawn_pitch, keep_inventory) = {
-            let info = default_world.level_info.load();
-            (
-                info.spawn_x,
-                info.spawn_y,
-                info.spawn_z,
-                info.spawn_yaw,
-                info.spawn_pitch,
-                info.game_rules.keep_inventory,
-            )
-        };
+        let keep_inventory = default_world.level_info.load().game_rules.keep_inventory;
 
         // Get respawn position and dimension
         let (position, yaw, pitch, respawn_dimension) = if let Some(respawn) =
@@ -3732,24 +3693,13 @@ impl World {
                 }
             }
 
-            // FIXME: This spawn position calculation is incorrect. Should use vanilla's
-            // proper spawn position calculation. The y-level calculation
-            // needs to account for spawn radius and find a safe spawn position.
-            let chunk_pos = Vector2::new(spawn_x >> 4, spawn_z >> 4);
-            default_world
-                .level
-                .get_or_fetch_chunk(chunk_pos, |_| ())
-                .await;
-            let pos_y = default_world.spawn_y_at(Vector2::new(spawn_x, spawn_z), spawn_y);
+            let (spawn, yaw, pitch) = default_world.get_spawn_location();
+            let found = PlayerSpawnFinder::find_spawn(&default_world, spawn).await;
 
             (
-                Vector3::new(
-                    f64::from(spawn_x) + 0.5,
-                    f64::from(pos_y),
-                    f64::from(spawn_z) + 0.5,
-                ),
-                spawn_yaw,
-                spawn_pitch,
+                found.unwrap_or(spawn).to_f64(),
+                yaw,
+                pitch,
                 default_world.dimension.clone(),
             )
         };
@@ -3908,19 +3858,16 @@ impl World {
         // Inform the client of the default spawn position so the client doesn't
         // fall back to (0, 2, 0) while the world reloads (fixes rubberbanding).
         // This must be sent after the CRespawn packet for proper client positioning.
-        let spawn_block_pos = BlockPos(Vector3::new(
-            position.x.round() as i32,
-            position.y.round() as i32,
-            position.z.round() as i32,
-        ));
-        let bedrock_dimension = bedrock_dimension_id(&target_world.dimension);
+        // The world spawn, where the compass points, not where this player landed.
+        let (spawn_block_pos, spawn_yaw, spawn_pitch) = default_world.get_spawn_location();
+        let bedrock_dimension = bedrock_dimension_id(&default_world.dimension);
         player
             .send_packet_now_editioned(
                 &CPlayerSpawnPosition::new(
                     spawn_block_pos,
-                    yaw,
-                    pitch,
-                    target_world.dimension.minecraft_name.to_string(),
+                    spawn_yaw,
+                    spawn_pitch,
+                    default_world.dimension.minecraft_name.to_string(),
                 ),
                 &lodatium_protocol::bedrock::client::CSetSpawnPosition {
                     spawn_position_type:

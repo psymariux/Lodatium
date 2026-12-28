@@ -9,6 +9,7 @@ use lodatium_util::math::vector2::Vector2;
 use lodatium_util::math::vector3::Vector3;
 
 use super::World;
+use super::player_spawn_finder::PlayerSpawnFinder;
 
 pub mod end;
 pub mod nether;
@@ -133,7 +134,7 @@ impl PortalType {
 
         let (mut spawn, yaw, pitch) = dest_world.get_spawn_location();
         if player.is_some() {
-            spawn = end::EndPortal::find_player_spawn(&dest_world, spawn).await?;
+            spawn = PlayerSpawnFinder::find_spawn(&dest_world, spawn).await?;
         } else {
             spawn.0.y = dest_world
                 .level
