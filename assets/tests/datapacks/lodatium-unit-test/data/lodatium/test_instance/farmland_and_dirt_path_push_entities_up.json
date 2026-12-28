@@ -1,0 +1,8 @@
+{
+  "type": "minecraft:function",
+  "environment": "minecraft:default",
+  "structure": "minecraft:empty",
+  "function": "lodatium:farmland_and_dirt_path_push_entities_up",
+  "max_ticks": 20,
+  "setup_ticks": 0
+}
