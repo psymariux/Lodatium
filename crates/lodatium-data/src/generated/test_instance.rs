@@ -54,6 +54,9 @@ pub fn get_test_instance_json(path: &str) -> Option<&'static str> {
         "lodatium:block_tuning_and_invert" => Some(include_str!(
             "../../../../assets/tests/datapacks/lodatium-unit-test/data/lodatium/test_instance/block_tuning_and_invert.json"
         )),
+        "lodatium:boat_picks_up_mobs" => Some(include_str!(
+            "../../../../assets/tests/datapacks/lodatium-unit-test/data/lodatium/test_instance/boat_picks_up_mobs.json"
+        )),
         "lodatium:brewing_returns_glass_bottle_from_dragon_breath" => Some(include_str!(
             "../../../../assets/tests/datapacks/lodatium-unit-test/data/lodatium/test_instance/brewing_returns_glass_bottle_from_dragon_breath.json"
         )),
@@ -1057,6 +1060,7 @@ pub const fn all_test_instance_names() -> &'static [&'static str] {
         "lodatium:block_entity_replacement",
         "lodatium:block_entity_replacement_side_effects",
         "lodatium:block_tuning_and_invert",
+        "lodatium:boat_picks_up_mobs",
         "lodatium:brewing_returns_glass_bottle_from_dragon_breath",
         "lodatium:bubble_column_forms_under_existing_water",
         "lodatium:bubble_column_upward_and_downward",

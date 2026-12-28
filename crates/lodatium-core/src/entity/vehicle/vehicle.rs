@@ -1,6 +1,8 @@
 use crossbeam::atomic::AtomicCell;
+use std::sync::Arc;
 use std::sync::atomic::{AtomicBool, AtomicI32, Ordering};
 
+use crate::entity::living::is_allowed_by_team_rules;
 use crate::entity::player::Player;
 use crate::entity::vehicle::boat::BoatEntity;
 use crate::entity::vehicle::minecart::AbstractMinecart;
@@ -10,7 +12,10 @@ use crate::plugin::api::events::vehicle::{
     vehicle_create::VehicleCreateEvent, vehicle_entity_collision::VehicleEntityCollisionEvent,
     vehicle_move::VehicleMoveEvent,
 };
+use crate::world::World;
 use crate::world::game_event::GameEventContext;
+use crate::world::scoreboard::Team;
+use lodatium_data::entity::EntityPose;
 use lodatium_data::game_event::GameEvent;
 use lodatium_data::tracked_data;
 use lodatium_protocol::codec::var_int::VarInt;
@@ -33,6 +38,48 @@ pub fn mark_existing(entity: &dyn EntityBase) {
     if let Some(vehicle) = vehicle {
         vehicle.created.store(true, Ordering::Relaxed);
     }
+}
+
+/// Vanilla `EntitySelector.pushableBy`.
+pub(super) fn pushable_by(own_id: i32, own_team: Option<&Team>, other: &dyn EntityBase) -> bool {
+    other.get_entity().entity_id != own_id
+        && !other.is_spectator()
+        && other.is_pushable()
+        && is_allowed_by_team_rules(own_team, other.get_team().as_ref())
+}
+
+/// Vanilla `Entity.startRiding` (and `Mob.startRiding`) for what a vehicle picks up, `true`
+/// when it boarded.
+#[expect(
+    clippy::needless_pass_by_value,
+    reason = "callers pass the owned Arc from their entity query"
+)]
+pub(super) fn start_riding(entity: &Entity, world: &World, passenger: Arc<dyn EntityBase>) -> bool {
+    let rider = passenger.get_entity();
+    if rider.is_sneaking() || rider.riding_cooldown.load(Ordering::Relaxed) > 0 {
+        return false;
+    }
+    // Vanilla refuses a mount that would make a riding loop.
+    if entity.rides_through(rider.entity_id) {
+        return false;
+    }
+    let Some(vehicle) = world.get_entity_by_id(entity.entity_id) else {
+        return false;
+    };
+    // Plugins may cancel the mount, so the rest only follows a boarding.
+    if !entity.add_passenger(vehicle, passenger.clone()) {
+        return false;
+    }
+    rider.set_pose(EntityPose::Standing);
+    world.emit_game_event_with_context(
+        GameEvent::EntityMount.name(),
+        entity.pos.load(),
+        &GameEventContext::new(Some(passenger.as_ref()), None),
+    );
+    if passenger.get_mob().is_some() {
+        rider.drop_leash();
+    }
+    true
 }
 
 pub struct VehicleEntity {

@@ -1,11 +1,9 @@
 //! Vanilla `MinecartBehavior`: what the old and the experimental minecart movement share.
 
-use std::sync::Arc;
 use std::sync::atomic::Ordering;
 
 use lodatium_data::block_properties::{PoweredRailLikeProperties, RailShape};
-use lodatium_data::entity::{EntityPose, EntityType};
-use lodatium_data::game_event::GameEvent;
+use lodatium_data::entity::EntityType;
 use lodatium_data::tag::{self, Taggable};
 use lodatium_data::{Block, BlockStateId};
 use lodatium_protocol::java::server::play::SPlayerInput;
@@ -16,12 +14,9 @@ use lodatium_util::math::{cos, sin};
 use super::new_behavior::{self, NewMinecartBehavior};
 use super::{AbstractMinecart, MinecartKind, is_minecart};
 use crate::block::blocks::redstone::rails::rail_shape;
-use crate::entity::living::is_allowed_by_team_rules;
+use crate::entity::EntityBase;
 use crate::entity::player::Player;
-use crate::entity::{Entity, EntityBase};
 use crate::world::World;
-use crate::world::game_event::GameEventContext;
-use crate::world::scoreboard::Team;
 
 /// Vanilla `FeatureFlags.MINECART_IMPROVEMENTS`.
 const MINECART_IMPROVEMENTS: &str = "minecraft:minecart_improvements";
@@ -146,17 +141,8 @@ pub fn normalize(vector: Vector3<f64>) -> Vector3<f64> {
     }
 }
 
-/// Vanilla `EntitySelector.pushableBy`.
-pub(super) fn pushable_by(own_id: i32, own_team: Option<&Team>, other: &dyn EntityBase) -> bool {
-    other.get_entity().entity_id != own_id
-        && !other.is_spectator()
-        && other.is_pushable()
-        && is_allowed_by_team_rules(own_team, other.get_team().as_ref())
-}
-
 /// The entities a rideable cart picks up instead of pushing: boats too (MC-113871) and mobs
-/// without AI (MC-192836). [`pushable_by`] comes first and leaves out armor stands
-/// (MC-90923).
+/// without AI (MC-192836). `pushable_by` comes first and leaves out armor stands (MC-90923).
 pub(super) fn can_be_picked_up(other: &dyn EntityBase) -> bool {
     other.get_player().is_none()
         && other.get_entity().entity_type != &EntityType::IRON_GOLEM
@@ -247,44 +233,6 @@ impl AbstractMinecart {
             .unwrap_or_else(std::sync::PoisonError::into_inner);
         let intent = move_intent(passengers.first()?.get_player()?);
         (intent.length_squared() > 0.0).then_some(intent)
-    }
-
-    /// Vanilla `Entity.startRiding` (and `Mob.startRiding`) onto an empty cart, `true` when it
-    /// boarded.
-    #[expect(
-        clippy::needless_pass_by_value,
-        reason = "callers pass the owned Arc from their entity query"
-    )]
-    pub(super) fn start_riding(
-        entity: &Entity,
-        world: &World,
-        passenger: Arc<dyn EntityBase>,
-    ) -> bool {
-        let rider = passenger.get_entity();
-        if rider.is_sneaking() || rider.riding_cooldown.load(Ordering::Relaxed) > 0 {
-            return false;
-        }
-        // Vanilla refuses a mount that would make a riding loop.
-        if entity.rides_through(rider.entity_id) {
-            return false;
-        }
-        let Some(vehicle) = world.get_entity_by_id(entity.entity_id) else {
-            return false;
-        };
-        // Plugins may cancel the mount, so the rest only follows a boarding.
-        if !entity.add_passenger(vehicle, passenger.clone()) {
-            return false;
-        }
-        rider.set_pose(EntityPose::Standing);
-        world.emit_game_event_with_context(
-            GameEvent::EntityMount.name(),
-            entity.pos.load(),
-            &GameEventContext::new(Some(passenger.as_ref()), None),
-        );
-        if passenger.get_mob().is_some() {
-            rider.drop_leash();
-        }
-        true
     }
 
     /// Farthest the cart can move along one axis in its next tick, whatever pushes add to its
