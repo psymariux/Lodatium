@@ -92,6 +92,23 @@ pub struct ThrownItemEntity {
     pub gravity: f64,
 }
 
+/// Adds the shooter's known movement to a projectile, ignoring vertical motion while grounded.
+pub fn add_shooter_movement(projectile: &Entity, shooter: &Entity) {
+    let shooter_mov = shooter.known_movement();
+    let added = Vector3::new(
+        shooter_mov.x,
+        if shooter.on_ground.load(Ordering::Relaxed) {
+            0.0
+        } else {
+            shooter_mov.y
+        },
+        shooter_mov.z,
+    );
+    projectile
+        .velocity
+        .store(projectile.velocity.load().add(&added));
+}
+
 impl ThrownItemEntity {
     /// Starts at the shooter's eye.
     pub fn new(entity: Entity, owner: &Entity, gravity: f64) -> Self {
@@ -109,6 +126,19 @@ impl ThrownItemEntity {
             owner: owner::ProjectileOwner::new(Some(owner)),
             gravity,
         }
+    }
+
+    pub fn shoot_from_rotation(
+        &self,
+        shooter: &Entity,
+        pitch: f32,
+        yaw: f32,
+        roll: f32,
+        speed: f32,
+        divergence: f32,
+    ) {
+        self.set_velocity_from(pitch, yaw, roll, speed, divergence);
+        add_shooter_movement(&self.entity, shooter);
     }
 
     pub fn set_velocity_from(&self, pitch: f32, yaw: f32, roll: f32, speed: f32, divergence: f32) {
@@ -795,11 +825,13 @@ impl ProjectileHit {
 
 #[cfg(test)]
 mod tests {
+    use super::{Entity, ThrownItemEntity};
     use crate::entity::{ai::test_support, r#type::load_entity};
     use lodatium_data::entity::EntityType;
     use lodatium_nbt::compound::NbtCompound;
     use lodatium_nbt::tag::NbtTag;
     use lodatium_util::math::vector3::Vector3;
+    use std::sync::atomic::Ordering;
     use uuid::Uuid;
 
     fn item(id: &str, count: i32) -> NbtCompound {
@@ -931,6 +963,56 @@ mod tests {
         }
 
         assert!(out.is_empty(), "{}", out.join("\n"));
+        world.level.shutdown().await;
+        Ok(())
+    }
+
+    #[tokio::test]
+    async fn shoot_from_rotation_adds_shooter_movement() -> Result<(), Box<dyn std::error::Error>> {
+        let folder = tempfile::tempdir()?;
+        let world = test_support::world(&folder);
+
+        let shooter = Entity::new(
+            world.clone(),
+            Vector3::new(0.0, 64.0, 0.0),
+            &EntityType::PLAYER,
+        );
+        shooter.velocity.store(Vector3::new(0.2, 0.5, -0.1));
+
+        // Grounded: X and Z added, Y omitted.
+        shooter.on_ground.store(true, Ordering::Relaxed);
+        let grounded = ThrownItemEntity::new(
+            Entity::new(
+                world.clone(),
+                Vector3::new(0.0, 64.0, 0.0),
+                &EntityType::SNOWBALL,
+            ),
+            &shooter,
+            0.03,
+        );
+        grounded.shoot_from_rotation(&shooter, 0.0, 0.0, 0.0, 1.5, 0.0);
+        let v_ground = grounded.entity.velocity.load();
+        assert!((v_ground.x - 0.2).abs() < 1.0e-5);
+        assert!(v_ground.y.abs() < 1.0e-5);
+        assert!((v_ground.z - 1.4).abs() < 1.0e-5);
+
+        // Airborne: X, Y, and Z all added.
+        shooter.on_ground.store(false, Ordering::Relaxed);
+        let airborne = ThrownItemEntity::new(
+            Entity::new(
+                world.clone(),
+                Vector3::new(0.0, 64.0, 0.0),
+                &EntityType::SNOWBALL,
+            ),
+            &shooter,
+            0.03,
+        );
+        airborne.shoot_from_rotation(&shooter, 0.0, 0.0, 0.0, 1.5, 0.0);
+        let v_air = airborne.entity.velocity.load();
+        assert!((v_air.x - 0.2).abs() < 1.0e-5);
+        assert!((v_air.y - 0.5).abs() < 1.0e-5);
+        assert!((v_air.z - 1.4).abs() < 1.0e-5);
+
         world.level.shutdown().await;
         Ok(())
     }

@@ -168,9 +168,14 @@ impl ProjectileWeaponItem {
                         shooter,
                         projectile.copy_with_count(1),
                     );
-                rocket
-                    .entity
-                    .set_velocity_from(shot_pitch, shot_yaw, 0.0, power, uncertainty);
+                rocket.entity.shoot_from_rotation(
+                    shooter,
+                    shot_pitch,
+                    shot_yaw,
+                    0.0,
+                    power,
+                    uncertainty,
+                );
                 let rocket_arc: Arc<dyn EntityBase> = Arc::new(rocket);
                 world.spawn_entity(rocket_arc);
             } else {
@@ -182,7 +187,7 @@ impl ProjectileWeaponItem {
                     is_crit,
                     is_creative,
                 );
-                arrow.set_velocity_from_rotation(shot_pitch, shot_yaw, 0.0, power, uncertainty);
+                arrow.shoot_from_rotation(shooter, shot_pitch, shot_yaw, 0.0, power, uncertainty);
                 let arrow_arc: Arc<dyn EntityBase> = Arc::new(arrow);
                 world.spawn_entity(arrow_arc);
             }
