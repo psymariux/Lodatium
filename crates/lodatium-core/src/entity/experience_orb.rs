@@ -9,6 +9,7 @@ use lodatium_nbt::compound::NbtCompound;
 use lodatium_protocol::codec::var_int::VarInt;
 use lodatium_util::math::{
     boundingbox::BoundingBox,
+    position::BlockPos,
     vector3::{Axis, Vector3},
 };
 use rand::RngExt;
@@ -407,18 +408,36 @@ impl EntityBase for ExperienceOrbEntity {
 
         let mut velo = original_velo;
 
-        let no_physics = !self
-            .entity
-            .world
-            .load()
-            .is_space_empty(bounding_box.expand(-1.0e-7, -1.0e-7, -1.0e-7));
+        let world = self.entity.world.load();
+        let no_physics = !world.is_space_empty(bounding_box.expand(-1.0e-7, -1.0e-7, -1.0e-7));
         self.entity.no_physics.store(no_physics, Ordering::Relaxed);
-        // TODO: isSubmergedIn
-        if !no_physics {
+        if entity.is_submerged_in_water() {
+            velo.x *= 0.99;
+            velo.y = (velo.y + 5.0e-4).min(0.06);
+            velo.z *= 0.99;
+        } else if !no_physics && !entity.has_no_gravity() {
             velo.y -= self.get_gravity();
         }
 
+        let block_pos = BlockPos::floored_v(entity.pos.load());
+        if world.fluid_state_has_tag(&block_pos, &lodatium_data::tag::Fluid::MINECRAFT_LAVA) {
+            let mut rng = rand::rng();
+            velo = Vector3::new(
+                f64::from(rng.random::<f32>() - rng.random::<f32>()) * 0.2,
+                0.2,
+                f64::from(rng.random::<f32>() - rng.random::<f32>()) * 0.2,
+            );
+        }
+
         entity.velocity.store(velo);
+        if !world.is_space_empty(bounding_box) {
+            let pos = entity.pos.load();
+            entity.push_out_of_blocks(Vector3::new(
+                pos.x,
+                f64::midpoint(bounding_box.min.y, bounding_box.max.y),
+                pos.z,
+            ));
+        }
         if entity.tick_count.load(Ordering::Relaxed) % Self::ENTITY_SCAN_PERIOD == 1 {
             self.scan_for_merges();
         }
@@ -781,6 +800,85 @@ mod tests {
 
         server.shutdown().await;
         other_server.shutdown().await;
+        Ok(())
+    }
+
+    #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+    async fn orb_drifts_in_water_bounces_on_lava_and_exits_blocks() -> TestResult {
+        use lodatium_data::Block;
+        use lodatium_util::math::vector2::Vector2;
+        use lodatium_world::chunk::ChunkData;
+
+        let folder = tempfile::tempdir()?;
+        let server = test_support::server(&folder).await?;
+        let world =
+            server.get_world_from_dimension(&lodatium_data::dimension::Dimension::OVERWORLD);
+        let chunk = ChunkData::empty_sync(0, 0);
+        chunk.set_block_absolute_y(2, 64, 2, Block::WATER.default_state.id);
+        chunk.set_block_absolute_y(2, 65, 2, Block::WATER.default_state.id);
+        chunk.set_block_absolute_y(6, 64, 2, Block::LAVA.default_state.id);
+        chunk.set_block_absolute_y(10, 64, 2, Block::STONE.default_state.id);
+        chunk.set_block_absolute_y(10, 65, 2, Block::STONE.default_state.id);
+        chunk.set_block_absolute_y(9, 64, 2, Block::STONE.default_state.id);
+        chunk.set_block_absolute_y(10, 64, 1, Block::STONE.default_state.id);
+        chunk.set_block_absolute_y(10, 64, 3, Block::STONE.default_state.id);
+        world.level.loaded_chunks.insert(Vector2::new(0, 0), chunk);
+
+        let water_orb = load_orb(&world, &orb_nbt(1, 1, 0));
+        water_orb.get_entity().set_pos(Vector3::new(2.5, 64.2, 2.5));
+        water_orb
+            .get_entity()
+            .set_velocity(Vector3::new(0.1, 0.0, -0.1));
+        water_orb.tick(water_orb.as_ref(), &server);
+        let water_vel = water_orb.get_entity().velocity.load();
+        assert!(
+            water_vel.y > 0.0,
+            "expected upward drift, got {water_vel:?}"
+        );
+        assert!(
+            water_vel.x < 0.1 * 0.98,
+            "expected water drag, got {water_vel:?}"
+        );
+
+        let lava_orb = load_orb(&world, &orb_nbt(1, 1, 0));
+        lava_orb.get_entity().set_pos(Vector3::new(6.5, 64.2, 2.5));
+        lava_orb
+            .get_entity()
+            .set_velocity(Vector3::new(0.0, -0.5, 0.0));
+        lava_orb.tick(lava_orb.as_ref(), &server);
+        let lava_vel = lava_orb.get_entity().velocity.load();
+        assert!(lava_vel.y > 0.15, "expected lava bounce, got {lava_vel:?}");
+
+        let stuck_orb = load_orb(&world, &orb_nbt(1, 1, 0));
+        stuck_orb
+            .get_entity()
+            .set_pos(Vector3::new(10.85, 64.2, 2.5));
+        stuck_orb
+            .get_entity()
+            .set_velocity(Vector3::new(0.0, 0.0, 0.0));
+        stuck_orb.tick(stuck_orb.as_ref(), &server);
+        let stuck_vel = stuck_orb.get_entity().velocity.load();
+        assert!(
+            stuck_vel.x > 0.0,
+            "expected push toward +X open block, got {stuck_vel:?}"
+        );
+
+        server.shutdown().await;
+        Ok(())
+    }
+
+    #[tokio::test]
+    async fn spawn_single_keeps_experience_in_one_orb() -> TestResult {
+        let folder = tempfile::tempdir()?;
+        let world = test_support::world(&folder);
+        let position = Vector3::new(0.5, 64.0, 0.5);
+
+        ExperienceOrbEntity::spawn_single(&world, position, 5);
+        let single_orbs = orbs_near(&world);
+        assert_eq!(single_orbs.len(), 1);
+        assert_eq!(saved(single_orbs[0].as_ref()).get_short("Value"), Some(5));
+
+        world.level.shutdown().await;
         Ok(())
     }
 }
