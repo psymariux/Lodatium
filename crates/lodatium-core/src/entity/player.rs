@@ -364,6 +364,7 @@ impl BedrockPlayer<'_> {
         self.client_data().map(|d| d.graphics_mode)
     }
 }
+use crate::entity::attributes::{Modifier, ModifierOperation};
 use crate::net::bedrock::play::{
     bedrock_inventory_slot, bedrock_player_inventory_slot, send_bedrock_inventory_slot,
 };
@@ -3118,6 +3119,34 @@ impl Player {
         }
     }
 
+    /// Vanilla `ServerPlayer.updatePlayerAttributes`: a crouching player leaves the locator bar.
+    fn update_waypoint_crouch_modifier(&self) {
+        const ID: &str = "minecraft:waypoint_transmit_range_crouch";
+        let crouching = self.get_entity().pose.load() == EntityPose::Crouching;
+        let applied = self
+            .living_entity
+            .attributes
+            .read()
+            .unwrap_or_else(std::sync::PoisonError::into_inner)
+            .get(&Attributes::WAYPOINT_TRANSMIT_RANGE.id)
+            .is_some_and(|range| range.modifiers.iter().any(|modifier| modifier.id == ID));
+        if crouching == applied {
+            return;
+        }
+        self.living_entity
+            .update_attribute(&Attributes::WAYPOINT_TRANSMIT_RANGE, |range| {
+                if crouching {
+                    range.add_or_replace_modifier(Modifier {
+                        id: ID.to_string(),
+                        amount: -1.0,
+                        operation: ModifierOperation::MultiplyTotal,
+                    });
+                } else {
+                    range.remove_modifier(ID);
+                }
+            });
+    }
+
     pub fn update_player_pose(&self) {
         if !self.can_fit_pose(EntityPose::Swimming) {
             return;
@@ -4293,6 +4322,7 @@ impl Player {
         self.tick_fall_flying();
         // Vanilla updates pose in PlayerEntity#tick after super.tick().
         self.update_player_pose();
+        self.update_waypoint_crouch_modifier();
         self.retry_pending_kills();
         self.check_inventory_advancements();
         if self.tick_counter.load(Ordering::Relaxed) % 20 == 0 {
@@ -5771,6 +5801,7 @@ impl Player {
                 hidden_players.remove(&other_id);
             }
         }
+        world.waypoints.refresh_player(self);
         let Some(other) = other else {
             return;
         };
