@@ -7941,6 +7941,9 @@ impl Player {
             };
             speed *= fatigue_speed;
         }
+        speed *= self
+            .living_entity
+            .get_attribute_value(&Attributes::BLOCK_BREAK_SPEED) as f32;
         if self.living_entity.entity.is_submerged_in_water() {
             speed *= self
                 .living_entity
@@ -12341,5 +12344,68 @@ mod tests {
         write_last_death_location(&mut nbt, &"Not A Valid Dimension!".to_string(), &pos);
 
         assert_eq!(read_last_death_location(&nbt), None);
+    }
+
+    #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+    async fn block_break_speed_scales_mining_and_sneak_speed_tracks_swift_sneak()
+    -> Result<(), Box<dyn std::error::Error>> {
+        use crate::entity::ai::test_support::java_sound_recipient;
+        use crate::test_support::TestServer;
+        use lodatium_data::Block;
+        use lodatium_data::Enchantment;
+        use lodatium_data::attributes::Attributes;
+        use lodatium_data::data_component_impl::EquipmentSlot;
+        use lodatium_data::dimension::Dimension;
+        use lodatium_data::item::Item;
+        use lodatium_data::item_stack::ItemStack;
+        use lodatium_inventory::Inventory;
+        use std::sync::atomic::Ordering;
+
+        let server = TestServer::new();
+        let world = server.get_world_from_dimension(&Dimension::OVERWORLD);
+        let (player, _peer) = java_sound_recipient(&server, &world, "SpeedAttrTest")?;
+        player
+            .living_entity
+            .entity
+            .on_ground
+            .store(true, Ordering::Relaxed);
+
+        let base_speed = player.get_mining_speed(&Block::STONE);
+        player
+            .living_entity
+            .set_attribute_base(&Attributes::BLOCK_BREAK_SPEED, 0.5);
+        assert!((player.get_mining_speed(&Block::STONE) - base_speed * 0.5).abs() < 1.0e-5);
+        player
+            .living_entity
+            .set_attribute_base(&Attributes::BLOCK_BREAK_SPEED, 2.0);
+        assert!((player.get_mining_speed(&Block::STONE) - base_speed * 2.0).abs() < 1.0e-5);
+        player
+            .living_entity
+            .set_attribute_base(&Attributes::BLOCK_BREAK_SPEED, 0.0);
+        assert!(player.get_mining_speed(&Block::STONE).abs() < 1.0e-5);
+
+        assert!(
+            (player
+                .living_entity
+                .get_attribute_value(&Attributes::SNEAKING_SPEED)
+                - 0.3)
+                .abs()
+                < 1.0e-6
+        );
+        let mut leggings = ItemStack::new(1, &Item::DIAMOND_LEGGINGS);
+        leggings.enchant(&Enchantment::SWIFT_SNEAK, 3);
+        let legs_slot = player
+            .inventory
+            .equipment_slot_index(&EquipmentSlot::LEGS)
+            .ok_or("missing legs slot")?;
+        player.inventory.set_stack(legs_slot, leggings);
+        player.living_entity.report_equipment_changes(&player);
+        assert!(
+            player
+                .living_entity
+                .get_attribute_value(&Attributes::SNEAKING_SPEED)
+                > 0.3
+        );
+        Ok(())
     }
 }
