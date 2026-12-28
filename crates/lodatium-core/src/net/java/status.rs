@@ -52,7 +52,14 @@ impl PendingConnection {
 
         status_response.description = event.motd;
         status_response.favicon = event.favicon;
-        if let Some(players) = &mut status_response.players {
+        if server
+            .management_hub
+            .settings
+            .hide_online_players
+            .load(std::sync::atomic::Ordering::Relaxed)
+        {
+            status_response.players = None;
+        } else if let Some(players) = &mut status_response.players {
             players.max = event.max_players;
             players.online = event.num_players;
         } else {

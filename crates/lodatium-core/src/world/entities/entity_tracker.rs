@@ -719,7 +719,27 @@ impl TrackedEntity {
         })
     }
 
-    pub fn update_player(&self, player: &Arc<Player>, _world: &World) {
+    fn broadcast_range_percent(world: &World) -> u32 {
+        world.server.upgrade().map_or(100, |s| {
+            s.management_hub
+                .settings
+                .entity_broadcast_range
+                .load(Ordering::Relaxed)
+        })
+    }
+
+    fn scaled_visible_range_blocks(
+        effective_range: u32,
+        player_vd: i32,
+        broadcast_range_pct: u32,
+    ) -> f64 {
+        let scaled_blocks = ((i64::from(effective_range) * 16 * i64::from(broadcast_range_pct))
+            / 100)
+            .clamp(0, i64::from(i32::MAX)) as i32;
+        f64::from(scaled_blocks.min(player_vd * 16))
+    }
+
+    pub fn update_player(&self, player: &Arc<Player>, world: &World) {
         if player.get_entity().entity_id == self.entity_id {
             return;
         }
@@ -742,6 +762,7 @@ impl TrackedEntity {
             entity_chunk,
             entity_pos,
             self.get_effective_range(),
+            Self::broadcast_range_percent(world),
             true,
         );
     }
@@ -755,13 +776,15 @@ impl TrackedEntity {
         entity_chunk: Vector2<i32>,
         entity_pos: Vector3<f64>,
         effective_range: u32,
+        broadcast_range_pct: u32,
         chunk_changed: bool,
     ) {
         let dx = player_pos.x - entity_pos.x;
         let dz = player_pos.z - entity_pos.z;
         let dist_sq = dx.mul_add(dx, dz * dz);
 
-        let visible_range_blocks = f64::from((effective_range as i32).min(player_vd) * 16);
+        let visible_range_blocks =
+            Self::scaled_visible_range_blocks(effective_range, player_vd, broadcast_range_pct);
         let range_sq = visible_range_blocks * visible_range_blocks;
 
         if dist_sq <= range_sq && self.broadcast_to_player(player) {
@@ -797,10 +820,11 @@ impl TrackedEntity {
         self.remove_player(player);
     }
 
-    pub fn update_players(&self, players: &[Arc<Player>], _world: &World) {
+    pub fn update_players(&self, players: &[Arc<Player>], world: &World) {
         if players.is_empty() {
             return;
         }
+        let broadcast_range_pct = Self::broadcast_range_percent(world);
         let entity_chunk = self.entity.get_entity().chunk_pos.load();
         let mut lazy_state: Option<(Vector3<f64>, u32)> = None;
         for player in players {
@@ -831,6 +855,7 @@ impl TrackedEntity {
                 entity_chunk,
                 entity_pos,
                 effective_range,
+                broadcast_range_pct,
                 true,
             );
         }
@@ -844,6 +869,8 @@ impl TrackedEntity {
         if snapshots.is_empty() {
             return;
         }
+        let broadcast_range_pct =
+            Self::broadcast_range_percent(&self.entity.get_entity().world.load());
         let entity_chunk = self.entity.get_entity().chunk_pos.load();
         let mut lazy_state: Option<(Vector3<f64>, u32)> = None;
         for snap in snapshots {
@@ -870,6 +897,7 @@ impl TrackedEntity {
                 entity_chunk,
                 entity_pos,
                 effective_range,
+                broadcast_range_pct,
                 chunk_changed,
             );
         }
@@ -2919,5 +2947,21 @@ mod tests {
             ]
         );
         Ok(())
+    }
+
+    #[test]
+    fn scaled_visible_range_blocks_applies_broadcast_percentage_and_view_cap() {
+        assert!(
+            (TrackedEntity::scaled_visible_range_blocks(8, 10, 100) - 128.0).abs() < f64::EPSILON
+        );
+        assert!(
+            (TrackedEntity::scaled_visible_range_blocks(8, 10, 50) - 64.0).abs() < f64::EPSILON
+        );
+        assert!(
+            (TrackedEntity::scaled_visible_range_blocks(8, 3, 100) - 48.0).abs() < f64::EPSILON
+        );
+        assert!(
+            (TrackedEntity::scaled_visible_range_blocks(8, 10, 200) - 160.0).abs() < f64::EPSILON
+        );
     }
 }

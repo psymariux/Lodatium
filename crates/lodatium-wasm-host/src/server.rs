@@ -552,7 +552,11 @@ impl lodatium::plugin::server::HostServer for PluginHostState {
 
     fn is_whitelist_enforced(&mut self, _rep: Resource<Server>) -> wasmtime::Result<bool> {
         let server = self.require_server()?;
-        Ok(server.basic_config.enforce_whitelist)
+        Ok(server
+            .management_hub
+            .settings
+            .enforce_allowlist
+            .load(std::sync::atomic::Ordering::Relaxed))
     }
 
     fn get_op_permission_level(
@@ -1568,7 +1572,13 @@ impl lodatium::plugin::server::HostWhitelistManagerWithStore<PluginHostState>
             server
                 .white_list
                 .store(enabled, std::sync::atomic::Ordering::Relaxed);
-            if enabled && server.basic_config.enforce_whitelist {
+            if enabled
+                && server
+                    .management_hub
+                    .settings
+                    .enforce_allowlist
+                    .load(std::sync::atomic::Ordering::Relaxed)
+            {
                 let to_kick: Vec<_> = {
                     let whitelist = server.data.whitelist_config.read().unwrap();
                     server

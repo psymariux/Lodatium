@@ -44,7 +44,13 @@ const ERROR_REMOVE_FAILED: CommandErrorType<0> = CommandErrorType::new(
 pub fn kick_non_whitelisted_players(server: &Server) {
     let whitelist = server.data.whitelist_config.read().unwrap();
     let ops = server.data.operator_config.read().unwrap();
-    if server.basic_config.enforce_whitelist && server.white_list.load(Ordering::Relaxed) {
+    if server
+        .management_hub
+        .settings
+        .enforce_allowlist
+        .load(Ordering::Relaxed)
+        && server.white_list.load(Ordering::Relaxed)
+    {
         for player in server.get_all_players() {
             if ops.get_entry(&player.gameprofile.id).is_some()
                 || whitelist.is_whitelisted(&player.gameprofile)

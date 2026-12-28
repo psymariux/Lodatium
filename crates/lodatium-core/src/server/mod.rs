@@ -192,6 +192,8 @@ pub struct Server {
     pub aggregated_tick_times_nanos: AtomicI64,
     /// Total number of ticks processed by the server
     pub tick_count: AtomicI32,
+    /// Consecutive ticks observed while the server is empty
+    empty_ticks: AtomicI32,
     /// Owns the server-wide tick profiling session used by `/debug`.
     pub(crate) debug_profiler: debug_profiler::DebugProfiler,
     /// The metrics recording session driven by `/perf`
@@ -457,6 +459,7 @@ impl Server {
             tick_times_nanos: std::sync::Mutex::new([0; 100]),
             aggregated_tick_times_nanos: AtomicI64::new(0),
             tick_count: AtomicI32::new(0),
+            empty_ticks: AtomicI32::new(0),
             debug_profiler: debug_profiler::DebugProfiler::new(),
             perf_profiler: perf_profiler::PerfProfiler::default(),
             tasks: TaskTracker::new(),
@@ -2219,9 +2222,34 @@ impl Server {
         }
     }
 
+    fn should_pause_empty_tick(&self) -> bool {
+        let pause_seconds = self
+            .management_hub
+            .settings
+            .pause_when_empty_seconds
+            .load(Ordering::Relaxed);
+        if pause_seconds <= 0 || self.get_player_count() > 0 || self.game_test_driver.has_work(self)
+        {
+            self.empty_ticks.store(0, Ordering::Relaxed);
+            return false;
+        }
+        let threshold = pause_seconds.saturating_mul(20);
+        let ticks = self
+            .empty_ticks
+            .fetch_add(1, Ordering::Relaxed)
+            .saturating_add(1);
+        if ticks == threshold {
+            info!("Server empty for {pause_seconds} seconds, pausing");
+        }
+        ticks >= threshold
+    }
+
     /// Main server tick method. This now handles both player/network ticking (which always runs)
     /// and world/game logic ticking (which is affected by freeze state).
     pub fn tick(self: &Arc<Self>) {
+        if self.should_pause_empty_tick() {
+            return;
+        }
         self.simulation_pool.install(|| {
             // Do not flush mid-tick; `Flush` is `flushChannel`.
             let suspended = self.suspend_player_flushes();
@@ -2855,5 +2883,79 @@ mod tests {
             fs::remove_dir_all(&root).unwrap();
         }
         server.shutdown().await;
+    }
+
+    #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+    async fn management_settings_control_allowlist_status_and_empty_pause()
+    -> Result<(), Box<dyn std::error::Error>> {
+        use crate::command::commands::kick_non_whitelisted_players;
+        use crate::entity::ai::test_support;
+        use crate::net::{PacketRateLimiter, java::pending::PendingConnection};
+        use lodatium_protocol::java::packet_decoder::TCPNetworkDecoder;
+        use lodatium_protocol::ser::NetworkReadExt;
+
+        let folder = tempfile::tempdir()?;
+        let server = test_support::server(&folder).await?;
+        let world = server.get_world_from_dimension(&Dimension::OVERWORLD);
+
+        // pause_when_empty_seconds pauses world age after threshold and resumes when disabled.
+        server
+            .management_hub
+            .settings
+            .pause_when_empty_seconds
+            .store(1, Ordering::Relaxed);
+        let start_age = world.get_world_age();
+        for _ in 0..25 {
+            server.tick();
+        }
+        let paused_age = world.get_world_age();
+        assert_eq!(paused_age, start_age + 19);
+        server
+            .management_hub
+            .settings
+            .pause_when_empty_seconds
+            .store(0, Ordering::Relaxed);
+        server.tick();
+        assert_eq!(world.get_world_age(), paused_age + 1);
+
+        // hide_online_players omits the players field from the status response JSON.
+        for (hide, expect_players) in [(true, false), (false, true)] {
+            server
+                .management_hub
+                .settings
+                .hide_online_players
+                .store(hide, Ordering::Relaxed);
+            let (transport, peer) = tokio::io::duplex(65536);
+            let (read, write) = tokio::io::split(transport);
+            let mut pending = PendingConnection::from_transport(
+                Box::new(read),
+                Box::new(write),
+                "127.0.0.1:25565".parse()?,
+                0,
+                PacketRateLimiter::new(false, 0.0, 0.0),
+                Arc::downgrade(&server),
+            );
+            pending.handle_status_request(&server).await;
+            let mut decoder = TCPNetworkDecoder::new(tokio::io::BufReader::new(peer));
+            let packet = decoder.get_raw_packet().await?;
+            let mut payload = packet.payload.as_ref();
+            let json = payload.get_str()?;
+            let parsed: serde_json::Value = serde_json::from_str(&json)?;
+            assert_eq!(parsed.get("players").is_some(), expect_players);
+        }
+
+        // enforce_allowlist kicks non-whitelisted players at runtime even when basic_config is false.
+        let (player, _peer) = test_support::java_sound_recipient(&server, &world, "AllowlistTest")?;
+        server.white_list.store(true, Ordering::Relaxed);
+        server
+            .management_hub
+            .settings
+            .enforce_allowlist
+            .store(true, Ordering::Relaxed);
+        kick_non_whitelisted_players(&server);
+        assert!(player.client.closed());
+
+        server.shutdown().await;
+        Ok(())
     }
 }
