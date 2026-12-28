@@ -429,6 +429,9 @@ pub fn get_test_instance_json(path: &str) -> Option<&'static str> {
         "lodatium:mob_walks_through_open_door" => Some(include_str!(
             "../../../../assets/tests/datapacks/lodatium-unit-test/data/lodatium/test_instance/mob_walks_through_open_door.json"
         )),
+        "lodatium:nether_fungus_bonemeal" => Some(include_str!(
+            "../../../../assets/tests/datapacks/lodatium-unit-test/data/lodatium/test_instance/nether_fungus_bonemeal.json"
+        )),
         "lodatium:note_block_instrument_and_power" => Some(include_str!(
             "../../../../assets/tests/datapacks/lodatium-unit-test/data/lodatium/test_instance/note_block_instrument_and_power.json"
         )),
@@ -1182,6 +1185,7 @@ pub const fn all_test_instance_names() -> &'static [&'static str] {
         "lodatium:mining_infested_stone_releases_silverfish",
         "lodatium:mining_snow_layers_drops_loot",
         "lodatium:mob_walks_through_open_door",
+        "lodatium:nether_fungus_bonemeal",
         "lodatium:note_block_instrument_and_power",
         "lodatium:note_block_instruments_bone_iron_soul_pumpkin",
         "lodatium:note_block_instruments_clay_gold_wool_ice",

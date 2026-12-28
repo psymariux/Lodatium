@@ -18,6 +18,7 @@ mod doors_trapdoors_gates_variants;
 mod entities_and_ai;
 mod fluids_and_sponge;
 mod fox;
+mod fungus;
 mod furnace_smelting;
 mod ghast;
 mod goat;
@@ -101,6 +102,7 @@ pub fn ensure_builtin_test_functions_registered() {
     REGISTER_BUILTIN_TEST_FUNCTIONS.call_once(|| {
         register_test_function("lodatium:shrieker_preserves_placed_state", sculk_shrieker::test_shrieker_preserves_placed_state);
         register_test_function("lodatium:shrieker_vibration_and_duration", sculk_shrieker::test_shrieker_vibration_and_duration);
+        register_test_function("lodatium:nether_fungus_bonemeal", fungus::test_nether_fungus_bonemeal);
         register_test_function("lodatium:allay_interaction", allay_interaction::test_allay_interaction);
         register_test_function("lodatium:fox_eating_pickup_and_death_drop", fox::test_fox_eating_pickup_and_death_drop);
         register_test_function("lodatium:fox_berry_harvesting_and_bush_immunity", fox::test_fox_berry_harvesting_and_bush_immunity);
