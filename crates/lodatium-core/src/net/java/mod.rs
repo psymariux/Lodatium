@@ -1201,13 +1201,14 @@ impl JavaClient {
         self.close_token.is_cancelled()
     }
 
+    /// Returns the command the player typed, if the packet carries one. The caller runs it.
     #[expect(clippy::too_many_lines)]
     pub fn handle_play_packet(
         &self,
         player: &Arc<Player>,
         server: &Arc<Server>,
         packet: &RawPacket,
-    ) -> Result<(), Box<dyn LodatiumError>> {
+    ) -> Result<Option<String>, Box<dyn LodatiumError>> {
         // The multiversion plugin has converted older clients' packets to 26.3 by now.
         let version = CURRENT_MC_VERSION;
 
@@ -1223,7 +1224,7 @@ impl JavaClient {
             );
             event = server.plugin_manager.fire_blocking(server, event);
             if event.cancelled {
-                return Ok(());
+                return Ok(None);
             }
             event_payload = event.payload;
             (event.packet_id, &event_payload[..])
@@ -1250,45 +1251,25 @@ impl JavaClient {
             }
             id if id == SChatCommand::to_id(version) => {
                 let packet = SChatCommand::read(&mut payload, &version)?;
-                let cmd = packet.command.to_string();
-                let client_platform = player.client.clone();
-                let player_c = player.clone();
-                let server_c = server.clone();
-                // TODO: commands write the world off-tick, racing tick read-then-write, run them in the tick
-                server.spawn_task(async move {
-                    if let ClientPlatform::Java(client) = client_platform.as_ref() {
-                        let packet = SChatCommand { command: &cmd };
-                        client
-                            .handle_chat_command(&player_c, &server_c, &packet)
-                            .await;
-                    }
-                });
+                // A leading slash stays: `//wand` arrives as `/wand`, and the dispatcher decides
+                // whether the slash belongs to the name.
+                return Ok(Some(packet.command.to_string()));
             }
             id if id == SChatCommandSigned::to_id(version) => {
                 let mut signed_payload = payload;
-                let cmd =
+                let command =
                     if let Ok(signed) = SChatCommandSigned::read(&mut signed_payload, &version) {
-                        signed.command.to_string()
+                        signed.command
                     } else {
-                        SChatCommand::read(&mut payload, &version)?
-                            .command
-                            .to_string()
+                        SChatCommand::read(&mut payload, &version)?.command
                     };
-                let client_platform = player.client.clone();
-                let player_c = player.clone();
-                let server_c = server.clone();
-                // TODO: commands write the world off-tick, racing tick read-then-write; run them in the tick
-                server.spawn_task(async move {
-                    if let ClientPlatform::Java(client) = client_platform.as_ref() {
-                        let packet = SChatCommand { command: &cmd };
-                        client
-                            .handle_chat_command(&player_c, &server_c, &packet)
-                            .await;
-                    }
-                });
+                return Ok(Some(command.to_string()));
             }
             id if id == SChatMessage::to_id(version) => {
                 let packet = SChatMessage::read(&mut payload, &version)?;
+                if let Some(command) = packet.message.strip_prefix('/') {
+                    return Ok(Some(command.to_string()));
+                }
                 let msg = packet.message.to_string();
                 let signature = packet.signature.map(<[u8]>::to_vec);
                 let ack = packet.acknowledged.to_vec();
@@ -1721,7 +1702,7 @@ impl JavaClient {
                 warn!("Failed to handle player packet id {}", packet_id);
             }
         }
-        Ok(())
+        Ok(None)
     }
 }
 

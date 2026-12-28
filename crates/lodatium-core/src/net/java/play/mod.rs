@@ -22,7 +22,6 @@ use crate::net::PlayerConfig;
 use crate::net::java::JavaClient;
 use crate::plugin::player::changed_main_hand::PlayerChangedMainHandEvent;
 use crate::plugin::player::player_chat::PlayerChatEvent;
-use crate::plugin::player::player_command_preprocess::PlayerCommandPreprocessEvent;
 use crate::plugin::player::player_interact_entity_event::PlayerInteractEntityEvent;
 use crate::plugin::player::player_interact_event::{InteractAction, PlayerInteractEvent};
 use crate::plugin::player::player_interact_unknown_entity_event::PlayerInteractUnknownEntityEvent;
@@ -53,7 +52,7 @@ use lodatium_protocol::java::client::play::{
 };
 use lodatium_protocol::java::server::play::{
     Action, ActionType, CommandBlockMode, FLAG_HORIZONTAL_COLLISION, FLAG_ON_GROUND, SAttack,
-    SBundleItemSelected, SChangeGameMode, SChatCommand, SChatMessage, SChunkBatch, SClientCommand,
+    SBundleItemSelected, SChangeGameMode, SChatMessage, SChunkBatch, SClientCommand,
     SClientInformationPlay, SCommandSuggestion, SConfirmTeleport,
     SCookieResponse as SPCookieResponse, SEditBook, SInteract, SJigsawGenerate, SKeepAlive,
     SMoveVehicle, SPaddleBoat, SPickItemFromBlock, SPickItemFromEntity, SPlaceRecipe,
@@ -210,7 +209,6 @@ pub mod bundle_item_selected;
 pub mod change_difficulty;
 pub mod change_game_mode;
 pub mod chat_ack;
-pub mod chat_command;
 pub mod chat_message;
 pub mod chunk_batch;
 pub mod client_command;

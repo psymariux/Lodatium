@@ -1,6 +1,7 @@
 use crate::block::registry::BlockRegistry;
 use crate::command::commands::default_dispatcher;
 use crate::command::commands::defaultgamemode::DefaultGamemode;
+use crate::command::handle_player_command;
 use crate::data::VanillaData;
 use crate::data::datapack::DatapackManager;
 use crate::data::player_server::ServerPlayerData;
@@ -62,7 +63,11 @@ use std::net::IpAddr;
 use std::path::{Component, Path, PathBuf};
 use std::sync::Arc;
 use std::sync::atomic::{AtomicBool, AtomicI32, AtomicI64, AtomicU32};
-use std::{future::Future, sync::atomic::Ordering, time::Duration};
+use std::{
+    future::Future,
+    sync::atomic::Ordering,
+    time::{Duration, Instant},
+};
 use tokio::sync::OnceCell;
 use tokio::task::JoinHandle;
 use tokio_util::sync::CancellationToken;
@@ -89,6 +94,9 @@ pub use recipe::RecipeManager;
 pub use server_test_manager::{GameTestBatchReport, GameTestRetryOptions, GameTestRunRequest};
 
 use crate::data::advancement_data::AdvancementManager;
+
+/// How many queued packets one player gets handled per tick.
+const MAX_PACKETS_PER_TICK: usize = 64;
 
 /// Spawn options for a simulated player.
 #[derive(Clone, Copy, Debug)]
@@ -679,6 +687,11 @@ impl Server {
         F::Output: Send + 'static,
     {
         self.tasks.spawn_on(task, &self.runtime)
+    }
+
+    /// [`Self::spawn_task`] for work that blocks its thread.
+    pub(crate) fn spawn_blocking_task(&self, task: impl FnOnce() + Send + 'static) {
+        self.tasks.spawn_blocking_on(task, &self.runtime);
     }
 
     /// Finds the loaded dimension without falling back to the default world.
@@ -2225,6 +2238,7 @@ impl Server {
         self.simulation_pool.install(|| {
             // Do not flush mid-tick; `Flush` is `flushChannel`.
             let suspended = self.suspend_player_flushes();
+            self.process_packets();
             if self.tick_rate_manager.runs_game_elements() {
                 self.tick_worlds();
                 // Always run player and network ticking, even when game is frozen
@@ -2243,21 +2257,49 @@ impl Server {
         }
     }
 
+    /// Vanilla `processPacketsAndTick`: every queued packet goes before anything ticks. Players
+    /// are handled side by side up to their next command, then the commands run one at a time,
+    /// with no other packet and no world tick next to them.
+    fn process_packets(self: &Arc<Self>) {
+        let start = Instant::now();
+        self.worlds
+            .load()
+            .par_iter()
+            .for_each(|world| world.prepare_packets());
+        let mut players = Vec::new();
+        self.for_each_player(|player| players.push((player.clone(), MAX_PACKETS_PER_TICK)));
+        players
+            .par_iter()
+            .for_each(|(player, _)| player.send_block_change_ack());
+        while !players.is_empty() {
+            let commands: Vec<_> = players
+                .into_par_iter()
+                .filter_map(|(player, budget)| {
+                    let (command, left) = player.process_inbound_packets(budget)?;
+                    Some((player, command, left))
+                })
+                .collect();
+            players = commands
+                .into_iter()
+                .map(|(player, command, left)| {
+                    handle_player_command(self, &player, command);
+                    (player, left)
+                })
+                .collect();
+        }
+        let elapsed = start.elapsed();
+        if elapsed.as_millis() > 50 {
+            debug!("Slow packets and commands [{}ms]", elapsed.as_millis());
+        }
+    }
+
     /// Ticks essential server functions that must run even when the game is frozen.
-    /// This includes player ticking (network, keep-alives) and flushing world updates to clients.
+    /// This includes player ticking (keep-alives) and flushing world updates to clients.
     pub fn tick_players_and_network(self: &Arc<Self>) {
         let worlds = self.worlds.load();
 
         for world in worlds.iter() {
-            world.flush_block_updates();
-
             let players = world.players.load();
-            players.par_iter().for_each(|player| {
-                player.process_inbound_packets();
-            });
-            for player in world.players_in_credits.load().iter() {
-                player.process_inbound_packets();
-            }
             players.par_iter().for_each(|player| {
                 player.tick(self);
             });

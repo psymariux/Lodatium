@@ -9,8 +9,9 @@ use crate::block::entities::BlockEntity;
 use crate::block::entities::command_block::CommandBlockEntity;
 pub use crate::command::context::command_source::CommandSource;
 use crate::entity::EntityBase;
-use crate::entity::player::Player;
+use crate::entity::player::{Player, SpamType};
 use crate::plugin::api::events::server::unknown_command::UnknownCommandEvent;
+use crate::plugin::player::player_command_preprocess::PlayerCommandPreprocessEvent;
 use crate::server::Server;
 use crate::world::World;
 use lodatium_data::{
@@ -18,12 +19,14 @@ use lodatium_data::{
     block_properties::{BlockProperties, CommandBlockLikeProperties, Facing},
     dimension::Dimension,
 };
+use lodatium_macros::send_cancellable_blocking;
 use lodatium_util::math::vector2::Vector2;
 use lodatium_util::math::vector3::Vector3;
 use lodatium_util::permission::{PermissionDefault, PermissionLvl};
 use lodatium_util::text::TextComponent;
 use lodatium_util::text::color::{Color, NamedColor};
 use lodatium_util::translation::Locale;
+use tracing::info;
 
 pub use lodatium_command::*;
 
@@ -57,6 +60,54 @@ pub fn handle_command(server: &Arc<Server>, source: &CommandSource, input: &str)
         }
     }
     dispatcher.handle_command(source, input);
+}
+
+/// Runs a command typed by a player. Called from the tick, while nothing else ticks.
+pub fn handle_player_command(server: &Arc<Server>, player: &Arc<Player>, command: String) {
+    player.update_last_action_time();
+    if player.check_chat_spam(server, SpamType::Command) {
+        return;
+    }
+    send_cancellable_blocking! {{
+        server;
+        PlayerCommandPreprocessEvent {
+            player: player.clone(),
+            command,
+            cancelled: false
+        };
+
+        'after: {
+            let command = event.command;
+            let source = player.get_command_source(server);
+            if runs_off_tick(server, &command) {
+                let (server, command) = (server.clone(), command.clone());
+                server.clone().spawn_blocking_task(move || {
+                    handle_command(&server, &source, &command);
+                });
+            } else {
+                handle_command(server, &source, &command);
+            }
+
+            if server.advanced_config.commands.log_console {
+                info!(
+                    "Player ({}): executed command /{}",
+                    player.gameprofile.name,
+                    command
+                );
+            }
+        }
+    }}
+}
+
+/// `/locate` can search for seconds and only reads the world generator and the POIs. A plugin's
+/// handler may await anything, even what only the tick can bring about.
+fn runs_off_tick(server: &Server, input: &str) -> bool {
+    let dispatcher = server.command_dispatcher.load();
+    let line = input.strip_prefix('/').unwrap_or(input);
+    [input, line].iter().any(|line| {
+        let name = line.split_whitespace().next().unwrap_or("");
+        name.eq_ignore_ascii_case("locate") || dispatcher.is_plugin_command(name)
+    })
 }
 
 pub mod argument_builder;
