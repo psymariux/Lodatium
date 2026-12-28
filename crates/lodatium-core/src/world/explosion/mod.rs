@@ -14,7 +14,8 @@ use rustc_hash::FxHashSet;
 
 use crate::{
     block::{
-        ExplodeArgs, ExplosionRemoval, blocks::infested::InfestedBlock, finish_loot, roll_loot,
+        ExplodeArgs, ExplosionRemoval, blocks::infested::InfestedBlock, drop_block_experience,
+        finish_loot, roll_loot,
     },
     entity::{Entity, EntityBase, item::ItemEntity, projectile::is_redirectable, tnt::TNTEntity},
     world::loot::LootContextParameters,
@@ -746,89 +747,97 @@ impl<'a> Explosion<'a> {
                 blocks.len() as u32
             }
             BlockInteraction::Destroy | BlockInteraction::DestroyWithDecay => {
-                let decay_drops = self.block_interaction == BlockInteraction::DestroyWithDecay;
-                let base_params = LootContextParameters {
-                    explosion_radius: decay_drops.then_some(self.power),
-                    world_time: world.level_info.load().day_time as u64,
-                    is_raining: Some(world.is_raining()),
-                    is_thundering: Some(world.is_thundering()),
-                    // Vanilla `THIS_ENTITY` is the explosion's direct source.
-                    this_entity: self.source,
-                    ..Default::default()
-                };
-                let mut drops: Vec<(BlockPos, ItemStack)> = Vec::new();
-
-                for pos in &blocks {
-                    // Vanilla reads the live state: updates from earlier blocks may have broken or replaced this one.
-                    let (block, state) = world.get_block_and_state(pos);
-                    if state.is_air() {
-                        continue;
-                    }
-                    let lodatium_block = world.block_registry.get_lodatium_block(block.id);
-
-                    // TODO vanilla `onExplosionHit`: blocks drop XP (`spawnAfterBreak`) when the indirect source is a player.
-                    let drop_items =
-                        lodatium_block.is_none_or(|s| s.should_drop_items_on_explosion());
-                    if drop_items
-                        && !BeehiveBlock::evacuate_for_drop(world, pos, state.id, self.source, None)
-                    {
-                        continue;
-                    }
-                    let items = drop_items.then(|| {
-                        let params = LootContextParameters {
-                            block_state: Some(state),
-                            // Vanilla `ORIGIN` is `Vec3.atCenterOf(pos)`.
-                            position: Some(pos.to_centered_f64()),
-                            ..base_params.clone()
-                        };
-                        roll_loot(world, block, &params)
-                    });
-                    let infested = block.id.host_by_infested().is_some();
-                    let args = ExplodeArgs {
-                        world,
-                        block,
-                        position: pos,
-                        explosion: self,
-                    };
-                    let removal = lodatium_block.map_or(ExplosionRemoval::Default, |behavior| {
-                        behavior.remove_on_explosion(&args, state.id)
-                    });
-                    if matches!(removal, ExplosionRemoval::Skip) {
-                        continue;
-                    }
-                    if infested
-                        && world
-                            .remove_block_before_loot(pos, state.id, BlockFlags::NOTIFY_ALL)
-                            .is_none()
-                    {
-                        continue;
-                    }
-                    if let Some(items) = items {
-                        for stack in finish_loot(world, block, pos, None, items) {
-                            add_or_append_stack(&mut drops, stack, *pos);
-                        }
-                    }
-                    if infested {
-                        if drop_items {
-                            InfestedBlock::spawn_after_break(world, pos, ItemStack::EMPTY);
-                        }
-                    } else if matches!(removal, ExplosionRemoval::Default) {
-                        world.set_block_state(pos, BlockStateId::AIR, BlockFlags::NOTIFY_ALL);
-                    }
-                    world.close_container_screens_at(pos);
-
-                    if let Some(lodatium_block) = lodatium_block {
-                        lodatium_block.explode(args);
-                    }
-                }
-                for (pos, stack) in drops {
-                    world.drop_stack(&pos, stack);
-                }
+                self.destroy_blocks(world, &blocks);
                 // TODO: fire
                 blocks.len() as u32
             }
         };
         Some(count)
+    }
+
+    fn destroy_blocks(&self, world: &Arc<World>, blocks: &[BlockPos]) {
+        let decay_drops = self.block_interaction == BlockInteraction::DestroyWithDecay;
+        let base_params = LootContextParameters {
+            explosion_radius: decay_drops.then_some(self.power),
+            world_time: world.level_info.load().day_time as u64,
+            is_raining: Some(world.is_raining()),
+            is_thundering: Some(world.is_thundering()),
+            // Vanilla `THIS_ENTITY` is the explosion's direct source.
+            this_entity: self.source,
+            ..Default::default()
+        };
+        let mut drops: Vec<(BlockPos, ItemStack)> = Vec::new();
+        let player_drops_xp = world.level_info.load().game_rules.block_drops
+            && self
+                .indirect_source()
+                .is_some_and(|entity| entity.get_player().is_some());
+
+        for pos in blocks {
+            // Vanilla reads the live state: updates from earlier blocks may have broken or replaced this one.
+            let (block, state) = world.get_block_and_state(pos);
+            if state.is_air() {
+                continue;
+            }
+            let lodatium_block = world.block_registry.get_lodatium_block(block.id);
+            let drop_items = lodatium_block.is_none_or(|s| s.should_drop_items_on_explosion());
+            if drop_items
+                && !BeehiveBlock::evacuate_for_drop(world, pos, state.id, self.source, None)
+            {
+                continue;
+            }
+            let items = drop_items.then(|| {
+                let params = LootContextParameters {
+                    block_state: Some(state),
+                    // Vanilla `ORIGIN` is `Vec3.atCenterOf(pos)`.
+                    position: Some(pos.to_centered_f64()),
+                    ..base_params.clone()
+                };
+                roll_loot(world, block, &params)
+            });
+            let infested = block.id.host_by_infested().is_some();
+            let args = ExplodeArgs {
+                world,
+                block,
+                position: pos,
+                explosion: self,
+            };
+            let removal = lodatium_block.map_or(ExplosionRemoval::Default, |behavior| {
+                behavior.remove_on_explosion(&args, state.id)
+            });
+            if matches!(removal, ExplosionRemoval::Skip) {
+                continue;
+            }
+            if infested
+                && world
+                    .remove_block_before_loot(pos, state.id, BlockFlags::NOTIFY_ALL)
+                    .is_none()
+            {
+                continue;
+            }
+            if let Some(items) = items {
+                for stack in finish_loot(world, block, pos, None, items) {
+                    add_or_append_stack(&mut drops, stack, *pos);
+                }
+            }
+            if drop_items && player_drops_xp && !infested && block != &Block::SPAWNER {
+                drop_block_experience(world, block, pos, pos.to_centered_f64());
+            }
+            if infested {
+                if drop_items {
+                    InfestedBlock::spawn_after_break(world, pos, ItemStack::EMPTY);
+                }
+            } else if matches!(removal, ExplosionRemoval::Default) {
+                world.set_block_state(pos, BlockStateId::AIR, BlockFlags::NOTIFY_ALL);
+            }
+            world.close_container_screens_at(pos);
+
+            if let Some(lodatium_block) = lodatium_block {
+                lodatium_block.explode(args);
+            }
+        }
+        for (pos, stack) in drops {
+            world.drop_stack(&pos, stack);
+        }
     }
 }
 
