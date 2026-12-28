@@ -7,6 +7,7 @@ use std::borrow::Cow;
 
 use lodatium_nbt::compound::NbtCompound;
 
+pub mod advancements;
 pub mod file_fixes;
 mod fixes;
 pub mod structure_blocks;

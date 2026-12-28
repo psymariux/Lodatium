@@ -1,5 +1,6 @@
 use super::{AdvancementDataError, AdvancementProgress, CriterionProgress};
 use lodatium_data::game_version::WORLD_VERSION;
+use lodatium_datafix::{MINIMUM_FIXABLE_DATA_VERSION, advancements::renamed_id};
 use lodatium_util::identifier::Identifier;
 use serde::{Deserialize, Deserializer, Serialize, Serializer};
 use std::{
@@ -75,10 +76,18 @@ pub(super) fn decode(bytes: &[u8]) -> Result<BTreeMap<Identifier, Progress>, Adv
         serde_json::from_slice(bytes).map_err(AdvancementDataError::Json)?;
     if json.get("DataVersion").is_some() {
         let file: VanillaFile = serde_json::from_value(json).map_err(AdvancementDataError::Json)?;
-        if file.data_version != WORLD_VERSION {
-            return Err(AdvancementDataError::Version(file.data_version));
+        let version = file.data_version;
+        if !(MINIMUM_FIXABLE_DATA_VERSION..=WORLD_VERSION).contains(&version) {
+            return Err(AdvancementDataError::Version(version));
         }
-        return Ok(file.progress);
+        return Ok(file
+            .progress
+            .into_iter()
+            .map(|(id, progress)| {
+                let id = renamed_id(&id.to_string(), version).map_or(id, Identifier::parse_static);
+                (id, progress)
+            })
+            .collect());
     }
 
     let legacy: BTreeMap<Identifier, AdvancementProgress> =
