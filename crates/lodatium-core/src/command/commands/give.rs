@@ -1,3 +1,4 @@
+use lodatium_data::sound::{Sound, SoundCategory};
 use lodatium_util::PermissionLvl;
 use lodatium_util::permission::{Permission, PermissionDefault, PermissionRegistry};
 use lodatium_util::text::TextComponent;
@@ -40,6 +41,17 @@ impl CommandExecutor for GiveExecutor {
                 let mut stack = parsed_stack.clone();
                 stack.item_count = take as u8;
                 target.inventory().insert_stack_anywhere(&mut stack);
+                if stack.item_count < take as u8 {
+                    let pitch =
+                        (rand::random::<f32>() - rand::random::<f32>()).mul_add(0.7, 1.0) * 2.0;
+                    target.world().play_sound_fine(
+                        Sound::EntityItemPickup,
+                        SoundCategory::Players,
+                        &target.position(),
+                        0.2,
+                        pitch,
+                    );
+                }
                 if !stack.is_empty() {
                     target.drop_item(stack);
                 }
