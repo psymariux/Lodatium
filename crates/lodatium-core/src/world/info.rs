@@ -165,9 +165,9 @@ impl World {
             }
         }
         let mut new_info = (**self.level_info.load()).clone();
-        match (new_info.game_rules.get_mut(rule), value) {
-            (GameRuleValue::Int(target), GameRuleValue::Int(val)) => *target = val,
-            (GameRuleValue::Bool(target), GameRuleValue::Bool(val)) => *target = val,
+        match (new_info.game_rules.get_mut(rule), &value) {
+            (GameRuleValue::Int(target), GameRuleValue::Int(val)) => *target = *val,
+            (GameRuleValue::Bool(target), GameRuleValue::Bool(val)) => *target = *val,
             _ => return false,
         }
         self.level_info.store(Arc::new(new_info));
@@ -178,6 +178,16 @@ impl World {
                 .unwrap_or_else(std::sync::PoisonError::into_inner)
                 .clone();
             level_time.send_time(self);
+        } else if *rule == GameRule::LimitedCrafting
+            && let GameRuleValue::Bool(enabled) = value
+        {
+            let packet = lodatium_protocol::java::client::play::CGameEvent::new(
+                lodatium_protocol::java::client::play::GameEvent::LimitedCrafting,
+                if enabled { 1.0 } else { 0.0 },
+            );
+            for player in self.players.load().iter() {
+                player.try_send_client_packet(&packet);
+            }
         }
         true
     }

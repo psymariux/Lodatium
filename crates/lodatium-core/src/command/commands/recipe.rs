@@ -8,14 +8,12 @@ use crate::command::node::{CommandExecutor, CommandExecutorResult};
 use crate::command::suggestion::provider::{SuggestionProvider, SuggestionProviderResult};
 use crate::command::suggestion::suggestions::SuggestionsBuilder;
 use crate::entity::EntityBase;
-use lodatium_data::recipes::{
-    CookingRecipeType, CraftingRecipeTypes, RECIPES_COOKING, RECIPES_CRAFTING, RECIPES_CRAFTING_IDS,
-};
 use lodatium_data::translation;
-use lodatium_inventory::crafting::recipe_provider::RecipeProvider;
 use lodatium_protocol::codec::recipe::DynamicRecipe;
 use lodatium_protocol::codec::var_int::VarInt;
-use lodatium_protocol::java::client::play::{CRecipeBookAdd, CRecipeBookRemove};
+use lodatium_protocol::java::client::play::{
+    CRecipeBookAdd, CRecipeBookAddFiltered, CRecipeBookRemove,
+};
 use lodatium_util::PermissionLvl;
 use lodatium_util::identifier::Identifier;
 use lodatium_util::permission::{Permission, PermissionDefault, PermissionRegistry};
@@ -77,30 +75,62 @@ impl CommandExecutor for RecipeGiveExecutor {
         })?;
 
         let all_recipes = server.recipe_manager.get_dynamic_recipes_internal();
+        let all_displayable_ids =
+            crate::net::java::recipe_helper::all_displayable_recipe_ids(server);
 
         let is_all = recipe_str == "*";
-        let matching_recipes = if is_all {
-            all_recipes
+        let target_norm = crate::entity::player::recipe_book::normalize_recipe_id(&recipe_str);
+        let matched_ids: Vec<String> = if is_all {
+            all_displayable_ids
         } else {
-            all_recipes
-                .iter()
-                .filter(|r| {
+            let mut ids = Vec::new();
+            if all_displayable_ids.iter().any(|id| id == &target_norm) {
+                ids.push(target_norm);
+            } else {
+                for r in &all_recipes {
                     let id = get_recipe_id(r);
-                    id == recipe_str || id.strip_prefix("minecraft:").unwrap_or(&id) == recipe_str
-                })
-                .cloned()
-                .collect::<Vec<_>>()
+                    if !id.is_empty()
+                        && crate::entity::player::recipe_book::normalize_recipe_id(&id)
+                            == target_norm
+                    {
+                        ids.push(target_norm);
+                        break;
+                    }
+                }
+            }
+            ids
         };
 
-        if !is_all && matching_recipes.is_empty() {
+        if !is_all && matched_ids.is_empty() {
             return Err(ERROR_RECIPE_NOT_FOUND
                 .create_without_context(TextComponent::text(recipe_str.clone())));
         }
 
-        let recipe_count = matching_recipes.len();
-        let packet = CRecipeBookAdd::new(false, &matching_recipes);
-        for player in &targets {
-            player.try_send_client_packet(&packet);
+        let recipe_count = matched_ids.len();
+        if is_all {
+            let packet = CRecipeBookAdd::new(false, &all_recipes);
+            for player in &targets {
+                player
+                    .recipe_book
+                    .lock()
+                    .unwrap_or_else(std::sync::PoisonError::into_inner)
+                    .award_recipes(&matched_ids);
+                player.try_send_client_packet(&packet);
+            }
+        } else {
+            for player in &targets {
+                let added: std::collections::HashSet<String> = player
+                    .recipe_book
+                    .lock()
+                    .unwrap_or_else(std::sync::PoisonError::into_inner)
+                    .award_recipes(&matched_ids)
+                    .into_iter()
+                    .collect();
+                if !added.is_empty() {
+                    let packet = CRecipeBookAddFiltered::new(false, &all_recipes, &added, &added);
+                    player.try_send_client_packet(&packet);
+                }
+            }
         }
 
         let recipe_count_str = recipe_count.to_string();
@@ -147,58 +177,19 @@ impl CommandExecutor for RecipeTakeExecutor {
             ERROR_RECIPE_NOT_FOUND.create_without_context(TextComponent::text(recipe_str.clone()))
         })?;
 
-        let all_recipes = server.recipe_manager.get_dynamic_recipes_internal();
-
-        let crafting_display_count = RECIPES_CRAFTING
-            .iter()
-            .zip(RECIPES_CRAFTING_IDS.iter())
-            .filter(|(r, id)| {
-                !server.recipe_manager.is_vanilla_recipe_suppressed(id)
-                    && !matches!(
-                        r,
-                        CraftingRecipeTypes::CraftingSpecial(_)
-                            | CraftingRecipeTypes::CraftingDecoratedPot { .. }
-                    )
-            })
-            .count();
-        let cooking_display_count = RECIPES_COOKING
-            .iter()
-            .filter(|r| {
-                let id = match r {
-                    CookingRecipeType::Smelting(c)
-                    | CookingRecipeType::Blasting(c)
-                    | CookingRecipeType::Smoking(c)
-                    | CookingRecipeType::CampfireCooking(c) => c.recipe_id,
-                };
-                !server.recipe_manager.is_vanilla_recipe_suppressed(id)
-            })
-            .count();
-
-        let dynamic_recipe_offset = crafting_display_count + cooking_display_count;
-
-        let displayable_recipes: Vec<_> = all_recipes
-            .iter()
-            .filter(|r| matches!(r, DynamicRecipe::Crafting(_) | DynamicRecipe::Cooking(_)))
-            .collect();
-
+        let all_displayable_ids =
+            crate::net::java::recipe_helper::all_displayable_recipe_ids(server);
         let is_all = recipe_str == "*";
+        let target_norm = crate::entity::player::recipe_book::normalize_recipe_id(&recipe_str);
 
         let recipe_ids_to_remove: Vec<VarInt> = if is_all {
-            (0..(dynamic_recipe_offset + displayable_recipes.len()))
+            (0..all_displayable_ids.len())
                 .map(|id| VarInt(id as i32))
                 .collect()
         } else {
-            displayable_recipes
-                .iter()
-                .enumerate()
-                .filter_map(|(idx, r)| {
-                    let id = get_recipe_id(r);
-                    let is_match = id == recipe_str
-                        || id.strip_prefix("minecraft:").unwrap_or(&id) == recipe_str;
-
-                    is_match.then_some(VarInt((dynamic_recipe_offset + idx) as i32))
-                })
-                .collect()
+            crate::net::java::recipe_helper::display_id_for_recipe_id(server, &target_norm)
+                .map(|id| vec![VarInt(id as i32)])
+                .unwrap_or_default()
         };
 
         if recipe_ids_to_remove.is_empty() {
@@ -209,7 +200,23 @@ impl CommandExecutor for RecipeTakeExecutor {
         let taken_count = recipe_ids_to_remove.len();
 
         let packet = CRecipeBookRemove::new(&recipe_ids_to_remove);
+        let removed_ids: Vec<String> = if is_all {
+            Vec::new()
+        } else {
+            vec![target_norm]
+        };
         for player in &targets {
+            {
+                let mut book = player
+                    .recipe_book
+                    .lock()
+                    .unwrap_or_else(std::sync::PoisonError::into_inner);
+                if is_all {
+                    book.clear_recipes();
+                } else {
+                    book.revoke_recipes(&removed_ids);
+                }
+            }
             player.try_send_client_packet(&packet);
         }
 

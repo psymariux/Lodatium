@@ -1204,10 +1204,20 @@ impl Server {
                         }
                     }
 
-                    let add_packet = lodatium_protocol::java::client::play::CRecipeBookAdd::new(
-                        true,
-                        &dynamic_recipes,
-                    );
+                    let (known_ids, highlight_ids) = {
+                        let book = player
+                            .recipe_book
+                            .lock()
+                            .unwrap_or_else(std::sync::PoisonError::into_inner);
+                        (book.known.clone(), book.highlight.clone())
+                    };
+                    let add_packet =
+                        lodatium_protocol::java::client::play::CRecipeBookAddFiltered::new(
+                            true,
+                            &dynamic_recipes,
+                            &known_ids,
+                            &highlight_ids,
+                        );
                     if let Ok(data) = java_client.serialize_packet(&add_packet) {
                         java_client.try_enqueue_packet(data);
                     }

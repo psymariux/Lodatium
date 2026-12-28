@@ -8,7 +8,7 @@ use lodatium_data::statistic::StatisticCategory;
 use lodatium_inventory::player::player_inventory::PlayerInventory;
 use lodatium_nbt::tag::NbtTag;
 use lodatium_protocol::codec::recipe::DynamicRecipe;
-use lodatium_protocol::java::client::play::CRecipeBookAdd;
+use lodatium_protocol::java::client::play::CRecipeBookAddFiltered;
 use lodatium_util::Hand;
 
 pub struct KnowledgeBookItem;
@@ -99,8 +99,21 @@ impl ItemBehaviour for KnowledgeBookItem {
             }
         }
 
-        let packet = CRecipeBookAdd::new(false, &matching_recipes);
-        player.try_send_client_packet(&packet);
+        let matched_ids: Vec<String> = matching_recipes
+            .iter()
+            .map(|r| dynamic_recipe_id(r).to_owned())
+            .collect();
+        let added: std::collections::HashSet<String> = player
+            .recipe_book
+            .lock()
+            .unwrap_or_else(std::sync::PoisonError::into_inner)
+            .award_recipes(&matched_ids)
+            .into_iter()
+            .collect();
+        if !added.is_empty() {
+            let packet = CRecipeBookAddFiltered::new(false, &matching_recipes, &added, &added);
+            player.try_send_client_packet(&packet);
+        }
         player.increment_stat(
             StatisticCategory::Used,
             i32::from(Item::KNOWLEDGE_BOOK.id),

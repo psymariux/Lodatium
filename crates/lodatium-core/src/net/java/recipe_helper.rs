@@ -1,6 +1,7 @@
 use lodatium_data::item::Item;
 use lodatium_data::item_stack::ItemStack;
 use lodatium_data::recipes::RecipeIngredientTypes;
+use lodatium_inventory::crafting::recipe_provider::RecipeProvider;
 use lodatium_inventory::player::player_inventory::PlayerInventory;
 use lodatium_protocol::codec::recipe::OwnedRecipeIngredient;
 
@@ -99,4 +100,165 @@ pub fn compute_biggest_craftable(
         return amount as u8;
     }
     0
+}
+
+/// Returns every displayable recipe ID in the exact order used by `CRecipeBookAdd`.
+#[must_use]
+pub(crate) fn all_displayable_recipe_ids(server: &crate::server::Server) -> Vec<String> {
+    use crate::server::recipe::DynamicRecipe;
+    use lodatium_data::recipes::{
+        CookingRecipeType, CraftingRecipeTypes, RECIPES_COOKING, RECIPES_CRAFTING,
+        RECIPES_CRAFTING_IDS,
+    };
+
+    let mut ids = Vec::new();
+    for (recipe, id) in RECIPES_CRAFTING.iter().zip(RECIPES_CRAFTING_IDS.iter()) {
+        if !server.recipe_manager.is_vanilla_recipe_suppressed(id)
+            && !matches!(
+                recipe,
+                CraftingRecipeTypes::CraftingSpecial(_)
+                    | CraftingRecipeTypes::CraftingDecoratedPot { .. }
+            )
+        {
+            ids.push(crate::entity::player::recipe_book::normalize_recipe_id(id));
+        }
+    }
+    for recipe in RECIPES_COOKING {
+        let id = match recipe {
+            CookingRecipeType::Smelting(c)
+            | CookingRecipeType::Blasting(c)
+            | CookingRecipeType::Smoking(c)
+            | CookingRecipeType::CampfireCooking(c) => c.recipe_id,
+        };
+        if !server.recipe_manager.is_vanilla_recipe_suppressed(id) {
+            ids.push(crate::entity::player::recipe_book::normalize_recipe_id(id));
+        }
+    }
+    for recipe in server.recipe_manager.get_dynamic_recipes() {
+        if matches!(
+            recipe,
+            DynamicRecipe::Crafting(_) | DynamicRecipe::Cooking(_)
+        ) && let Some(id) = recipe.recipe_id()
+        {
+            ids.push(crate::entity::player::recipe_book::normalize_recipe_id(id));
+        }
+    }
+    ids
+}
+
+/// Resolves a client recipe book `display_id` to its normalized recipe ID.
+#[must_use]
+pub(crate) fn recipe_id_for_display_id(
+    server: &crate::server::Server,
+    target_id: usize,
+) -> Option<String> {
+    use crate::server::recipe::DynamicRecipe;
+    use lodatium_data::recipes::{
+        CookingRecipeType, CraftingRecipeTypes, RECIPES_COOKING, RECIPES_CRAFTING,
+        RECIPES_CRAFTING_IDS,
+    };
+
+    let mut index = 0usize;
+    for (recipe, id) in RECIPES_CRAFTING.iter().zip(RECIPES_CRAFTING_IDS.iter()) {
+        if !server.recipe_manager.is_vanilla_recipe_suppressed(id)
+            && !matches!(
+                recipe,
+                CraftingRecipeTypes::CraftingSpecial(_)
+                    | CraftingRecipeTypes::CraftingDecoratedPot { .. }
+            )
+        {
+            if index == target_id {
+                return Some(crate::entity::player::recipe_book::normalize_recipe_id(id));
+            }
+            index += 1;
+        }
+    }
+    for recipe in RECIPES_COOKING {
+        let id = match recipe {
+            CookingRecipeType::Smelting(c)
+            | CookingRecipeType::Blasting(c)
+            | CookingRecipeType::Smoking(c)
+            | CookingRecipeType::CampfireCooking(c) => c.recipe_id,
+        };
+        if !server.recipe_manager.is_vanilla_recipe_suppressed(id) {
+            if index == target_id {
+                return Some(crate::entity::player::recipe_book::normalize_recipe_id(id));
+            }
+            index += 1;
+        }
+    }
+    for recipe in server.recipe_manager.get_dynamic_recipes() {
+        if matches!(
+            recipe,
+            DynamicRecipe::Crafting(_) | DynamicRecipe::Cooking(_)
+        ) {
+            if index == target_id {
+                return recipe
+                    .recipe_id()
+                    .map(crate::entity::player::recipe_book::normalize_recipe_id);
+            }
+            index += 1;
+        }
+    }
+    None
+}
+
+/// Resolves a normalized or bare recipe ID to its client recipe book `display_id`.
+#[must_use]
+pub(crate) fn display_id_for_recipe_id(
+    server: &crate::server::Server,
+    target_id: &str,
+) -> Option<usize> {
+    use crate::entity::player::recipe_book::normalize_recipe_id;
+    use crate::server::recipe::DynamicRecipe;
+    use lodatium_data::recipes::{
+        CookingRecipeType, CraftingRecipeTypes, RECIPES_COOKING, RECIPES_CRAFTING,
+        RECIPES_CRAFTING_IDS,
+    };
+
+    let target = normalize_recipe_id(target_id);
+    let mut index = 0usize;
+    for (recipe, id) in RECIPES_CRAFTING.iter().zip(RECIPES_CRAFTING_IDS.iter()) {
+        if !server.recipe_manager.is_vanilla_recipe_suppressed(id)
+            && !matches!(
+                recipe,
+                CraftingRecipeTypes::CraftingSpecial(_)
+                    | CraftingRecipeTypes::CraftingDecoratedPot { .. }
+            )
+        {
+            if normalize_recipe_id(id) == target {
+                return Some(index);
+            }
+            index += 1;
+        }
+    }
+    for recipe in RECIPES_COOKING {
+        let id = match recipe {
+            CookingRecipeType::Smelting(c)
+            | CookingRecipeType::Blasting(c)
+            | CookingRecipeType::Smoking(c)
+            | CookingRecipeType::CampfireCooking(c) => c.recipe_id,
+        };
+        if !server.recipe_manager.is_vanilla_recipe_suppressed(id) {
+            if normalize_recipe_id(id) == target {
+                return Some(index);
+            }
+            index += 1;
+        }
+    }
+    for recipe in server.recipe_manager.get_dynamic_recipes() {
+        if matches!(
+            recipe,
+            DynamicRecipe::Crafting(_) | DynamicRecipe::Cooking(_)
+        ) {
+            if recipe
+                .recipe_id()
+                .is_some_and(|id| normalize_recipe_id(id) == target)
+            {
+                return Some(index);
+            }
+            index += 1;
+        }
+    }
+    None
 }
