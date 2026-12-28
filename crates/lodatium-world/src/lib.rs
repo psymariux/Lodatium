@@ -52,6 +52,18 @@ macro_rules! global_path {
     }};
 }
 
+/// Vanilla's extracted datapack. The Android test runner copies `assets` beside the test binary.
+#[cfg(test)]
+pub(crate) fn vanilla_datapack_dir() -> std::path::PathBuf {
+    std::env::current_exe()
+        .map(|exe| exe.with_file_name("assets").join("datapack"))
+        .ok()
+        .filter(|path| path.is_dir())
+        .unwrap_or_else(|| {
+            std::path::Path::new(env!("CARGO_MANIFEST_DIR")).join("../../assets/datapack")
+        })
+}
+
 // TODO: is there a way to do in-file benches?
 pub use generation::{
     GlobalRandomConfig, noise::router::proto_noise_router::ProtoNoiseRouters,

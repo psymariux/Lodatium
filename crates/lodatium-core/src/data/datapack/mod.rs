@@ -3595,6 +3595,18 @@ fn load_recipes_from_dir(
 ) {
     load_recipes_recursive(namespace, dir, dir, all_recipes, count);
 }
+/// Vanilla's extracted datapack. The Android test runner copies `assets` beside the test binary.
+#[cfg(test)]
+pub(crate) fn vanilla_datapack_dir() -> std::path::PathBuf {
+    std::env::current_exe()
+        .map(|exe| exe.with_file_name("assets").join("datapack"))
+        .ok()
+        .filter(|path| path.is_dir())
+        .unwrap_or_else(|| {
+            std::path::Path::new(env!("CARGO_MANIFEST_DIR")).join("../../assets/datapack")
+        })
+}
+
 #[cfg(test)]
 mod tests {
     use super::{
@@ -4320,15 +4332,7 @@ mod tests {
 
     #[test]
     fn vanilla_datapack_coverage_test() {
-        let datapack_path = std::env::current_exe()
-            .unwrap()
-            .with_file_name("assets")
-            .join("datapack");
-        let datapack_path = if datapack_path.is_dir() {
-            datapack_path
-        } else {
-            std::path::Path::new(env!("CARGO_MANIFEST_DIR")).join("../../assets/datapack")
-        };
+        let datapack_path = super::vanilla_datapack_dir();
         if !datapack_path.join("data/minecraft").is_dir() {
             return;
         }

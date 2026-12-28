@@ -629,8 +629,8 @@ fn datapack_biome_places_a_flat_feature_definition() {
 }
 
 fn vanilla_worldgen(registry: &str) -> Vec<(String, Value)> {
-    let root = std::path::Path::new(env!("CARGO_MANIFEST_DIR"))
-        .join("../../assets/datapack/data/minecraft/worldgen")
+    let root = crate::vanilla_datapack_dir()
+        .join("data/minecraft/worldgen")
         .join(registry);
     let mut directories = vec![root.clone()];
     let mut entries = Vec::new();
@@ -642,7 +642,8 @@ fn vanilla_worldgen(registry: &str) -> Vec<(String, Value)> {
             } else {
                 let name = path.strip_prefix(&root).unwrap().with_extension("");
                 let json = serde_json::from_str(&std::fs::read_to_string(&path).unwrap()).unwrap();
-                entries.push((format!("minecraft:{}", name.display()), json));
+                let name = name.to_str().unwrap().replace('\\', "/");
+                entries.push((format!("minecraft:{name}"), json));
             }
         }
     }
