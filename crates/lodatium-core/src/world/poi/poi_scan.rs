@@ -6,6 +6,8 @@ use lodatium_world::chunk::palette::BlockPalette;
 use lodatium_world::poi::{PoiStorage, SectionPos};
 
 pub(crate) const MAX_CHUNKS_PER_TICK: usize = 8;
+/// Notices read per tick. Those of chunks that are already gone cost no scan.
+pub(crate) const MAX_NOTICES_PER_TICK: usize = 1024;
 
 fn collect_section_palette(
     palette: &BlockPalette,
