@@ -128,7 +128,15 @@ impl BlockBehaviour for NetherPortalBlock {
                 args.server.get_world_from_dimension(&Dimension::THE_NETHER)
             };
 
-        if Arc::ptr_eq(&target_world, args.world) {
+        if Arc::ptr_eq(&target_world, args.world)
+            || (target_world.dimension.minecraft_name == Dimension::THE_NETHER.minecraft_name
+                && !args
+                    .world
+                    .level_info
+                    .load()
+                    .game_rules
+                    .allow_entering_nether_using_portals)
+        {
             return;
         }
 

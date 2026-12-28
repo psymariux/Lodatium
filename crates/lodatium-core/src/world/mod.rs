@@ -3201,8 +3201,8 @@ impl World {
                     .simulation_distance
                     .get()
                     .into(), // TODO: sim view dinstance
-                false,
-                true,
+                self.level_info.load().game_rules.reduced_debug_info,
+                !self.level_info.load().game_rules.immediate_respawn,
                 false,
                 PlayerSpawnData::new(
                     self.dimension.clone(),
