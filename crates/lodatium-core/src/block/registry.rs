@@ -176,6 +176,7 @@ use crate::block::{
     BlockBehaviour, BlockHitResult, BlockMetadata, BlockPlaceContext, BonemealArgs, BounceOnArgs,
     FluidMetadata, GetInsideCollisionShapeArgs, GetScreenHandlerFactoryArgs, OnEntityCollisionArgs,
     OnEntityStepArgs, OnLandedUponArgs, OnProjectileHitArgs, PathComputationType,
+    PlacementContextUpdate, UpdatePlacementContextArgs,
 };
 use crate::entity::EntityBase;
 use crate::entity::player::Player;
@@ -839,6 +840,32 @@ impl BlockRegistry {
             });
         }
         true
+    }
+
+    #[must_use]
+    pub fn must_survive_on_place(&self, block: &Block) -> bool {
+        self.get_lodatium_block(block.id)
+            .is_none_or(|b| b.must_survive_on_place())
+    }
+
+    pub fn update_placement_context(
+        &self,
+        world: &World,
+        block: &Block,
+        player: &Player,
+        place_context: &BlockPlaceContext,
+    ) -> PlacementContextUpdate {
+        self.get_lodatium_block(block.id).map_or(
+            PlacementContextUpdate::Default,
+            |lodatium_block| {
+                lodatium_block.update_placement_context(UpdatePlacementContextArgs {
+                    world,
+                    block,
+                    player,
+                    place_context,
+                })
+            },
+        )
     }
 
     #[expect(clippy::too_many_arguments)]

@@ -86,6 +86,7 @@ impl Placer {
             clicked_pos,
             clicked_face,
             cursor_pos: Vector3::new(0.5, cursor_y, 0.5),
+            inside_block: false,
         };
         let item = Item::from_id(block.item_id)
             .ok_or_else(|| GameTestError::World(format!("{} has no item", block.name)))?;
@@ -521,6 +522,7 @@ pub(super) async fn test_banner_placement_and_drops(test: GameTestContext) -> Ga
         clicked_pos: pos,
         clicked_face: BlockDirection::Up,
         cursor_pos: Vector3::new(0.5, 0.5, 0.5),
+        inside_block: false,
     };
     let placed = placer.server.block_registry.place_block(
         &placer.player,

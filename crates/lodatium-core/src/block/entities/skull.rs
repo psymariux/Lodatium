@@ -253,6 +253,7 @@ mod tests {
             clicked_pos: support,
             clicked_face: lodatium_data::BlockDirection::South,
             cursor_pos: Vector3::new(0.5, 0.5, 1.0),
+            inside_block: false,
         };
         // Only the natural south-facing shape overlaps the player.
         let mut overridden = stack.clone();

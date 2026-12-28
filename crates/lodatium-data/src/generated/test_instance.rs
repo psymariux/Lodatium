@@ -758,6 +758,9 @@ pub fn get_test_instance_json(path: &str) -> Option<&'static str> {
         "lodatium:scaffolding_distance_and_collapse" => Some(include_str!(
             "../../../../assets/tests/datapacks/lodatium-unit-test/data/lodatium/test_instance/scaffolding_distance_and_collapse.json"
         )),
+        "lodatium:scaffolding_extend" => Some(include_str!(
+            "../../../../assets/tests/datapacks/lodatium-unit-test/data/lodatium/test_instance/scaffolding_extend.json"
+        )),
         "lodatium:scoreboard_automatic_criteria" => Some(include_str!(
             "../../../../assets/tests/datapacks/lodatium-unit-test/data/lodatium/test_instance/scoreboard_automatic_criteria.json"
         )),
@@ -1291,6 +1294,7 @@ pub const fn all_test_instance_names() -> &'static [&'static str] {
         "lodatium:redstone_wire_t_junction",
         "lodatium:referenced_environment",
         "lodatium:scaffolding_distance_and_collapse",
+        "lodatium:scaffolding_extend",
         "lodatium:scoreboard_automatic_criteria",
         "lodatium:shearing_tool_loot_and_item_events",
         "lodatium:shelf_reconnects_on_waterlogging",

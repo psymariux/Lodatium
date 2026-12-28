@@ -46,6 +46,7 @@ impl BlockBehaviour for RedstoneOreBlock {
             clicked_pos: *args.position,
             clicked_face: *args.hit.face,
             cursor_pos: *args.hit.cursor_pos,
+            inside_block: false,
         };
         if args
             .server

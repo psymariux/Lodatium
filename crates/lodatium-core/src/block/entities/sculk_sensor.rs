@@ -1317,6 +1317,7 @@ mod tests {
             clicked_pos: support,
             clicked_face: BlockDirection::Up,
             cursor_pos: Vector3::new(0.5, 1.0, 0.5),
+            inside_block: false,
         };
         let target = support.up();
         let mut observations = Vec::new();

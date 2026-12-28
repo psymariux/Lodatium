@@ -198,6 +198,7 @@ pub fn ensure_builtin_test_functions_registered() {
         register_test_function("lodatium:bubble_column_forms_under_existing_water", bubble_columns::test_bubble_column_forms_under_existing_water);
         register_test_function("lodatium:falling_sand_lands", containers_and_commands::test_falling_sand_lands);
         register_test_function("lodatium:scaffolding_distance_and_collapse", scaffolding::test_scaffolding_distance_and_collapse);
+        register_test_function("lodatium:scaffolding_extend", scaffolding::test_scaffolding_extend);
         register_test_function("lodatium:command_block_chain_execution", containers_and_commands::test_command_block_chain_execution);
         register_test_function("lodatium:hopper_transfers_to_chest", containers_and_commands::test_hopper_transfers_to_chest);
         register_test_function("lodatium:tnt_redstone_ignites", containers_and_commands::test_tnt_redstone_ignites);

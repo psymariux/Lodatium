@@ -207,6 +207,7 @@ impl JavaClient {
                     clicked_pos: position,
                     clicked_face: face,
                     cursor_pos,
+                    inside_block: use_item_on.inside_block,
                 };
                 should_try_decrement =
                     Self::run_is_block_place(player, block, server, &place_context, &item)?;

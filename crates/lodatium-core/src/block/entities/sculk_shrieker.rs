@@ -914,6 +914,7 @@ mod tests {
             clicked_pos: f.pos,
             clicked_face: BlockDirection::Up,
             cursor_pos: Vector3::new(0.5, 1.0, 0.5),
+            inside_block: false,
         };
         for level in [0, 3, 8] {
             let state = SculkShriekerBlock.on_place(OnPlaceArgs {

@@ -659,6 +659,7 @@ mod tests {
                         clicked_pos,
                         clicked_face,
                         cursor_pos: Vector3::new(0.5, 0.5, 0.5),
+                        inside_block: false,
                     },
                     &item,
                 )

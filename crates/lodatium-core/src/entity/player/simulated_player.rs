@@ -275,6 +275,7 @@ impl SimulatedPlayer {
                     clicked_pos: *position,
                     clicked_face: face,
                     cursor_pos,
+                    inside_block: false,
                 };
                 let placed = server
                     .block_registry
