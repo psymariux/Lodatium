@@ -674,25 +674,25 @@ impl DispenserBlock {
     }
 
     fn dispense_armor_stand(ctx: &DispenseContext<'_>, item: &mut ItemStack) {
-        let target = Self::target_position(ctx);
-        let spawn_pos = target.to_f64();
-        let dimensions = EntityDimensions::new(
-            EntityType::ARMOR_STAND.dimension[0],
-            EntityType::ARMOR_STAND.dimension[1],
-            EntityType::ARMOR_STAND.eye_height,
-        );
-        if !Self::has_room_for(ctx, spawn_pos, &dimensions) {
-            return;
-        }
+        let spawn_pos = Self::target_position(ctx).to_f64();
 
+        let kept = item.clone();
         let dispensed = item.split(1);
-        let facing = to_normal(ctx.facing);
         let entity = Entity::new(ctx.world.clone(), spawn_pos, &EntityType::ARMOR_STAND);
-        entity.set_rotation(facing.x.atan2(facing.z) as f32 * 57.295_776, 0.0);
-
+        // Vanilla `Direction.toYRot`
+        let yaw = match ctx.facing {
+            Facing::South => 0.0,
+            Facing::West => 90.0,
+            Facing::North => 180.0,
+            Facing::East | Facing::Up | Facing::Down => 270.0,
+        };
+        entity.set_rotation(yaw, 0.0);
         let armor_stand = Arc::new(ArmorStandEntity::new(entity));
         crate::item::items::spawn_egg::apply_entity_variant(&dispensed, armor_stand.as_ref(), None);
-        ctx.world.spawn_entity(armor_stand);
+        if !ctx.world.spawn_entity(armor_stand) {
+            *item = kept;
+            return;
+        }
         ctx.world.play_sound_fine(
             Sound::EntityArmorStandPlace,
             SoundCategory::Blocks,
@@ -1441,6 +1441,10 @@ impl DispenserBlock {
                 || entity.get_mob().is_some_and(|mob| {
                     !mob.can_use_slot(slot) || !mob.can_dispenser_equip_into_slot(slot)
                 })
+                || entity
+                    .cast_any()
+                    .downcast_ref::<ArmorStandEntity>()
+                    .is_some_and(|stand| !stand.can_use_slot(slot))
             {
                 continue;
             }

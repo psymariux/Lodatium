@@ -2596,6 +2596,7 @@ impl LivingEntity {
                 if entity_ref.entity_id == self.entity.entity_id
                     || entity.is_spectator()
                     || !entity.is_pushable()
+                    || !dyn_self.pushes_entity(entity.as_ref())
                 {
                     return false;
                 }

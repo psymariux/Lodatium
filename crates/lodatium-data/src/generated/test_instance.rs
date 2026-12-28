@@ -18,6 +18,9 @@ pub fn get_test_instance_json(path: &str) -> Option<&'static str> {
         "lodatium:allay_interaction" => Some(include_str!(
             "../../../../assets/tests/datapacks/lodatium-unit-test/data/lodatium/test_instance/allay_interaction.json"
         )),
+        "lodatium:armor_stand_dress_and_break" => Some(include_str!(
+            "../../../../assets/tests/datapacks/lodatium-unit-test/data/lodatium/test_instance/armor_stand_dress_and_break.json"
+        )),
         "lodatium:arrow_falls_onto_block_below" => Some(include_str!(
             "../../../../assets/tests/datapacks/lodatium-unit-test/data/lodatium/test_instance/arrow_falls_onto_block_below.json"
         )),
@@ -1045,6 +1048,7 @@ pub const fn all_test_instance_names() -> &'static [&'static str] {
         "lodatium:activator_rail_deenergizes_beyond_8_blocks",
         "lodatium:activator_rail_propagation",
         "lodatium:allay_interaction",
+        "lodatium:armor_stand_dress_and_break",
         "lodatium:arrow_falls_onto_block_below",
         "lodatium:auto_command_block_executes_without_redstone",
         "lodatium:bamboo_crimson_warped_doors_redstone",

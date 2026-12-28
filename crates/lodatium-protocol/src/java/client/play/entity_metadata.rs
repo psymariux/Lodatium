@@ -416,6 +416,18 @@ impl MetadataSerializer for Option<String> {
     }
 }
 
+impl MetadataSerializer for lodatium_util::math::euler_angle::EulerAngle {
+    fn write_metadata(
+        &self,
+        writer: &mut impl std::io::Write,
+        _version: &JavaMinecraftVersion,
+    ) -> Result<(), WritingError> {
+        writer.write_f32_be(self.pitch)?;
+        writer.write_f32_be(self.yaw)?;
+        writer.write_f32_be(self.roll)
+    }
+}
+
 impl MetadataSerializer for lodatium_util::math::vector3::Vector3<f32> {
     fn write_metadata(
         &self,
