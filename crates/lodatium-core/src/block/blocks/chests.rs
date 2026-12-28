@@ -41,8 +41,6 @@ use crate::entity::player::Player;
 use crate::world::World;
 use lodatium_data::BlockState;
 
-// TODO vanilla `BaseContainerBlockEntity.canOpen`: the `lock` component, with `container.isLocked` and the
-// `CHEST_LOCKED` sound on a failed open.
 struct ChestScreenFactory {
     inventory: Arc<dyn Inventory>,
     jukebox_data: Option<Arc<dyn PropertyDelegate>>,
@@ -178,6 +176,30 @@ fn combine_halves(
     }
 }
 
+/// The block entities one menu at `position` covers. A double chest gives both halves in vanilla
+/// `CompoundContainer` order, which also decides its title.
+pub(crate) fn menu_block_entities(world: &World, position: &BlockPos) -> Vec<Arc<dyn BlockEntity>> {
+    let (block, state_id) = world.get_block_and_state_id(position);
+    let mut entities: Vec<_> = world.get_block_entity(position).into_iter().collect();
+    if block == &Block::CHEST
+        || block == &Block::TRAPPED_CHEST
+        || block.has_tag(&tag::Block::MINECRAFT_COPPER_CHESTS)
+    {
+        let props = ChestLikeProperties::from_state_id(state_id);
+        if let Some(other) = connected_half(world, block, position, props)
+            .and_then(|other| world.get_block_entity(&other))
+        {
+            let index = if props.r#type == ChestType::Right {
+                entities.len()
+            } else {
+                0
+            };
+            entities.insert(index, other);
+        }
+    }
+    entities
+}
+
 /// Vanilla `ChestBlock.getContainer` with `ignoreBeingBlocked = true`: a double chest is one container.
 pub fn chest_container(
     world: &World,
@@ -246,7 +268,7 @@ fn get_chest_screen_handler_factory(
 
     let second = other_pos.and_then(|other_pos| args.world.get_block_entity(&other_pos));
     // Both halves of a double chest are unpacked at once, like vanilla's CompoundContainer.
-    let halves = first_chest.iter().chain(&second).cloned().collect();
+    let halves = menu_block_entities(args.world, args.position);
     let first_inventory = first_chest.and_then(BlockEntity::get_inventory)?;
 
     let inventory = match second.and_then(BlockEntity::get_inventory) {

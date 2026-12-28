@@ -8813,31 +8813,51 @@ impl Player {
         }
     }
 
-    pub fn open_handled_screen(
+    /// Vanilla `BaseContainerBlockEntity.canOpen` for every container behind one menu, so a double
+    /// chest opens only if both halves unlock. A refusal sends `sendChestLockedNotifications`.
+    fn try_unlock(
         &self,
-        screen_handler_factory: &dyn ScreenHandlerFactory,
-        block_pos: Option<BlockPos>,
-    ) -> Option<u8> {
-        let custom_name = block_pos
-            .and_then(|pos| self.world().get_block_entity(&pos))
-            .and_then(|be| be.get_custom_name());
-        let display_name = custom_name.unwrap_or_else(|| screen_handler_factory.get_display_name());
-
-        if let Some(pos) = block_pos
-            && let Some(be) = self.world().get_block_entity(&pos)
-            && let Some(lock) = be.get_lock()
-            && self.gamemode.load() != GameMode::Spectator
-            && !crate::block::entities::can_unlock(&lock, self.inventory.held_item())
+        containers: &[Arc<dyn crate::block::entities::BlockEntity>],
+        display_name: &TextComponent,
+    ) -> bool {
+        if self.gamemode.load() != GameMode::Spectator
+            && containers.iter().any(|container| {
+                container.get_lock().is_some_and(|lock| {
+                    !crate::block::entities::can_unlock(&lock, self.inventory.held_item())
+                })
+            })
+            && let (Some(first), Some(last)) = (containers.first(), containers.last())
         {
             self.send_system_message_raw(
-                &TextComponent::translate("container.isLocked", [display_name]),
+                &TextComponent::translate("container.isLocked", [display_name.clone()]),
                 true,
             );
             self.world().play_sound(
                 lodatium_data::sound::Sound::BlockChestLocked,
                 lodatium_data::sound::SoundCategory::Blocks,
-                &pos.to_centered_f64(),
+                // Between the two halves of a double chest.
+                &((first.get_position().to_centered_f64() + last.get_position().to_centered_f64())
+                    * 0.5),
             );
+            return false;
+        }
+        true
+    }
+
+    pub fn open_handled_screen(
+        &self,
+        screen_handler_factory: &dyn ScreenHandlerFactory,
+        block_pos: Option<BlockPos>,
+    ) -> Option<u8> {
+        let containers = block_pos.map_or_else(Vec::new, |pos| {
+            crate::block::blocks::chests::menu_block_entities(&self.world(), &pos)
+        });
+        let display_name = containers
+            .iter()
+            .find_map(|container| container.get_custom_name())
+            .unwrap_or_else(|| screen_handler_factory.get_display_name());
+
+        if !self.try_unlock(&containers, &display_name) {
             return None;
         }
 

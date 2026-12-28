@@ -1212,7 +1212,7 @@ mod loot_table_tests {
     };
     use lodatium_inventory::Inventory;
     use lodatium_nbt::compound::NbtCompound;
-    use lodatium_util::{GameMode, math::position::BlockPos, math::vector3::Vector3};
+    use lodatium_util::{GameMode, Hand, math::position::BlockPos, math::vector3::Vector3};
     use lodatium_world::chunk::ChunkData;
     use std::sync::{
         Arc,
@@ -1526,18 +1526,19 @@ mod loot_table_tests {
         Ok(())
     }
 
-    fn place_double_chest(world: &Arc<World>, lock: Option<&NbtCompound>) -> [BlockPos; 2] {
+    fn place_double_chest(
+        world: &Arc<World>,
+        block: &Block,
+        locks: [Option<&NbtCompound>; 2],
+    ) -> [BlockPos; 2] {
         use lodatium_data::block_properties::{ChestLikeProperties, ChestType, HorizontalFacing};
         let halves = [POS, POS.offset(Vector3::new(1, 0, 0))];
-        for (pos, side) in halves.into_iter().zip([ChestType::Left, ChestType::Right]) {
-            let mut props = ChestLikeProperties::default(&Block::CHEST);
+        let sides = [ChestType::Left, ChestType::Right];
+        for ((pos, side), lock) in halves.into_iter().zip(sides).zip(locks) {
+            let mut props = ChestLikeProperties::default(block);
             props.facing = HorizontalFacing::North;
             props.r#type = side;
-            world.set_block_state(
-                &pos,
-                props.to_state_id(&Block::CHEST),
-                BlockFlags::NOTIFY_LISTENERS,
-            );
+            world.set_block_state(&pos, props.to_state_id(block), BlockFlags::NOTIFY_LISTENERS);
             assert_eq!(
                 ChestLikeProperties::from_state_id(world.get_block_state_id(&pos)).r#type,
                 side
@@ -1551,6 +1552,62 @@ mod loot_table_tests {
             assert!(world.load_block_entity_nbt(pos, &nbt).is_some());
         }
         halves
+    }
+
+    #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+    async fn either_locked_half_keeps_a_double_chest_shut() -> TestResult {
+        let folder = tempfile::tempdir()?;
+        let server = test_support::server(&folder).await?;
+        let world = load_world(&server);
+        let player = server
+            .spawn_simulated_player(
+                &world,
+                "Opener",
+                Vector3::new(4.5, 65.0, 4.5),
+                GameMode::Survival,
+            )
+            .await?;
+        let mut lock = NbtCompound::new();
+        lock.put_string("items", "minecraft:stick".into());
+
+        for block in [&Block::CHEST, &Block::TRAPPED_CHEST, &Block::COPPER_CHEST] {
+            for locked in 0..2 {
+                for clicked in 0..2 {
+                    let mut locks = [None, None];
+                    locks[locked] = Some(&lock);
+                    let halves = place_double_chest(&world, block, locks);
+                    let open = || {
+                        let pos = halves[clicked];
+                        server
+                            .block_registry
+                            .get_screen_handler_factory(
+                                block,
+                                player.player(),
+                                &pos,
+                                &server,
+                                &world,
+                            )
+                            .and_then(|factory| {
+                                player
+                                    .player()
+                                    .open_handled_screen(factory.as_ref(), Some(pos))
+                            })
+                    };
+                    let pending = || halves.map(|pos| entity(&world, pos).has_loot_table());
+                    let case = format!("{}, locked {locked}, clicked {clicked}", block.name);
+
+                    player.set_held_item(Hand::Right, ItemStack::EMPTY.clone())?;
+                    assert!(open().is_none(), "{case}");
+                    assert_eq!(pending(), [true, true], "{case}");
+
+                    player.set_held_item(Hand::Right, ItemStack::new(1, &Item::STICK))?;
+                    assert!(open().is_some(), "{case}");
+                    assert_eq!(pending(), [false, false], "{case}");
+                    player.player().close_handled_screen();
+                }
+            }
+        }
+        Ok(())
     }
 
     #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
@@ -1576,11 +1633,11 @@ mod loot_table_tests {
 
         let mut lock = NbtCompound::new();
         lock.put_string("items", "minecraft:stick".into());
-        let halves = place_double_chest(&world, Some(&lock));
+        let halves = place_double_chest(&world, &Block::CHEST, [Some(&lock); 2]);
         assert!(open(player.player()).is_none());
         assert_eq!(pending(halves), [true, true]);
 
-        let halves = place_double_chest(&world, None);
+        let halves = place_double_chest(&world, &Block::CHEST, [None; 2]);
         assert!(open(spectator.player()).is_none());
         assert_eq!(pending(halves), [true, true]);
         assert!(open(player.player()).is_some());
@@ -1590,7 +1647,7 @@ mod loot_table_tests {
         }
         player.player().close_handled_screen();
 
-        let halves = place_double_chest(&world, None);
+        let halves = place_double_chest(&world, &Block::CHEST, [None; 2]);
         place(&world, halves[0], &Block::AIR);
         let count: u32 = dropped(&world, &Item::DIAMOND_BLOCK)
             .iter()
