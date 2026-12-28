@@ -122,8 +122,8 @@ impl Worldborder {
             portal_teleport_boundary: 29_999_984,
             warning_blocks,
             warning_time,
-            damage_per_block: 0.0,
-            buffer: 0.0,
+            damage_per_block: 0.2,
+            buffer: 5.0,
         }
     }
 
@@ -223,6 +223,18 @@ impl Worldborder {
         let from_north = z - (self.center_z - half);
         let from_south = self.center_z + half - z;
         from_west.min(from_east).min(from_north).min(from_south)
+    }
+
+    #[must_use]
+    pub fn outside_border_damage(&self, pos: Vector3<f64>, bounds: &BoundingBox) -> Option<f32> {
+        if self.is_within_bounds_aabb(bounds) {
+            return None;
+        }
+        let dist = self.get_distance_to_border(pos.x, pos.z) + f64::from(self.buffer);
+        if dist >= 0.0 || self.damage_per_block <= 0.0 {
+            return None;
+        }
+        Some(((-dist * f64::from(self.damage_per_block)).floor() as i32).max(1) as f32)
     }
 
     /// Pulls `x` and `z` just inside the border.
@@ -436,5 +448,43 @@ mod tests {
         assert!(border.contains_chunk(5, -6));
         assert!(!border.contains_chunk(6, 0)); // X = 96..=111
         assert!(!border.contains_chunk(0, -7)); // Z = -112..=-97
+    }
+
+    #[test]
+    fn outside_border_damage_respects_buffer_and_damage_rate() {
+        let mut border = centered_border(20.0); // [-10, 10)
+        border.set_damage_buffer(5.0);
+        border.set_damage_per_block(0.5);
+
+        let box_at = |x: f64| {
+            BoundingBox::new(
+                Vector3::new(x - 0.3, 0.0, -0.3),
+                Vector3::new(x + 0.3, 1.8, 0.3),
+            )
+        };
+        assert_eq!(
+            border.outside_border_damage(Vector3::new(0.0, 0.0, 0.0), &box_at(0.0)),
+            None
+        );
+        // Outside edge (12.0 > 10.0) but still inside safe zone buffer (12.0 <= 15.0).
+        assert_eq!(
+            border.outside_border_damage(Vector3::new(12.0, 0.0, 0.0), &box_at(12.0)),
+            None
+        );
+        // 1 block past buffer: max(1, floor(1.0 * 0.5)) = 1.
+        assert_eq!(
+            border.outside_border_damage(Vector3::new(16.0, 0.0, 0.0), &box_at(16.0)),
+            Some(1.0)
+        );
+        // 6 blocks past buffer: max(1, floor(6.0 * 0.5)) = 3.
+        assert_eq!(
+            border.outside_border_damage(Vector3::new(21.0, 0.0, 0.0), &box_at(21.0)),
+            Some(3.0)
+        );
+        border.set_damage_per_block(0.0);
+        assert_eq!(
+            border.outside_border_damage(Vector3::new(21.0, 0.0, 0.0), &box_at(21.0)),
+            None
+        );
     }
 }

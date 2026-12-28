@@ -5482,6 +5482,21 @@ impl EntityBase for LivingEntity {
                     .is_some_and(super::player::Player::is_sleeping)
             {
                 caller.damage(caller, 1.0, DamageType::IN_WALL);
+            } else if caller.get_player().is_some() {
+                let border_damage = {
+                    let world = self.entity.world.load();
+                    let border = world
+                        .worldborder
+                        .lock()
+                        .unwrap_or_else(std::sync::PoisonError::into_inner);
+                    border.outside_border_damage(
+                        self.entity.pos.load(),
+                        &self.entity.bounding_box.load(),
+                    )
+                };
+                if let Some(damage) = border_damage {
+                    caller.damage(caller, damage, DamageType::OUTSIDE_BORDER);
+                }
             }
 
             // Players push from `World::tick` once all players ticked
