@@ -3,12 +3,14 @@ use crate::server::Server;
 use crate::world::World;
 use core::f32;
 use crossbeam::atomic::AtomicCell;
-use lodatium_data::Block;
 use lodatium_data::entity::EntityType;
+use lodatium_data::{Block, BlockStateId};
 use lodatium_nbt::compound::NbtCompound;
 use lodatium_protocol::codec::var_int::VarInt;
 use lodatium_util::math::position::BlockPos;
 use lodatium_util::math::vector3::Vector3;
+use lodatium_util::resource_location::ToResourceLocation;
+use lodatium_world::generation::structure::template::{BlockStateResolver, PaletteEntry};
 use std::{
     f64::consts::TAU,
     sync::{
@@ -23,12 +25,12 @@ use std::{
 /// Vanilla `Entity.getAirDrag`, applied every tick.
 const AIR_DRAG: f32 = 0.98;
 
-// TODO: `owner` (igniter, projectile owner or explosion source): NBT, kill credit, damage source.
-// TODO: `block_state` NBT tag and `usedPortal` damage calculator.
+// TODO: `usedPortal` damage calculator.
 pub struct TNTEntity {
     entity: Entity,
     power: AtomicCell<f32>,
     fuse: AtomicU32,
+    block_state: AtomicCell<BlockStateId>,
     /// Whoever lit it, credited for the explosion.
     pub owner: EntityReference,
 }
@@ -45,8 +47,22 @@ impl TNTEntity {
             entity,
             power: AtomicCell::new(power),
             fuse: AtomicU32::new(fuse),
+            block_state: AtomicCell::new(Block::TNT.default_state.id),
             owner: EntityReference::none(),
         }
+    }
+
+    #[must_use]
+    pub fn block_state(&self) -> BlockStateId {
+        self.block_state.load()
+    }
+
+    pub fn set_block_state(&self, state_id: BlockStateId) {
+        self.block_state.store(state_id);
+        self.entity.set_synced_data(
+            lodatium_data::tracked_data::tnt::BLOCK_STATE_ID,
+            VarInt(i32::from(state_id.as_u16())),
+        );
     }
 
     pub(crate) fn is_about_to_explode(&self) -> bool {
@@ -92,6 +108,17 @@ impl EntityBase for TNTEntity {
     /// nearly-detonated fuse and the TNT explodes late.
     fn write_custom_nbt(&self, nbt: &mut NbtCompound) {
         nbt.put_short("fuse", self.fuse.load(Relaxed) as i16);
+        let state_id = self.block_state.load();
+        let block = Block::from_state_id(state_id);
+        let properties = block
+            .properties(state_id)
+            .map(|props| props.to_props())
+            .unwrap_or_default();
+        nbt.put_compound(
+            "block_state",
+            PaletteEntry::with_properties(block.to_resource_location(), properties)
+                .to_nbt_compound(),
+        );
         let power = self.power.load();
         if (power - Self::DEFAULT_POWER).abs() > f32::EPSILON {
             nbt.put_float("explosion_power", power);
@@ -105,6 +132,12 @@ impl EntityBase for TNTEntity {
             .get_numeric_short("fuse")
             .map_or(Self::DEFAULT_FUSE, |fuse| fuse.max(0) as u32);
         self.fuse.store(fuse, Relaxed);
+        let state_id = nbt
+            .get_compound("block_state")
+            .and_then(|state| PaletteEntry::from_nbt_compound(state).ok())
+            .and_then(|entry| BlockStateResolver::resolve_simple(&entry))
+            .map_or(Block::TNT.default_state.id, |state| state.id);
+        self.set_block_state(state_id);
         self.power.store(
             nbt.get_numeric_float("explosion_power")
                 .unwrap_or(Self::DEFAULT_POWER)
@@ -169,7 +202,7 @@ impl EntityBase for TNTEntity {
         );
         self.entity.set_synced_data(
             lodatium_data::tracked_data::tnt::BLOCK_STATE_ID,
-            VarInt(i32::from(Block::TNT.default_state.id.as_u16())),
+            VarInt(i32::from(self.block_state.load().as_u16())),
         );
     }
 
@@ -204,5 +237,68 @@ impl EntityBase for TNTEntity {
 
     fn cast_any(&self) -> &dyn std::any::Any {
         self
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::TNTEntity;
+    use crate::entity::{Entity, EntityBase};
+    use crate::world::Explosion;
+    use lodatium_data::Block;
+    use lodatium_data::entity::EntityType;
+    use lodatium_nbt::compound::NbtCompound;
+    use lodatium_util::math::vector3::Vector3;
+    use std::sync::Arc;
+    use std::sync::atomic::Ordering::Relaxed;
+
+    #[tokio::test]
+    async fn tnt_saves_and_restores_block_state_and_owner_credit()
+    -> Result<(), Box<dyn std::error::Error>> {
+        let folder = tempfile::tempdir()?;
+        let world = crate::entity::ai::test_support::world(&folder);
+        let owner = crate::entity::r#type::from_type(
+            &EntityType::COW,
+            Vector3::new(0.0, 64.0, 0.0),
+            &world,
+            uuid::Uuid::new_v4(),
+        );
+        world.spawn_entity(owner.clone());
+
+        let tnt = Arc::new(TNTEntity::new(
+            Entity::new(
+                world.clone(),
+                Vector3::new(0.5, 64.0, 0.5),
+                &EntityType::TNT,
+            ),
+            6.5,
+            25,
+        ));
+        tnt.set_block_state(Block::STONE.default_state.id);
+        tnt.owner.set_uuid(Some(owner.get_entity().entity_uuid));
+
+        let mut nbt = NbtCompound::new();
+        tnt.write_custom_nbt(&mut nbt);
+
+        let reloaded = Arc::new(TNTEntity::new(
+            Entity::new(
+                world.clone(),
+                Vector3::new(0.5, 64.0, 0.5),
+                &EntityType::TNT,
+            ),
+            TNTEntity::DEFAULT_POWER,
+            TNTEntity::DEFAULT_FUSE,
+        ));
+        reloaded.read_custom_nbt(&nbt);
+
+        assert_eq!(reloaded.fuse.load(Relaxed), 25);
+        assert!((reloaded.power.load() - 6.5).abs() < 1.0e-5);
+        assert_eq!(reloaded.block_state(), Block::STONE.default_state.id);
+        assert_eq!(
+            Explosion::source_owner(reloaded.as_ref()).map(|e| e.get_entity().entity_uuid),
+            Some(owner.get_entity().entity_uuid)
+        );
+        world.level.shutdown().await;
+        Ok(())
     }
 }
