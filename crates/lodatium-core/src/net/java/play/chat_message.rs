@@ -1,6 +1,7 @@
 #[allow(clippy::wildcard_imports)]
 use super::*;
 use lodatium_data::world::RAW;
+use lodatium_protocol::java::client::play::CSystemChatMessage;
 
 impl JavaClient {
     pub async fn handle_chat_message(
@@ -15,6 +16,16 @@ impl JavaClient {
             let command_packet = SChatCommand { command };
             self.handle_chat_command(player, server, &command_packet)
                 .await;
+            return;
+        }
+
+        if player.config.load().chat_mode == ChatMode::Hidden {
+            let notice = TextComponent::translate(
+                lodatium_data::translation::java::CHAT_DISABLED_OPTIONS,
+                [],
+            )
+            .color_named(lodatium_util::text::color::NamedColor::Red);
+            self.try_send_packet(&CSystemChatMessage::new(&notice, false));
             return;
         }
 

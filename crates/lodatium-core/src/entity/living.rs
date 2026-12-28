@@ -65,7 +65,9 @@ use lodatium_inventory::entity_equipment::EntityEquipment;
 use lodatium_nbt::compound::NbtCompound;
 use lodatium_nbt::tag::NbtTag;
 use lodatium_protocol::codec::var_int::VarInt;
-use lodatium_protocol::java::client::play::{CHurtAnimation, CSwingArm, CTakeItemEntity};
+use lodatium_protocol::java::client::play::{
+    CCombatEnd, CCombatEnter, CHurtAnimation, CSwingArm, CTakeItemEntity,
+};
 use lodatium_protocol::{
     codec::item_stack_seralizer::ItemStackSerializer,
     java::client::play::{CSetEquipment, MetadataSerializer},
@@ -5287,7 +5289,7 @@ impl LivingEntity {
             let fall_location = FallLocation::get_current_fall_location(self, &world);
             let fall_distance = self.entity.fall_distance.load();
 
-            {
+            let transition = {
                 let mut tracker = self
                     .combat_tracker
                     .lock()
@@ -5301,7 +5303,16 @@ impl LivingEntity {
                     effective_amount,
                     source,
                     cause,
-                );
+                )
+            };
+            if let Some(player) = caller.get_player() {
+                if let Some(duration) = transition.left_duration {
+                    let duration = duration.clamp(0, i64::from(i32::MAX)) as i32;
+                    player.try_send_client_packet(&CCombatEnd::new(duration.into()));
+                }
+                if transition.entered {
+                    player.try_send_client_packet(&CCombatEnter);
+                }
             }
         }
     }

@@ -122,7 +122,7 @@ use lodatium_protocol::java::client::play::{
     CBlockUpdate, CRespawn, CSetBlockDestroyStage, CWorldEvent, PlayerSpawnData,
 };
 use lodatium_protocol::java::client::play::{
-    CPlayerSpawnPosition, CRecipeBookAdd, CRecipeBookSettings, CSystemChatMessage,
+    CPlayerSpawnPosition, CRecipeBookAdd, CRecipeBookSettings, CServerData, CSystemChatMessage,
 };
 use lodatium_protocol::java::client::play::{CSetEntityMetadata, Metadata};
 use lodatium_protocol::{
@@ -3122,12 +3122,16 @@ impl World {
             }
         }
         if !event.cancelled {
-            server.broadcast_editioned(
-                &CSystemChatMessage::new(&event.join_message, false),
-                &Self::component_to_bedrock_text(
-                    &event.join_message,
-                    lodatium_util::translation::Locale::EnUs,
-                ),
+            let je_packet = CSystemChatMessage::new(&event.join_message, false);
+            let be_packet = Self::component_to_bedrock_text(
+                &event.join_message,
+                lodatium_util::translation::Locale::EnUs,
+            );
+            let players = server.player_list();
+            Self::broadcast_editioned_to(
+                &je_packet,
+                &be_packet,
+                players.iter().filter(|p| p.accepts_system_messages(false)),
             );
             info!("{}", event.join_message.to_pretty_console());
         }
@@ -3228,6 +3232,21 @@ impl World {
         // tab list before `level.addNewPlayer`.
         // Java drops a player spawn whose info entry is missing and never retries,
         // so this must precede entity tracking and the first chunks.
+        if client.version.load() >= JavaMinecraftVersion::V_1_19 {
+            let (motd, favicon) = {
+                let status = server
+                    .get_status()
+                    .lock()
+                    .unwrap_or_else(std::sync::PoisonError::into_inner);
+                (
+                    status.status_response.description.clone(),
+                    status.status_response.favicon.clone(),
+                )
+            };
+            client
+                .send_packet(&CServerData::new(&motd, favicon.as_deref()))
+                .await;
+        }
         self.broadcast_new_player(player, None);
 
         let mut players = server.player_list();

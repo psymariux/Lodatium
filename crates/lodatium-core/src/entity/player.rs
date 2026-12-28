@@ -411,15 +411,16 @@ use lodatium_protocol::codec::var_long::VarLong;
 use lodatium_protocol::codec::var_ulong::VarULong;
 use lodatium_protocol::java::client::play::{
     Animation, CAcknowledgeBlockChange, CActionBar, CAwardStats, CBlockEntityData, CBlockUpdate,
-    CChangeDifficulty, CCloseContainer, CCombatDeath, CCustomPayload, CDisguisedChatMessage,
-    CEntityAnimation, CEntityPositionSync, CEntityVelocity, CGameEvent, CHurtAnimation,
-    CItemCooldown, CMapItemData, COpenBook, COpenMountScreen, COpenScreen, COpenSignEditor,
-    CParticle, CPlayServerLinks, CPlayerAbilities, CPlayerInfoUpdate, CPlayerPosition,
-    CPlayerSpawnPosition, CRemovePlayerInfo, CRespawn, CSetCamera, CSetContainerContent,
-    CSetContainerProperty, CSetContainerSlot, CSetCursorItem, CSetExperience, CSetHealth,
-    CSetPlayerInventory, CSetSelectedSlot, CSoundEffect, CStopSound, CSubtitle, CSystemChatMessage,
-    CTabList, CTitleAnimation, CTitleText, CUnloadChunk, CUpdateTime, GameEvent, MapIcon, MapPatch,
-    PlayerAction, PlayerInfoFlags, PlayerSpawnData, PreviousMessage, Statistic,
+    CChangeDifficulty, CCloseContainer, CCombatDeath, CCombatEnd, CCustomPayload,
+    CDisguisedChatMessage, CEntityAnimation, CEntityPositionSync, CEntityVelocity, CGameEvent,
+    CHurtAnimation, CItemCooldown, CMapItemData, COpenBook, COpenMountScreen, COpenScreen,
+    COpenSignEditor, CParticle, CPlayServerLinks, CPlayerAbilities, CPlayerInfoUpdate,
+    CPlayerPosition, CPlayerSpawnPosition, CRemovePlayerInfo, CRespawn, CSetCamera,
+    CSetContainerContent, CSetContainerProperty, CSetContainerSlot, CSetCursorItem, CSetExperience,
+    CSetHealth, CSetPlayerInventory, CSetSelectedSlot, CSoundEffect, CStopSound, CSubtitle,
+    CSystemChatMessage, CTabList, CTitleAnimation, CTitleText, CUnloadChunk, CUpdateTime,
+    GameEvent, MapIcon, MapPatch, PlayerAction, PlayerInfoFlags, PlayerSpawnData, PreviousMessage,
+    Statistic,
 };
 use lodatium_protocol::java::server::play::{
     SClickSlot, SContainerButtonClick, SRenameItem, SlotActionType,
@@ -3852,6 +3853,11 @@ impl Player {
         self.living_entity.report_equipment_changes(self);
         self.report_inventory_changes();
         self.report_forgotten_chunks();
+        if self.living_entity.health.load() > 0.0
+            && !self.living_entity.dead.load(Ordering::Relaxed)
+        {
+            self.recheck_combat_status(true);
+        }
 
         // Vanilla ServerGamePacketListenerImpl#tick: floating player and vehicle kicks.
         if let ClientPlatform::Java(client) = self.client.as_ref() {
@@ -7660,6 +7666,22 @@ impl Player {
         }
     }
 
+    fn recheck_combat_status(&self, is_alive: bool) {
+        let current_tick = self.world().get_world_age();
+        let left_duration = {
+            let mut tracker = self
+                .living_entity
+                .combat_tracker
+                .lock()
+                .unwrap_or_else(std::sync::PoisonError::into_inner);
+            tracker.recheck_status(current_tick, is_alive)
+        };
+        if let Some(duration) = left_duration {
+            let duration = duration.clamp(0, i64::from(i32::MAX)) as i32;
+            self.try_send_client_packet(&CCombatEnd::new(duration.into()));
+        }
+    }
+
     pub fn send_combat_death(&self, death_msg: &TextComponent) {
         self.try_enqueue_packet_editioned(
             &CCombatDeath::new(self.entity_id().into(), death_msg),
@@ -7734,6 +7756,7 @@ impl Player {
             self.set_client_loaded(false);
         }
         self.send_combat_death(death_msg);
+        self.recheck_combat_status(false);
         self.send_health();
         self.send_bedrock_respawn_state(RespawnState::SearchingForSpawn);
     }
@@ -7972,6 +7995,9 @@ impl Player {
         sender_name: &TextComponent,
         target_name: Option<&TextComponent>,
     ) {
+        if !self.accepts_chat_messages() {
+            return;
+        }
         self.try_send_client_packet(&CDisguisedChatMessage::new(
             message,
             (chat_type + 1).into(),
@@ -8121,11 +8147,27 @@ impl Player {
         tracked.send_to_player(self, filtered, chat_type, sender_name, target_name);
     }
 
+    #[must_use]
+    pub fn accepts_system_messages(&self, overlay: bool) -> bool {
+        match self.config.load().chat_mode {
+            ChatMode::Hidden => overlay,
+            ChatMode::Enabled | ChatMode::CommandsOnly => true,
+        }
+    }
+
+    #[must_use]
+    pub fn accepts_chat_messages(&self) -> bool {
+        self.config.load().chat_mode == ChatMode::Enabled
+    }
+
     pub fn send_system_message(&self, text: &TextComponent) {
         self.send_system_message_raw(text, false);
     }
 
     pub fn send_system_message_raw(&self, text: &TextComponent, overlay: bool) {
+        if !self.accepts_system_messages(overlay) {
+            return;
+        }
         let je_packet = CSystemChatMessage::new(text, overlay);
         let locale = Locale::from_str(&self.config.load().locale).unwrap_or(Locale::EnUs);
         let be_packet = World::component_to_bedrock_text(text, locale);
@@ -10910,7 +10952,7 @@ pub struct CalculatedRespawnPoint {
 }
 
 /// Represents the player's chat mode settings.
-#[derive(Debug, Clone)]
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum ChatMode {
     /// Chat is enabled for the player.
     Enabled,

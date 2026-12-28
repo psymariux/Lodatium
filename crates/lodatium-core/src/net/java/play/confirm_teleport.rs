@@ -1032,4 +1032,202 @@ mod view_tests {
         assert!(world.encoded_chunk_cache.is_empty());
         Ok(())
     }
+
+    #[tokio::test(flavor = "multi_thread")]
+    async fn spawn_java_player_sends_server_data() -> TestResult<()> {
+        use lodatium_protocol::java::client::play::CServerData;
+
+        let (server, world, player, peer) = java_player_with_peer()?;
+        let mut decoder = TCPNetworkDecoder::new(tokio::io::BufReader::new(peer));
+        server
+            .get_status()
+            .lock()
+            .unwrap_or_else(std::sync::PoisonError::into_inner)
+            .status_response
+            .description = TextComponent::text("Test MOTD");
+        server
+            .get_status()
+            .lock()
+            .unwrap_or_else(std::sync::PoisonError::into_inner)
+            .status_response
+            .favicon = Some("data:image/png;base64,AQID".to_string());
+
+        assert!(
+            world
+                .spawn_java_player(&server.basic_config, &player, &server)
+                .await
+        );
+        let server_data_id = CServerData::to_id(CURRENT_MC_VERSION);
+        let packets = received_packets(&player, &mut decoder).await?;
+        let (_, payload) = packets
+            .iter()
+            .find(|(id, _)| *id == server_data_id)
+            .ok_or("CServerData packet was not sent on join")?;
+        assert!(
+            payload
+                .windows("Test MOTD".len())
+                .any(|bytes| bytes == b"Test MOTD")
+        );
+        assert!(payload.ends_with(&[1, 3, 1, 2, 3]));
+        Ok(())
+    }
+
+    #[tokio::test(flavor = "multi_thread")]
+    async fn combat_tracker_sends_enter_and_end_packets() -> TestResult<()> {
+        use crate::entity::Entity;
+        use crate::entity::combat::RESET_COMBAT_STATUS_TIME;
+        use crate::entity::mob::zombie::zombie::ZombieEntity;
+        use lodatium_data::damage::DamageType;
+        use lodatium_data::entity::EntityType;
+        use lodatium_protocol::java::client::play::{CCombatEnd, CCombatEnter};
+
+        let (server, world, player, peer) = java_player_with_peer()?;
+        let mut decoder = TCPNetworkDecoder::new(tokio::io::BufReader::new(peer));
+        player.set_gamemode(GameMode::Survival);
+        player
+            .living_entity
+            .entity
+            .invulnerable
+            .store(false, std::sync::atomic::Ordering::Relaxed);
+        let zombie = ZombieEntity::new(Entity::new(
+            world.clone(),
+            Vector3::new(0.0, 64.0, 0.0),
+            &EntityType::ZOMBIE,
+        ));
+
+        world
+            .level_time
+            .lock()
+            .unwrap_or_else(std::sync::PoisonError::into_inner)
+            .world_age = 10;
+        assert!(player.living_entity.damage_with_context(
+            player.as_ref(),
+            2.0,
+            DamageType::MOB_ATTACK,
+            None,
+            Some(zombie.as_ref()),
+            Some(zombie.as_ref()),
+        ));
+
+        let enter_id = CCombatEnter::to_id(CURRENT_MC_VERSION);
+        let end_id = CCombatEnd::to_id(CURRENT_MC_VERSION);
+        let packets = received_packets(&player, &mut decoder).await?;
+        assert!(packets.iter().any(|(id, _)| *id == enter_id));
+        assert!(!packets.iter().any(|(id, _)| *id == end_id));
+
+        world
+            .level_time
+            .lock()
+            .unwrap_or_else(std::sync::PoisonError::into_inner)
+            .world_age = 10 + RESET_COMBAT_STATUS_TIME + 1;
+        player.tick(&server);
+        let packets = received_packets(&player, &mut decoder).await?;
+        let (_, payload) = packets
+            .iter()
+            .find(|(id, _)| *id == end_id)
+            .ok_or("CCombatEnd packet was not sent after combat timeout")?;
+        let mut payload = payload.as_slice();
+        assert_eq!(
+            i64::from(payload.get_var_int()?.0),
+            RESET_COMBAT_STATUS_TIME + 1
+        );
+        Ok(())
+    }
+
+    #[tokio::test(flavor = "multi_thread")]
+    async fn chat_mode_filters_system_and_chat_messages_and_refuses_hidden_send() -> TestResult<()>
+    {
+        use crate::entity::player::ChatMode;
+        use lodatium_protocol::java::client::play::CSystemChatMessage;
+
+        let (server, world, player, peer) = java_player_with_peer()?;
+        let mut decoder = TCPNetworkDecoder::new(tokio::io::BufReader::new(peer));
+        let sys_id = CSystemChatMessage::to_id(CURRENT_MC_VERSION);
+        let chat_id = CDisguisedChatMessage::to_id(CURRENT_MC_VERSION);
+        let java = player.client.java().ok_or("expected Java client")?;
+
+        let set_mode = |mode: ChatMode| {
+            let mut cfg = (*player.config.load_full()).clone();
+            cfg.chat_mode = mode;
+            player.config.store(Arc::new(cfg));
+        };
+        let contains_bytes = |packets: &[(i32, Vec<u8>)], id: i32, needle: &[u8]| {
+            packets.iter().any(|(pid, payload)| {
+                *pid == id && payload.windows(needle.len()).any(|w| w == needle)
+            })
+        };
+
+        // Hidden: drops non-overlay system messages and all chat; allows overlay and refuses incoming chat.
+        set_mode(ChatMode::Hidden);
+        player.send_system_message(&TextComponent::text("sys-hidden"));
+        world.broadcast_system_message(&TextComponent::text("bcast-sys-hidden"), false);
+        player.send_system_message_raw(&TextComponent::text("overlay-ok"), true);
+        player.send_message(
+            &TextComponent::text("chat-hidden"),
+            0,
+            &TextComponent::empty(),
+            None,
+        );
+        world.broadcast_message(
+            &TextComponent::text("bcast-chat-hidden"),
+            &TextComponent::empty(),
+            0,
+            None,
+        );
+        java.handle_chat_message(
+            &server,
+            &player,
+            SChatMessage {
+                message: "hello",
+                timestamp: 0,
+                salt: 0,
+                signature: None,
+                message_count: VarInt(0),
+                acknowledged: &[],
+                checksum: 0,
+            },
+        )
+        .await;
+        let packets = received_packets(&player, &mut decoder).await?;
+        assert!(!contains_bytes(&packets, sys_id, b"sys-hidden"));
+        assert!(!contains_bytes(&packets, sys_id, b"bcast-sys-hidden"));
+        assert!(contains_bytes(&packets, sys_id, b"overlay-ok"));
+        assert!(!contains_bytes(&packets, chat_id, b"chat-hidden"));
+        assert!(!contains_bytes(&packets, chat_id, b"bcast-chat-hidden"));
+        assert!(contains_bytes(&packets, sys_id, b"chat.disabled.options"));
+
+        // CommandsOnly: delivers system messages, drops player/disguised chat.
+        set_mode(ChatMode::CommandsOnly);
+        player.send_system_message(&TextComponent::text("sys-cmd"));
+        player.send_message(
+            &TextComponent::text("chat-cmd"),
+            0,
+            &TextComponent::empty(),
+            None,
+        );
+        world.broadcast_message(
+            &TextComponent::text("bcast-chat-cmd"),
+            &TextComponent::empty(),
+            0,
+            None,
+        );
+        let packets = received_packets(&player, &mut decoder).await?;
+        assert!(contains_bytes(&packets, sys_id, b"sys-cmd"));
+        assert!(!contains_bytes(&packets, chat_id, b"chat-cmd"));
+        assert!(!contains_bytes(&packets, chat_id, b"bcast-chat-cmd"));
+
+        // Enabled: delivers both system and chat messages.
+        set_mode(ChatMode::Enabled);
+        player.send_system_message(&TextComponent::text("sys-on"));
+        world.broadcast_message(
+            &TextComponent::text("bcast-chat-on"),
+            &TextComponent::empty(),
+            0,
+            None,
+        );
+        let packets = received_packets(&player, &mut decoder).await?;
+        assert!(contains_bytes(&packets, sys_id, b"sys-on"));
+        assert!(contains_bytes(&packets, chat_id, b"bcast-chat-on"));
+        Ok(())
+    }
 }

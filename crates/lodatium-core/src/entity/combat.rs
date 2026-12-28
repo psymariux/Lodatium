@@ -525,6 +525,12 @@ pub struct CombatEntry {
     pub attacker_is_player: bool,
 }
 
+#[derive(Debug, Clone, Copy, Default, PartialEq, Eq)]
+pub struct CombatTransition {
+    pub left_duration: Option<i64>,
+    pub entered: bool,
+}
+
 #[derive(Default)]
 pub struct CombatTracker {
     entries: Vec<CombatEntry>,
@@ -552,8 +558,8 @@ impl CombatTracker {
         damage: f32,
         source: Option<&dyn EntityBase>,
         cause: Option<&dyn EntityBase>,
-    ) {
-        self.recheck_status(current_tick, is_alive);
+    ) -> CombatTransition {
+        let left_duration = self.recheck_status(current_tick, is_alive);
 
         let attacker = cause.or(source);
         let attacker_id = attacker.map(|e| e.get_entity().entity_id);
@@ -612,25 +618,37 @@ impl CombatTracker {
         self.last_damage_time = current_tick;
         self.taking_damage = true;
 
-        if !self.in_combat && is_alive && attacker_is_living {
+        let entered = if !self.in_combat && is_alive && attacker_is_living {
             self.in_combat = true;
             self.combat_start_time = current_tick;
             self.combat_end_time = self.combat_start_time;
+            true
+        } else {
+            false
+        };
+        CombatTransition {
+            left_duration,
+            entered,
         }
     }
 
-    pub fn recheck_status(&mut self, current_tick: i64, is_alive: bool) {
+    pub fn recheck_status(&mut self, current_tick: i64, is_alive: bool) -> Option<i64> {
         let reset = if self.in_combat {
             RESET_COMBAT_STATUS_TIME
         } else {
             RESET_DAMAGE_STATUS_TIME
         };
         if self.taking_damage && (!is_alive || current_tick - self.last_damage_time > reset) {
+            let was_in_combat = self.in_combat;
             self.taking_damage = false;
             self.in_combat = false;
             self.combat_end_time = current_tick;
             self.entries.clear();
+            if was_in_combat {
+                return Some(self.combat_end_time - self.combat_start_time);
+            }
         }
+        None
     }
 
     #[must_use]

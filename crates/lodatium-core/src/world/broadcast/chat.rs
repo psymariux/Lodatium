@@ -17,7 +17,16 @@ impl World {
         let je_packet = CSystemChatMessage::new(message, overlay);
         let be_packet =
             Self::component_to_bedrock_text(message, lodatium_util::translation::Locale::EnUs);
-        self.broadcast_editioned(&je_packet, &be_packet);
+        let players = self.players.load();
+        let credits = self.players_in_credits.load();
+        Self::broadcast_editioned_to(
+            &je_packet,
+            &be_packet,
+            players
+                .iter()
+                .chain(credits.iter())
+                .filter(|player| player.accepts_system_messages(overlay)),
+        );
     }
 
     pub(crate) fn component_to_bedrock_text(
@@ -59,7 +68,14 @@ impl World {
 
         let players = self.players.load();
         let credits = self.players_in_credits.load();
-        Self::broadcast_editioned_to(&je_packet, &be_packet, players.iter().chain(credits.iter()));
+        Self::broadcast_editioned_to(
+            &je_packet,
+            &be_packet,
+            players
+                .iter()
+                .chain(credits.iter())
+                .filter(|player| player.accepts_chat_messages()),
+        );
     }
 
     pub fn broadcast_chat_message(
