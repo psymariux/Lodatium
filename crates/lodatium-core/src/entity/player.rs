@@ -7334,7 +7334,6 @@ impl Player {
         }
     }
 
-    // TODO: port vanilla `BadOmenMobEffect` (peaceful/raid level checks, player pos, no fallback).
     pub fn tick_raid_omen(&self) {
         if self.is_spectator() {
             return;
@@ -7347,25 +7346,20 @@ impl Player {
             if !world.dimension.can_start_raid {
                 return;
             }
+            let level_info = world.level_info.load();
+            if level_info.difficulty == lodatium_util::difficulty::Difficulty::Peaceful
+                || !level_info.game_rules.raids
+            {
+                return;
+            }
             let player_pos = self.living_entity.entity.block_pos.load();
             let pos_f64 = self.living_entity.entity.pos.load();
 
-            let village_pos = world
-                .is_village(&player_pos)
-                .then_some(player_pos)
-                .or_else(|| {
-                    world.raids.try_lock().ok().and_then(|raids| {
-                        raids
-                            .get_nearby_raid(&player_pos, 64.0 * 64.0)
-                            .map(|r| r.center)
-                    })
-                });
-
-            if let Some(pos) = village_pos {
+            if world.is_village(&player_pos) {
                 if let Some(p) = self.world().get_player_by_uuid(self.gameprofile.id) {
                     let bad_omen_amplifier = bad_omen.amplifier;
                     p.living_entity.remove_effect(&StatusEffect::BAD_OMEN);
-                    p.set_raid_omen_position(pos);
+                    p.set_raid_omen_position(player_pos);
                     let effect = Effect {
                         effect_type: &StatusEffect::RAID_OMEN,
                         duration: 600,
@@ -7377,7 +7371,11 @@ impl Player {
                     };
                     p.add_effect(effect);
                 }
-                world.play_sound(Sound::BlockBellResonate, SoundCategory::Neutral, &pos_f64);
+                world.play_sound(
+                    Sound::EventMobEffectRaidOmen,
+                    SoundCategory::Neutral,
+                    &pos_f64,
+                );
             }
         }
     }

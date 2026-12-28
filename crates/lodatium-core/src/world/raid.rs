@@ -588,24 +588,35 @@ impl Raid {
     }
 
     #[must_use]
-    pub fn find_random_spawn_pos(&self, max_tries: usize) -> Option<BlockPos> {
-        let seconds_remaining = self.raid_cooldown_ticks / 20;
-        let how_far = 0.22 * (seconds_remaining as f32) - 0.24;
+    pub fn find_random_spawn_pos(
+        &self,
+        world: &World,
+        proximity: i32,
+        max_tries: usize,
+    ) -> Option<BlockPos> {
+        let ring = (2 - proximity).max(0) as f32;
+        let radius = 32.0 * ring;
         let start_angle = rand::random::<f32>() * std::f32::consts::PI * 2.0;
 
         for i in 0..max_tries {
             let angle = start_angle + std::f32::consts::PI * (i as f32) / 8.0;
-            let spawn_x = self.center.0.x
-                + ((angle.cos() * 32.0 * how_far) as i32)
-                + (rand::random::<i32>().rem_euclid(3)) * (how_far as i32);
-            let spawn_z = self.center.0.z
-                + ((angle.sin() * 32.0 * how_far) as i32)
-                + (rand::random::<i32>().rem_euclid(3)) * (how_far as i32);
-            let spawn_y = self.center.0.y;
-
+            let jitter_x = rand::random::<i32>().rem_euclid(5);
+            let jitter_z = rand::random::<i32>().rem_euclid(5);
+            let spawn_x = self.center.0.x + ((angle.cos() * radius) as i32) + jitter_x;
+            let spawn_z = self.center.0.z + ((angle.sin() * radius) as i32) + jitter_z;
+            let chunk_pos = lodatium_util::math::vector2::Vector2::new(spawn_x >> 4, spawn_z >> 4);
+            if !world.level.is_chunk_loaded(&chunk_pos) {
+                continue;
+            }
+            let top_y =
+                world.get_top_block(lodatium_util::math::vector2::Vector2::new(spawn_x, spawn_z));
+            let spawn_y = if top_y > world.min_y && (top_y - self.center.0.y).abs() <= 96 {
+                top_y
+            } else {
+                self.center.0.y
+            };
             if (spawn_y - self.center.0.y).abs() <= 96 {
-                let spawn_pos = BlockPos(Vector3::new(spawn_x, spawn_y, spawn_z));
-                return Some(spawn_pos);
+                return Some(BlockPos(Vector3::new(spawn_x, spawn_y, spawn_z)));
             }
         }
         None
@@ -803,6 +814,21 @@ impl Raid {
                 return;
             }
 
+            if self.ticks_active.is_multiple_of(20) {
+                self.update_players(world);
+                self.update_living_raiders(world);
+                let alive = self.get_total_raiders_alive();
+                if alive > 0 && alive <= 2 {
+                    self.bossbar.title = TextComponent::translate(
+                        "event.minecraft.raid.raiders_remaining",
+                        [TextComponent::text(alive.to_string())],
+                    );
+                } else {
+                    self.bossbar.title = TextComponent::translate("event.minecraft.raid", []);
+                }
+                self.update_bossbar(world);
+            }
+
             let raiders_alive = self.get_total_raiders_alive();
             if raiders_alive == 0 && self.has_more_waves() {
                 if self.raid_cooldown_ticks <= 0 {
@@ -812,7 +838,14 @@ impl Raid {
                     }
                 } else {
                     if self.wave_spawn_pos.is_none() && self.raid_cooldown_ticks % 5 == 0 {
-                        self.wave_spawn_pos = self.find_random_spawn_pos(8);
+                        let proximity = if self.raid_cooldown_ticks >= 100 {
+                            0
+                        } else if self.raid_cooldown_ticks >= 40 {
+                            1
+                        } else {
+                            2
+                        };
+                        self.wave_spawn_pos = self.find_random_spawn_pos(world, proximity, 8);
                     }
 
                     if self.raid_cooldown_ticks == Self::DEFAULT_PRE_RAID_TICKS
@@ -829,25 +862,10 @@ impl Raid {
                 }
             }
 
-            if self.ticks_active.is_multiple_of(20) {
-                self.update_players(world);
-                self.update_living_raiders(world);
-                let alive = self.get_total_raiders_alive();
-                if alive > 0 && alive <= 2 {
-                    self.bossbar.title = TextComponent::translate(
-                        "event.minecraft.raid.raiders_remaining",
-                        [TextComponent::text(alive.to_string())],
-                    );
-                } else {
-                    self.bossbar.title = TextComponent::translate("event.minecraft.raid", []);
-                }
-                self.update_bossbar(world);
-            }
-
             while self.should_spawn_group() {
                 let spawn_pos = self
                     .wave_spawn_pos
-                    .or_else(|| self.find_random_spawn_pos(20))
+                    .or_else(|| self.find_random_spawn_pos(world, 2, 20))
                     .unwrap_or(self.center);
 
                 if !self.wave_approved && world.has_listeners::<RaidSpawnWaveEvent>() {
@@ -1147,5 +1165,141 @@ impl World {
                 }
             }
         }
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::entity::ai::test_support;
+    use lodatium_data::dimension::Dimension;
+    use lodatium_data::game_rules::GameRule;
+    use lodatium_util::GameMode;
+    use lodatium_util::math::vector2::Vector2;
+    use lodatium_world::chunk::ChunkData;
+
+    type TestResult = Result<(), Box<dyn std::error::Error>>;
+
+    #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+    async fn raid_wave_cooldown_resets_before_second_wave_and_spawns_only_in_loaded_chunks()
+    -> TestResult {
+        let folder = tempfile::tempdir()?;
+        let server = test_support::server(&folder).await?;
+        let world = server.get_world_from_dimension(&Dimension::OVERWORLD);
+        for cx in -2..=2 {
+            for cz in -2..=2 {
+                let cp = Vector2::new(cx, cz);
+                let chunk = ChunkData::empty_sync(cx, cz);
+                world.level.loaded_chunks.insert(cp, chunk);
+                let ent_chunk = world.level.get_entity_chunk(cp).await;
+                ent_chunk
+                    .live
+                    .store(true, std::sync::atomic::Ordering::Release);
+            }
+        }
+
+        let mut raid = Raid::new(1, BlockPos::new(0, 64, 0), Difficulty::Normal);
+        raid.raid_cooldown_ticks = 0;
+        let mut notices = Vec::new();
+        raid.tick(&world, &mut notices);
+        assert_eq!(raid.groups_spawned, 1);
+        assert!(raid.get_total_raiders_alive() > 0);
+
+        // Clear wave 1 raiders and advance to the next 20-tick boundary.
+        raid.group_raider_map.clear();
+        raid.ticks_active = 19;
+        notices.clear();
+        raid.tick(&world, &mut notices);
+        assert_eq!(raid.groups_spawned, 1);
+        assert_eq!(raid.raid_cooldown_ticks, Raid::DEFAULT_PRE_RAID_TICKS);
+
+        // Ticking while cooldown > 0 decrements the countdown and must not spawn wave 2.
+        raid.ticks_active = 21;
+        raid.tick(&world, &mut notices);
+        assert_eq!(raid.groups_spawned, 1);
+        assert_eq!(raid.raid_cooldown_ticks, Raid::DEFAULT_PRE_RAID_TICKS - 1);
+
+        // Under view distance 2 (radius 2 chunks loaded), outer ring 0 finds none,
+        // and inner ring 2 finds a loaded chunk inside -2..=2.
+        assert!(raid.find_random_spawn_pos(&world, 0, 16).is_none());
+        let pos = raid
+            .find_random_spawn_pos(&world, 2, 16)
+            .ok_or("expected a loaded spawn position at proximity 2")?;
+        let cp = pos.chunk_position();
+        assert!(cp.x.abs() <= 2 && cp.y.abs() <= 2);
+
+        server.shutdown().await;
+        Ok(())
+    }
+
+    #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+    async fn bad_omen_checks_difficulty_gamerule_and_village() -> TestResult {
+        let folder = tempfile::tempdir()?;
+        let server = test_support::server(&folder).await?;
+        let world = server.get_world_from_dimension(&Dimension::OVERWORLD);
+        let (player, _peer) = test_support::java_sound_recipient(&server, &world, "OmenTest")?;
+        player.set_gamemode(GameMode::Survival);
+        let pos = BlockPos::new(0, 64, 0);
+        player.living_entity.entity.block_pos.store(pos);
+
+        let grant_bad_omen = || {
+            player.living_entity.remove_effect(&StatusEffect::RAID_OMEN);
+            player.add_effect(Effect {
+                effect_type: &StatusEffect::BAD_OMEN,
+                duration: 1000,
+                amplifier: 0,
+                ambient: false,
+                show_particles: true,
+                show_icon: true,
+                blend: true,
+            });
+        };
+
+        // Outside a village, even near an existing raid center, Bad Omen must not convert.
+        world
+            .raids
+            .lock()
+            .unwrap()
+            .raid_map
+            .insert(1, Raid::new(1, pos, Difficulty::Normal));
+        grant_bad_omen();
+        player.tick_raid_omen();
+        assert!(player.has_effect(&StatusEffect::BAD_OMEN));
+        assert!(!player.has_effect(&StatusEffect::RAID_OMEN));
+
+        // Peaceful difficulty blocks conversion.
+        let mut info = (**world.level_info.load()).clone();
+        info.difficulty = Difficulty::Peaceful;
+        world.level_info.store(Arc::new(info));
+        grant_bad_omen();
+        player.tick_raid_omen();
+        assert!(!player.has_effect(&StatusEffect::RAID_OMEN));
+
+        // Disabled raids game rule blocks conversion.
+        let mut info = (**world.level_info.load()).clone();
+        info.difficulty = Difficulty::Normal;
+        world.level_info.store(Arc::new(info));
+        world.set_game_rule_by(
+            &GameRule::Raids,
+            lodatium_data::game_rules::GameRuleValue::Bool(false),
+            None,
+        );
+        grant_bad_omen();
+        player.tick_raid_omen();
+        assert!(!player.has_effect(&StatusEffect::RAID_OMEN));
+
+        // Spectator mode blocks conversion.
+        world.set_game_rule_by(
+            &GameRule::Raids,
+            lodatium_data::game_rules::GameRuleValue::Bool(true),
+            None,
+        );
+        player.set_gamemode(GameMode::Spectator);
+        grant_bad_omen();
+        player.tick_raid_omen();
+        assert!(!player.has_effect(&StatusEffect::RAID_OMEN));
+
+        server.shutdown().await;
+        Ok(())
     }
 }
