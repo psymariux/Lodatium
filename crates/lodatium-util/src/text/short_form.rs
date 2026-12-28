@@ -126,6 +126,13 @@ pub(super) fn components<'de, D: Deserializer<'de>>(
     Ok(list.into_iter().map(|c| c.0).collect())
 }
 
+/// An optional boxed component (used for `separator` on `nbt` components).
+pub(super) fn optional_boxed_component<'de, D: Deserializer<'de>>(
+    deserializer: D,
+) -> Result<Option<Box<TextComponentBase>>, D::Error> {
+    Ok(Option::<Component>::deserialize(deserializer)?.map(|c| Box::new(c.0)))
+}
+
 /// A list of translation arguments (`with`).
 pub(super) fn arguments<'de, D: Deserializer<'de>>(
     deserializer: D,

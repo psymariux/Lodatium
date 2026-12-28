@@ -65,6 +65,7 @@ pub mod client_suggestions;
 pub mod commands;
 pub mod context;
 pub mod node;
+pub mod text_resolve;
 
 pub mod dispatcher {
     pub use lodatium_command::dispatcher::*;
