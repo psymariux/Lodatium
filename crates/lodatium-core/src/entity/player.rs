@@ -4320,6 +4320,7 @@ impl Player {
         self.tick_health();
         self.tick_scoreboard_criteria(server);
         self.tick_raid_omen();
+        self.turtle_helmet_tick();
         self.tick_maps(server);
 
         // Anti-spam counter decay
@@ -4529,6 +4530,42 @@ impl Player {
             self.add_exhaustion(0.2);
         } else {
             self.add_exhaustion(0.05);
+        }
+    }
+
+    fn is_equipped(&self, item: &'static lodatium_data::item::Item) -> bool {
+        std::iter::once(EquipmentSlot::MAIN_HAND)
+            .chain(self.inventory.equipment_slots.values().cloned())
+            .any(|slot| {
+                self.inventory
+                    .equipment_slot_index(&slot)
+                    .is_some_and(|index| {
+                        let stack = self.inventory.get_slot(index);
+                        stack.item.id == item.id
+                            && stack
+                                .get_data_component::<EquippableImpl>()
+                                .is_some_and(|equippable| *equippable.slot == slot)
+                    })
+            })
+    }
+
+    /// Refreshes Water Breathing out of water while wearing a turtle helmet.
+    pub fn turtle_helmet_tick(&self) {
+        if self.living_entity.is_dead_or_dying() || self.is_spectator() {
+            return;
+        }
+        if !self.living_entity.entity.is_submerged_in_water()
+            && self.is_equipped(&lodatium_data::item::Item::TURTLE_HELMET)
+        {
+            self.add_effect(Effect {
+                effect_type: &StatusEffect::WATER_BREATHING,
+                duration: 200,
+                amplifier: 0,
+                ambient: false,
+                show_particles: false,
+                show_icon: true,
+                blend: false,
+            });
         }
     }
 
@@ -12341,5 +12378,81 @@ mod tests {
         write_last_death_location(&mut nbt, &"Not A Valid Dimension!".to_string(), &pos);
 
         assert_eq!(read_last_death_location(&nbt), None);
+    }
+
+    #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+    async fn turtle_helmet_refreshes_water_breathing_out_of_water()
+    -> Result<(), Box<dyn std::error::Error>> {
+        use crate::entity::ai::test_support::java_sound_recipient;
+        use crate::test_support::TestServer;
+        use lodatium_data::Block;
+        use lodatium_data::data_component_impl::EquipmentSlot;
+        use lodatium_data::dimension::Dimension;
+        use lodatium_data::effect::StatusEffect;
+        use lodatium_data::item::Item;
+        use lodatium_data::item_stack::ItemStack;
+        use lodatium_data::potion::Effect;
+        use lodatium_inventory::Inventory;
+        use lodatium_world::world::BlockFlags;
+
+        let server = TestServer::new();
+        let world = server.get_world_from_dimension(&Dimension::OVERWORLD);
+        let (player, _peer) = java_sound_recipient(&server, &world, "TurtleTest")?;
+        let helmet = ItemStack::new(1, &Item::TURTLE_HELMET);
+
+        // Holding it in the main hand must not grant water breathing.
+        player.inventory.set_stack(0, helmet.clone());
+        player.turtle_helmet_tick();
+        assert!(player.get_effect(&StatusEffect::WATER_BREATHING).is_none());
+
+        // Equipping it on the head out of water grants 200 ticks without particles.
+        player.inventory.set_stack(0, ItemStack::EMPTY.clone());
+        let head_slot = player
+            .inventory
+            .equipment_slot_index(&EquipmentSlot::HEAD)
+            .ok_or("missing head slot")?;
+        player.inventory.set_stack(head_slot, helmet);
+        player.turtle_helmet_tick();
+        let effect = player
+            .get_effect(&StatusEffect::WATER_BREATHING)
+            .ok_or("missing water breathing")?;
+        assert_eq!(effect.duration, 200);
+        assert_eq!(effect.amplifier, 0);
+        assert!(!effect.ambient);
+        assert!(!effect.show_particles);
+        assert!(effect.show_icon);
+
+        // Submerging the player's eyes stops refreshing the effect.
+        player
+            .living_entity
+            .remove_effect(&StatusEffect::WATER_BREATHING);
+        player.add_effect(Effect {
+            effect_type: &StatusEffect::WATER_BREATHING,
+            duration: 100,
+            amplifier: 0,
+            ambient: false,
+            show_particles: false,
+            show_icon: true,
+            blend: false,
+        });
+        let eye_pos = BlockPos::floored_v(player.living_entity.entity.get_eye_pos());
+        world.level.loaded_chunks.insert(
+            eye_pos.chunk_position(),
+            lodatium_world::chunk::ChunkData::empty_sync(
+                eye_pos.chunk_position().x,
+                eye_pos.chunk_position().y,
+            ),
+        );
+        world.set_block_state(
+            &eye_pos,
+            Block::WATER.default_state.id,
+            BlockFlags::NOTIFY_ALL,
+        );
+        player.turtle_helmet_tick();
+        let submerged_effect = player
+            .get_effect(&StatusEffect::WATER_BREATHING)
+            .ok_or("missing water breathing while submerged")?;
+        assert_eq!(submerged_effect.duration, 100);
+        Ok(())
     }
 }
