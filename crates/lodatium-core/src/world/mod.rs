@@ -1439,7 +1439,10 @@ impl World {
         let mut groups: FxHashMap<Vector2<i32>, (bool, Vec<NbtCompound>)> = FxHashMap::default();
         for entity in entities {
             let base_entity = entity.get_entity();
-            if base_entity.is_removed() || is_saved_as_passenger(entity.as_ref()) {
+            if base_entity.is_removed()
+                || !base_entity.entity_type.saveable
+                || is_saved_as_passenger(entity.as_ref())
+            {
                 continue;
             }
             // A pearl its thrower keeps is saved in the player file, until its chunk unloads.
@@ -7750,10 +7753,10 @@ impl WorldPortalExt for WorldPortal {
 }
 
 fn saving_vehicle(entity: &dyn EntityBase) -> Option<Arc<dyn EntityBase>> {
-    entity
-        .get_entity()
-        .get_vehicle()
-        .filter(|vehicle| vehicle.get_player().is_none() && !vehicle.get_entity().is_removed())
+    entity.get_entity().get_vehicle().filter(|vehicle| {
+        let vehicle = vehicle.get_entity();
+        vehicle.entity_type.saveable && !vehicle.is_removed()
+    })
 }
 
 fn is_saved_as_passenger(entity: &dyn EntityBase) -> bool {

@@ -7357,7 +7357,8 @@ impl Entity {
         let passengers: Vec<NbtTag> = passengers
             .iter()
             .filter(|passenger| {
-                passenger.get_player().is_none() && !passenger.get_entity().is_removed()
+                let passenger = passenger.get_entity();
+                passenger.entity_type.saveable && !passenger.is_removed()
             })
             .map(|passenger| {
                 let mut tag = NbtCompound::new();

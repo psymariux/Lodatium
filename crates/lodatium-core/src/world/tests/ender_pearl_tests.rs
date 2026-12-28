@@ -13,7 +13,7 @@ use crate::{
     data::VanillaData,
     entity::{
         Entity, EntityBase, player::simulated_player::SimulatedPlayer,
-        projectile::ender_pearl::EnderPearlEntity,
+        projectile::ender_pearl::EnderPearlEntity, r#type::from_type,
     },
     item::{ItemBehaviour, items::ender_pearl::EnderPearlItem},
     server::Server,
@@ -329,5 +329,40 @@ async fn a_dead_thrower_takes_the_pearl_unless_the_game_rule_is_off()
     kept.tick(kept.as_ref(), &server);
     assert!(kept.get_entity().is_removed());
     assert!(pearls(&world).is_empty());
+    Ok(())
+}
+
+#[tokio::test]
+async fn types_vanilla_never_saves_stay_out_of_the_chunk() -> Result<(), Box<dyn std::error::Error>>
+{
+    let server = server_with_nether();
+    let world = server.get_world_from_dimension(&Dimension::OVERWORLD);
+    let pos = Vector3::new(8.5, 64.0, 8.5);
+    let spawn = |entity_type: &'static EntityType| {
+        let entity = from_type(entity_type, pos, &world, Uuid::new_v4());
+        assert!(world.add_entity_silent(entity.clone()));
+        entity
+    };
+    let pig = spawn(&EntityType::PIG);
+    let riding = spawn(&EntityType::FISHING_BOBBER);
+    pig.get_entity().add_passenger(pig.clone(), riding);
+    let bobber = spawn(&EntityType::FISHING_BOBBER);
+    let cow = spawn(&EntityType::COW);
+    bobber.get_entity().add_passenger(bobber.clone(), cow);
+    spawn(&EntityType::LIGHTNING_BOLT);
+
+    world.save().await?;
+    let chunk = world.level.get_entity_chunk(Vector2::new(0, 0)).await;
+    let records = chunk
+        .data
+        .lock()
+        .unwrap_or_else(std::sync::PoisonError::into_inner);
+    let mut ids: Vec<_> = records
+        .iter()
+        .filter_map(|record| record.get_string("id"))
+        .collect();
+    ids.sort_unstable();
+    assert_eq!(ids, ["minecraft:cow", "minecraft:pig"]);
+    assert!(records.iter().all(|record| !record.has("Passengers")));
     Ok(())
 }
