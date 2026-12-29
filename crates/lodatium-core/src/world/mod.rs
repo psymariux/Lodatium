@@ -74,6 +74,7 @@ use crate::{
     entity::{
         Entity, EntityBase, RemovalReason,
         player::Player,
+        projectile::ender_pearl::EnderPearlEntity,
         r#type::{load_entity_from_nbt, load_static_entity_from_nbt, self_and_passengers},
     },
     error::LodatiumError,
@@ -357,6 +358,13 @@ impl BlockTicksThisTick {
     }
 }
 
+/// Chunk tickets that run out, each chunk with the world age its ticket ends at.
+#[derive(Default)]
+struct TimedTickets {
+    portal: std::sync::Mutex<FxHashMap<Vector2<i32>, i64>>,
+    ender_pearl: std::sync::Mutex<FxHashMap<Vector2<i32>, i64>>,
+}
+
 #[repr(C)]
 pub struct World {
     /// Represents the World's Unique Identifier
@@ -408,7 +416,7 @@ pub struct World {
     /// Persisted vanilla POI storage for portals, test controllers, and other block POIs.
     pub portal_poi: std::sync::Mutex<portal::PortalPoiStorage>,
     pending_portal_teleports: crossbeam::queue::SegQueue<PendingPortalTeleport>,
-    portal_tickets: std::sync::Mutex<FxHashMap<Vector2<i32>, i64>>,
+    timed_tickets: TimedTickets,
     pending_mounts: crossbeam::queue::SegQueue<(i32, Uuid)>,
     poi_chunk_receiver: std::sync::Mutex<Receiver<(ChunkPos, Weak<ChunkData>)>>,
     /// Villager job sites and their current owners.
@@ -628,7 +636,7 @@ impl World {
             spawning_chunks: std::sync::Mutex::new(Vec::new()),
             portal_poi: std::sync::Mutex::new(portal_poi),
             pending_portal_teleports: crossbeam::queue::SegQueue::new(),
-            portal_tickets: std::sync::Mutex::default(),
+            timed_tickets: TimedTickets::default(),
             pending_mounts: crossbeam::queue::SegQueue::new(),
             poi_chunk_receiver: std::sync::Mutex::new(poi_chunk_receiver),
             wandering_trader_spawner: wandering_trader_spawner::WanderingTraderSpawner::default(),
@@ -952,6 +960,7 @@ impl World {
             .unwrap_or_else(std::sync::PoisonError::into_inner)
             .clone();
         self.collect_portal_chunks(&mut forced_chunks);
+        self.collect_ender_pearl_chunks(&mut forced_chunks);
         forced_chunks.extend(
             self.game_test_forced_chunks
                 .lock()
@@ -1120,6 +1129,7 @@ impl World {
                             .unwrap_or_else(std::sync::PoisonError::into_inner)
                             .contains_key(&pos)
                         || world.has_portal_ticket(pos)
+                        || world.has_ender_pearl_ticket(pos)
                         || world.dragon_fight.as_ref().is_some_and(|fight| {
                             let fight = fight
                                 .lock()
@@ -1224,23 +1234,90 @@ impl World {
         lodatium_world::chunk_system::ChunkLoading::get_level_from_simulation_distance(1);
 
     pub(crate) fn place_portal_ticket(&self, pos: BlockPos) {
-        let center = pos.chunk_position();
-        let expires = self
-            .get_world_age()
-            .saturating_add(Self::PORTAL_TICKET_TIMEOUT);
-        let mut tickets = self
-            .portal_tickets
+        self.place_timed_ticket(
+            &self.timed_tickets.portal,
+            pos.chunk_position(),
+            Self::PORTAL_TICKET_LEVEL,
+            Self::PORTAL_TICKET_TIMEOUT,
+        );
+    }
+
+    fn place_timed_ticket(
+        &self,
+        tickets: &std::sync::Mutex<FxHashMap<Vector2<i32>, i64>>,
+        center: Vector2<i32>,
+        level: i8,
+        timeout: i64,
+    ) {
+        let expires = self.get_world_age().saturating_add(timeout);
+        let mut tickets = tickets
             .lock()
             .unwrap_or_else(std::sync::PoisonError::into_inner);
         if tickets.insert(center, expires).is_none() {
-            let mut loading = self
-                .level
-                .chunk_loading
-                .lock()
-                .unwrap_or_else(std::sync::PoisonError::into_inner);
-            loading.add_ticket(center, Self::PORTAL_TICKET_LEVEL);
-            loading.send_change();
+            self.add_loading_ticket(center, level);
         }
+    }
+
+    fn add_loading_ticket(&self, center: Vector2<i32>, level: i8) {
+        let mut loading = self
+            .level
+            .chunk_loading
+            .lock()
+            .unwrap_or_else(std::sync::PoisonError::into_inner);
+        loading.add_ticket(center, level);
+        loading.send_change();
+    }
+
+    fn remove_loading_ticket(&self, center: Vector2<i32>, level: i8) {
+        let mut loading = self
+            .level
+            .chunk_loading
+            .lock()
+            .unwrap_or_else(std::sync::PoisonError::into_inner);
+        loading.remove_ticket(center, level);
+        loading.send_change();
+    }
+
+    // Java `TicketType.ENDER_PEARL` at radius 2: the pearl's chunk ticks entities and two
+    // rings around it are loaded.
+    pub(crate) const ENDER_PEARL_TICKET_TIMEOUT: i64 = 40;
+    const ENDER_PEARL_TICKET_LEVEL: i8 =
+        lodatium_world::chunk_system::ChunkLoading::get_level_from_view_distance(2);
+
+    pub(crate) fn place_ender_pearl_ticket(&self, center: Vector2<i32>) {
+        self.place_timed_ticket(
+            &self.timed_tickets.ender_pearl,
+            center,
+            Self::ENDER_PEARL_TICKET_LEVEL,
+            Self::ENDER_PEARL_TICKET_TIMEOUT,
+        );
+    }
+
+    fn has_ender_pearl_ticket(&self, pos: Vector2<i32>) -> bool {
+        self.timed_tickets
+            .ender_pearl
+            .lock()
+            .unwrap_or_else(std::sync::PoisonError::into_inner)
+            .contains_key(&pos)
+    }
+
+    fn collect_ender_pearl_chunks(&self, active: &mut FxHashSet<Vector2<i32>>) {
+        let now = self.get_world_age();
+        self.timed_tickets
+            .ender_pearl
+            .lock()
+            .unwrap_or_else(std::sync::PoisonError::into_inner)
+            .retain(|center, expires| {
+                // Vanilla counts this ticket down only once the chunk is there.
+                if !self.level.is_chunk_loaded(center) {
+                    *expires = now.saturating_add(Self::ENDER_PEARL_TICKET_TIMEOUT);
+                } else if now >= *expires {
+                    self.remove_loading_ticket(*center, Self::ENDER_PEARL_TICKET_LEVEL);
+                    return false;
+                }
+                active.insert(*center);
+                true
+            });
     }
 
     fn portal_chunks(center: Vector2<i32>) -> impl Iterator<Item = Vector2<i32>> {
@@ -1252,7 +1329,8 @@ impl World {
     fn has_portal_ticket(&self, pos: Vector2<i32>) -> bool {
         let now = self.get_world_age();
         let tickets = self
-            .portal_tickets
+            .timed_tickets
+            .portal
             .lock()
             .unwrap_or_else(std::sync::PoisonError::into_inner);
         Self::portal_chunks(pos)
@@ -1261,18 +1339,13 @@ impl World {
 
     fn collect_portal_chunks(&self, active: &mut FxHashSet<Vector2<i32>>) {
         let now = self.get_world_age();
-        self.portal_tickets
+        self.timed_tickets
+            .portal
             .lock()
             .unwrap_or_else(std::sync::PoisonError::into_inner)
             .retain(|center, expires| {
                 if now >= *expires {
-                    let mut loading = self
-                        .level
-                        .chunk_loading
-                        .lock()
-                        .unwrap_or_else(std::sync::PoisonError::into_inner);
-                    loading.remove_ticket(*center, Self::PORTAL_TICKET_LEVEL);
-                    loading.send_change();
+                    self.remove_loading_ticket(*center, Self::PORTAL_TICKET_LEVEL);
                     return false;
                 }
                 active.extend(Self::portal_chunks(*center));
@@ -1365,8 +1438,20 @@ impl World {
         let mut groups: FxHashMap<Vector2<i32>, (bool, Vec<NbtCompound>)> = FxHashMap::default();
         for entity in entities {
             let base_entity = entity.get_entity();
-            if base_entity.is_removed() || is_saved_as_passenger(entity.as_ref()) {
+            if base_entity.is_removed()
+                || !base_entity.entity_type.saveable
+                || is_saved_as_passenger(entity.as_ref())
+            {
                 continue;
+            }
+            // A pearl its thrower keeps is saved in the player file, until its chunk unloads.
+            if let Some(pearl) = entity.cast_any().downcast_ref::<EnderPearlEntity>()
+                && let Some(holder) = pearl.holder()
+            {
+                if !unloading {
+                    continue;
+                }
+                holder.deregister_ender_pearl(base_entity.entity_uuid);
             }
             let mut nbt = NbtCompound::new();
             entity.write_nbt(&mut nbt);
@@ -7661,10 +7746,10 @@ impl WorldPortalExt for WorldPortal {
 }
 
 fn saving_vehicle(entity: &dyn EntityBase) -> Option<Arc<dyn EntityBase>> {
-    entity
-        .get_entity()
-        .get_vehicle()
-        .filter(|vehicle| vehicle.get_player().is_none() && !vehicle.get_entity().is_removed())
+    entity.get_entity().get_vehicle().filter(|vehicle| {
+        let vehicle = vehicle.get_entity();
+        vehicle.entity_type.saveable && !vehicle.is_removed()
+    })
 }
 
 fn is_saved_as_passenger(entity: &dyn EntityBase) -> bool {

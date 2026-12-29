@@ -3,6 +3,7 @@ use crate::world::portal::TeleportTransition;
 pub mod advancement;
 pub mod client_move;
 pub mod client_push;
+mod ender_pearls;
 mod shoulders;
 pub mod simulated_player;
 pub mod statistics;
@@ -953,6 +954,7 @@ pub struct Player {
     /// Inbound packets waiting to be processed during player tick.
     pub inbound_packets: SegQueue<RawPacket>,
     shoulders: Mutex<shoulders::Shoulders>,
+    ender_pearls: Mutex<ender_pearls::EnderPearls>,
 }
 
 use base64::prelude::*;
@@ -1171,6 +1173,7 @@ impl Player {
         Self {
             living_entity,
             shoulders: Mutex::new(shoulders::Shoulders::default()),
+            ender_pearls: Mutex::default(),
             config: ArcSwap::new(Arc::new(config)),
             pending_kills: tokio::sync::RwLock::default(),
             disconnecting_simulated: AtomicBool::new(false),
@@ -1956,6 +1959,7 @@ impl Player {
             StatisticCategory::Custom,
             std::iter::once((statistics::CustomStatistic::LeaveGame as i32, 1)),
         );
+        self.unload_ender_pearls();
         let world = self.world();
         if world.remove_player(self, true).await.is_none() {
             // A dimension change can detach the player before disconnect.
@@ -10468,6 +10472,7 @@ impl EntityBase for Player {
     #[expect(clippy::too_many_lines)]
     fn write_custom_nbt(&self, nbt: &mut NbtCompound) {
         self.write_shoulders(nbt);
+        self.write_ender_pearls(nbt);
         nbt.put_int("DataVersion", DATA_VERSION);
         let refunds = self
             .pending_item_refunds
@@ -10607,6 +10612,7 @@ impl EntityBase for Player {
     #[expect(clippy::too_many_lines)]
     fn read_custom_nbt(&self, nbt: &NbtCompound) {
         self.read_shoulders(nbt);
+        self.read_ender_pearls(nbt);
         self.inventory.read_nbt_non_mut(nbt);
         *self
             .pending_item_refunds

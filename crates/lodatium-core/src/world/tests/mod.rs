@@ -1,3 +1,4 @@
+mod ender_pearl_tests;
 mod late_peaceful_tests;
 mod plugin_event_tests;
 mod tnt_bench;
