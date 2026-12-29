@@ -155,7 +155,11 @@ struct AddExecutor;
 impl CommandExecutor for AddExecutor {
     fn execute(&self, context: &CommandContext) -> CommandExecutorResult {
         let namespace = IdentifierArgumentType::get(context, "id")?.to_string();
-        let text_component = ComponentArgumentType::get(context, "name")?;
+        let text_component = crate::command::text_resolve::resolve_text_component(
+            &ComponentArgumentType::get(context, "name")?,
+            &context.source,
+            context.source.entity.as_deref(),
+        );
         let server = context.source.server();
 
         if server.bossbars.lock().unwrap().has_bossbar(&namespace) {
@@ -438,7 +442,11 @@ impl CommandExecutor for SetExecutor {
                 Ok(max_value)
             }
             CommandValueSet::Name => {
-                let name = ComponentArgumentType::get(context, "name")?;
+                let name = crate::command::text_resolve::resolve_text_component(
+                    &ComponentArgumentType::get(context, "name")?,
+                    &context.source,
+                    context.source.entity.as_deref(),
+                );
                 server
                     .bossbars
                     .lock()

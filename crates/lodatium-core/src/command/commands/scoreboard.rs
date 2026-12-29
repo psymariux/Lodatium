@@ -65,7 +65,12 @@ impl CommandExecutor for ModifyExecutor {
         let name = ObjectiveArgumentType::get(context, ARG_OBJECTIVE)?;
         let modification = match self {
             Self::DisplayName => {
-                Modification::DisplayName(ComponentArgumentType::get(context, ARG_DISPLAY_NAME)?)
+                let display = crate::command::text_resolve::resolve_text_component(
+                    &ComponentArgumentType::get(context, ARG_DISPLAY_NAME)?,
+                    &context.source,
+                    context.source.entity.as_deref(),
+                );
+                Modification::DisplayName(display)
             }
             Self::RenderType(render_type) => Modification::RenderType(*render_type),
             Self::DisplayAutoUpdate => {
@@ -101,10 +106,13 @@ impl FormatArgument {
         Ok(match self {
             Self::Clear => None,
             Self::Blank => Some(NumberFormat::Blank),
-            Self::Fixed => Some(NumberFormat::Fixed(ComponentArgumentType::get(
-                context,
-                ARG_CONTENTS,
-            )?)),
+            Self::Fixed => Some(NumberFormat::Fixed(
+                crate::command::text_resolve::resolve_text_component(
+                    &ComponentArgumentType::get(context, ARG_CONTENTS)?,
+                    &context.source,
+                    context.source.entity.as_deref(),
+                ),
+            )),
             Self::Styled => Some(NumberFormat::Styled(
                 context.get_argument::<Style>(ARG_STYLE)?.clone(),
             )),
@@ -319,7 +327,11 @@ impl CommandExecutor for ObjectivesAddExecutor {
         let criterion = *context.get_argument::<ObjectiveCriterion>(ARG_CRITERION)?;
 
         let display_name = if self.has_display_name {
-            ComponentArgumentType::get(context, ARG_DISPLAY_NAME)?
+            crate::command::text_resolve::resolve_text_component(
+                &ComponentArgumentType::get(context, ARG_DISPLAY_NAME)?,
+                &context.source,
+                context.source.entity.as_deref(),
+            )
         } else {
             TextComponent::text(objective_name.to_string())
         };
@@ -683,8 +695,16 @@ impl CommandExecutor for PlayersDisplayExecutor {
         let (holder_label, single) = holder_component(&holders);
         let (display, format, key) = match *self {
             Self::Name(set) => (
-                set.then(|| ComponentArgumentType::get(context, ARG_SCORE_NAME))
-                    .transpose()?,
+                set.then(|| {
+                    ComponentArgumentType::get(context, ARG_SCORE_NAME).map(|comp| {
+                        crate::command::text_resolve::resolve_text_component(
+                            &comp,
+                            &context.source,
+                            context.source.entity.as_deref(),
+                        )
+                    })
+                })
+                .transpose()?,
                 None,
                 match (set, single) {
                     (true, true) => {

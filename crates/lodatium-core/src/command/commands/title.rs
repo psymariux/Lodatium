@@ -61,7 +61,12 @@ impl CommandExecutor for TitleExecutor {
         let mode = self.0;
 
         for target in &targets {
-            target.show_title(&text, &mode);
+            let resolved = crate::command::text_resolve::resolve_text_component(
+                &text,
+                &context.source,
+                Some(target.as_ref()),
+            );
+            target.show_title(&resolved, &mode);
         }
 
         let mode_name = format!("{mode:?}").to_lowercase();

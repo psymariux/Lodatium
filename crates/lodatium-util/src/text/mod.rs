@@ -128,6 +128,41 @@ impl TextComponentBase {
                     compound.put_string("separator", sep.to_string());
                 }
             }
+            TextContent::Score { score } => {
+                let mut score_nbt = lodatium_nbt::NbtCompound::new();
+                score_nbt.put_string("name", score.name.to_string());
+                score_nbt.put_string("objective", score.objective.to_string());
+                compound.put_compound("score", score_nbt);
+            }
+            TextContent::Nbt {
+                nbt,
+                storage,
+                entity,
+                block,
+                interpret,
+                plain,
+                separator,
+            } => {
+                compound.put_string("nbt", nbt.to_string());
+                if let Some(storage) = storage {
+                    compound.put_string("storage", storage.to_string());
+                }
+                if let Some(entity) = entity {
+                    compound.put_string("entity", entity.to_string());
+                }
+                if let Some(block) = block {
+                    compound.put_string("block", block.to_string());
+                }
+                if *interpret {
+                    compound.put_bool("interpret", true);
+                }
+                if *plain {
+                    compound.put_bool("plain", true);
+                }
+                if let Some(separator) = separator {
+                    compound.put("separator", separator.to_nbt_tag_for_version(version));
+                }
+            }
             TextContent::Keybind { keybind } => {
                 compound.put_string("keybind", keybind.to_string());
             }
@@ -496,6 +531,62 @@ impl TextComponentBase {
                     map.insert(
                         "separator".to_string(),
                         serde_json::Value::String(sep.to_string()),
+                    );
+                }
+            }
+            TextContent::Score { score } => {
+                let mut score_map = serde_json::Map::new();
+                score_map.insert(
+                    "name".to_string(),
+                    serde_json::Value::String(score.name.to_string()),
+                );
+                score_map.insert(
+                    "objective".to_string(),
+                    serde_json::Value::String(score.objective.to_string()),
+                );
+                map.insert("score".to_string(), serde_json::Value::Object(score_map));
+            }
+            TextContent::Nbt {
+                nbt,
+                storage,
+                entity,
+                block,
+                interpret,
+                plain,
+                separator,
+            } => {
+                map.insert(
+                    "nbt".to_string(),
+                    serde_json::Value::String(nbt.to_string()),
+                );
+                if let Some(storage) = storage {
+                    map.insert(
+                        "storage".to_string(),
+                        serde_json::Value::String(storage.to_string()),
+                    );
+                }
+                if let Some(entity) = entity {
+                    map.insert(
+                        "entity".to_string(),
+                        serde_json::Value::String(entity.to_string()),
+                    );
+                }
+                if let Some(block) = block {
+                    map.insert(
+                        "block".to_string(),
+                        serde_json::Value::String(block.to_string()),
+                    );
+                }
+                if *interpret {
+                    map.insert("interpret".to_string(), serde_json::Value::Bool(true));
+                }
+                if *plain {
+                    map.insert("plain".to_string(), serde_json::Value::Bool(true));
+                }
+                if let Some(separator) = separator {
+                    map.insert(
+                        "separator".to_string(),
+                        separator.to_json_value_for_version(version),
                     );
                 }
             }
@@ -1044,6 +1135,7 @@ impl TextComponentBase {
                 selector,
                 separator: _,
             } => selector.into_owned(),
+            TextContent::Score { .. } | TextContent::Nbt { .. } => String::new(),
             TextContent::Keybind { keybind } => keybind.into_owned(),
             TextContent::Custom { key, with, .. } => translation_to_pretty(key, Locale::EnUs, with),
             TextContent::PlayerSprite { ref profile, .. } => profile
@@ -1114,6 +1206,7 @@ impl TextComponentBase {
                 }
             }
             TextContent::EntityNames { selector, .. } => text.push_str(selector),
+            TextContent::Score { .. } | TextContent::Nbt { .. } => {}
             TextContent::Keybind { keybind } => text.push_str(keybind),
             TextContent::Custom { key, .. } => {
                 let _ = write!(text, "%{key}");
@@ -1214,6 +1307,7 @@ impl TextComponentBase {
                 }));
             }
             TextContent::EntityNames { selector, .. } => text.push_str(selector),
+            TextContent::Score { .. } | TextContent::Nbt { .. } => {}
             TextContent::Keybind { keybind } => text.push_str(keybind),
             TextContent::Custom { key, with, .. } => {
                 text.push_str(&get_translation_text(key.clone(), locale, with.clone()));
@@ -1264,6 +1358,7 @@ impl TextComponentBase {
                 selector,
                 separator: _,
             } => selector.into_owned(),
+            TextContent::Score { .. } | TextContent::Nbt { .. } => String::new(),
             TextContent::Keybind { keybind } => keybind.into_owned(),
             TextContent::Custom { key, with, .. } => get_translation_text(key, locale, with),
             TextContent::PlayerSprite { profile, .. } => profile
@@ -2235,12 +2330,58 @@ fn is_valid_property_map(properties: &serde_json::Value) -> bool {
     }
 }
 
+/// Target holder and objective referenced by a `score` text component.
+#[derive(Clone, Debug, Serialize, Deserialize, PartialEq, Eq, Hash)]
+pub struct ScoreContent {
+    /// Score holder name, entity selector, or `*` for the resolved target.
+    pub name: Cow<'static, str>,
+    /// Scoreboard objective name.
+    pub objective: Cow<'static, str>,
+}
+
 /// The content type of the text component.
 #[derive(Clone, Debug, Serialize, Deserialize, PartialEq, Eq, Hash)]
 #[serde(untagged)]
 pub enum TextContent {
     /// Raw, untranslated text.
     Text { text: Cow<'static, str> },
+    /// Displays a scoreboard value resolved on the server.
+    Score { score: ScoreContent },
+    /// Displays NBT data read from storage, an entity, or a block entity.
+    Nbt {
+        /// NBT path expression.
+        nbt: Cow<'static, str>,
+        /// Optional command storage ID.
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        storage: Option<Cow<'static, str>>,
+        /// Optional entity selector.
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        entity: Option<Cow<'static, str>>,
+        /// Optional block coordinates.
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        block: Option<Cow<'static, str>>,
+        /// Whether matched string/compound values are interpreted as text components.
+        #[serde(
+            default,
+            skip_serializing_if = "is_false",
+            deserialize_with = "bool_or_byte"
+        )]
+        interpret: bool,
+        /// Whether SNBT output should be emitted as plain uncolored text.
+        #[serde(
+            default,
+            skip_serializing_if = "is_false",
+            deserialize_with = "bool_or_byte"
+        )]
+        plain: bool,
+        /// Optional separator component between multiple matched values.
+        #[serde(
+            default,
+            skip_serializing_if = "Option::is_none",
+            deserialize_with = "short_form::optional_boxed_component"
+        )]
+        separator: Option<Box<TextComponentBase>>,
+    },
     /// Text that should be translated on the client.
     Translate {
         /// The translation key (e.g. "multiplayer.player.joined").
@@ -2303,6 +2444,11 @@ const fn default_hat() -> bool {
     true
 }
 
+#[expect(clippy::trivially_copy_pass_by_ref)]
+const fn is_false(value: &bool) -> bool {
+    !*value
+}
+
 /// NBT has no booleans, so [`TextComponent::from_nbt`] hands over `hat` as a
 /// byte, which vanilla's `NbtOps` also reads as a boolean.
 fn bool_or_byte<'de, D: Deserializer<'de>>(deserializer: D) -> Result<bool, D::Error> {
@@ -2348,6 +2494,33 @@ mod test {
     /// The client expects the hover event payload to be inlined next to `action`.
     /// Nesting it under `item`/`entity` makes the component fail to decode and
     /// kicks the player off the server.
+    #[test]
+    fn score_and_nbt_round_trip_json_and_nbt() {
+        let score_json = r#"{"score":{"name":"Alice","objective":"points"},"color":"green"}"#;
+        let score_comp: TextComponent = serde_json::from_str(score_json).unwrap();
+        let score_nbt = lodatium_nbt::tag::NbtTag::Compound(score_comp.0.to_nbt_compound());
+        let score_from_nbt = TextComponent::try_from_nbt(&score_nbt).unwrap();
+        assert_eq!(score_comp, score_from_nbt);
+        let score_back_json = score_comp
+            .0
+            .to_json_value_for_version(&JavaMinecraftVersion::V_26_4);
+        assert_eq!(score_back_json["score"]["name"], "Alice");
+        assert_eq!(score_back_json["score"]["objective"], "points");
+
+        let nbt_json = r#"{"nbt":"items[].id","storage":"test:box","interpret":true,"separator":{"text":", ","color":"gray"}}"#;
+        let nbt_comp: TextComponent = serde_json::from_str(nbt_json).unwrap();
+        let nbt_tag = lodatium_nbt::tag::NbtTag::Compound(nbt_comp.0.to_nbt_compound());
+        let nbt_from_nbt = TextComponent::try_from_nbt(&nbt_tag).unwrap();
+        assert_eq!(nbt_comp, nbt_from_nbt);
+        let nbt_back_json = nbt_comp
+            .0
+            .to_json_value_for_version(&JavaMinecraftVersion::V_26_4);
+        assert_eq!(nbt_back_json["nbt"], "items[].id");
+        assert_eq!(nbt_back_json["storage"], "test:box");
+        assert_eq!(nbt_back_json["interpret"], true);
+        assert_eq!(nbt_back_json["separator"]["text"], ", ");
+    }
+
     #[test]
     fn hover_event_payload_is_inlined() {
         let show_item = TextComponent::text("sword")
