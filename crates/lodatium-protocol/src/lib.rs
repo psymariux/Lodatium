@@ -242,6 +242,7 @@ pub struct StatusResponse {
     /// The version on which the server is running. (Optional)
     pub version: Option<Version>,
     /// Information about currently connected players. (Optional)
+    #[serde(skip_serializing_if = "Option::is_none")]
     pub players: Option<Players>,
     /// The description displayed, also called MOTD (Message of the Day). (Optional)
     pub description: TextComponent,
