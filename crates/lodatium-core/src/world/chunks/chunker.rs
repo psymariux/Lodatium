@@ -41,6 +41,75 @@ pub fn is_within_chebyshev_distance(
     (target.x - center.x).abs().max((target.y - center.y).abs()) <= distance
 }
 
+pub fn refresh_chunk_tickets(player: &Arc<Player>) {
+    if matches!(player.client.as_ref(), ClientPlatform::SimulatedPlayer(_))
+        || player.get_entity().is_removed()
+    {
+        return;
+    }
+    let world = player.world();
+    let chunk_center = player.get_entity().chunk_pos.load();
+    let view_distance = get_view_distance(player);
+    update_chunk_tickets(player, &world, chunk_center, view_distance);
+}
+
+fn update_chunk_tickets(
+    player: &Arc<Player>,
+    world: &Arc<World>,
+    chunk_center: Vector2<i32>,
+    view_distance: NonZero<u8>,
+) {
+    let is_spectator = player.is_spectator();
+    let spectators_generate_chunks = world
+        .level_info
+        .load()
+        .game_rules
+        .spectators_generate_chunks;
+
+    let new_view_level = (!is_spectator || spectators_generate_chunks).then(|| {
+        lodatium_world::chunk_system::ChunkLoading::get_level_from_view_distance(
+            u8::from(view_distance) + 1,
+        )
+    });
+
+    let new_sim_level = (!is_spectator || spectators_generate_chunks).then(|| {
+        let sim_dist = world.server.upgrade().map_or(16, |s| {
+            s.advanced_config.networking.java.simulation_distance.get()
+        });
+        lodatium_world::chunk_system::ChunkLoading::get_level_from_simulation_distance(sim_dist)
+    });
+
+    let mut lock = world
+        .level
+        .chunk_loading
+        .lock()
+        .unwrap_or_else(std::sync::PoisonError::into_inner);
+
+    let mut held_tickets = player
+        .held_chunk_tickets
+        .lock()
+        .unwrap_or_else(std::sync::PoisonError::into_inner);
+
+    if let Some(view) = new_view_level {
+        lock.add_ticket(chunk_center, view);
+    }
+    if let Some(sim) = new_sim_level {
+        lock.add_ticket(chunk_center, sim);
+    }
+
+    if let Some((held_center, held_view, held_sim)) =
+        held_tickets.replace((chunk_center, new_view_level, new_sim_level))
+    {
+        if let Some(view) = held_view {
+            lock.remove_ticket(held_center, view);
+        }
+        if let Some(sim) = held_sim {
+            lock.remove_ticket(held_center, sim);
+        }
+    }
+    lock.send_change();
+}
+
 #[allow(clippy::too_many_lines)]
 pub fn update_position(player: &Arc<Player>) {
     if matches!(player.client.as_ref(), ClientPlatform::SimulatedPlayer(_)) {
@@ -110,57 +179,7 @@ pub fn update_position(player: &Arc<Player>) {
         });
     }
     let level = &world.level;
-
-    let is_spectator = player.is_spectator();
-    let spectators_generate_chunks = world
-        .level_info
-        .load()
-        .game_rules
-        .spectators_generate_chunks;
-
-    let new_view_level = (!is_spectator || spectators_generate_chunks).then(|| {
-        lodatium_world::chunk_system::ChunkLoading::get_level_from_view_distance(
-            u8::from(view_distance) + 1,
-        )
-    });
-
-    let new_sim_level = (!is_spectator || spectators_generate_chunks).then(|| {
-        let sim_dist = world.server.upgrade().map_or(16, |s| {
-            s.advanced_config.networking.java.simulation_distance.get()
-        });
-        lodatium_world::chunk_system::ChunkLoading::get_level_from_simulation_distance(sim_dist)
-    });
-
-    {
-        let mut lock = level
-            .chunk_loading
-            .lock()
-            .unwrap_or_else(std::sync::PoisonError::into_inner);
-
-        let mut held_tickets = player
-            .held_chunk_tickets
-            .lock()
-            .unwrap_or_else(std::sync::PoisonError::into_inner);
-
-        if let Some(view) = new_view_level {
-            lock.add_ticket(new_chunk_center, view);
-        }
-        if let Some(sim) = new_sim_level {
-            lock.add_ticket(new_chunk_center, sim);
-        }
-
-        if let Some((held_center, held_view, held_sim)) =
-            held_tickets.replace((new_chunk_center, new_view_level, new_sim_level))
-        {
-            if let Some(view) = held_view {
-                lock.remove_ticket(held_center, view);
-            }
-            if let Some(sim) = held_sim {
-                lock.remove_ticket(held_center, sim);
-            }
-        }
-        lock.send_change();
-    };
+    update_chunk_tickets(player, &world, new_chunk_center, view_distance);
 
     let (loading, unloading) = Cylindrical::changed_chunks(old_cylindrical, new_cylindrical);
     let loading_chunks: Vec<_> = loading.collect();
