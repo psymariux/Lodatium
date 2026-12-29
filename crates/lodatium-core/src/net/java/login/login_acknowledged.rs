@@ -83,6 +83,38 @@ impl PendingConnection {
             self.send_packet_now(&CConfigServerLinks::new(&links)).await;
         }
 
+        let code_of_conduct = Self::resolve_code_of_conduct(server);
+        if self.version.load() >= JavaMinecraftVersion::V_1_21_9
+            && let Some(text) = code_of_conduct
+        {
+            self.awaiting_code_of_conduct = true;
+            self.send_packet_now(
+                &lodatium_protocol::java::client::config::CCodeOfConduct::new(&text),
+            )
+            .await;
+            debug!("sent code of conduct");
+            return None;
+        }
+        self.continue_after_code_of_conduct(server).await;
+        debug!("login acknowledged");
+        None
+    }
+
+    pub(crate) fn resolve_code_of_conduct(server: &Server) -> Option<String> {
+        let java = &server.advanced_config.networking.java;
+        if !java.enable_code_of_conduct {
+            return None;
+        }
+        if !java.code_of_conduct.is_empty() {
+            return Some(java.code_of_conduct.clone());
+        }
+        let path = std::path::Path::new("codeofconduct/en_us.txt");
+        let text = std::fs::read_to_string(path).ok()?;
+        (!text.is_empty()).then_some(text)
+    }
+
+    /// Resumes configuration after the optional code of conduct step completes.
+    pub async fn continue_after_code_of_conduct(&mut self, server: &Server) {
         let resource_config = &server.advanced_config.resource_pack.java;
         if resource_config.enabled {
             let uuid = Uuid::new_v3(&uuid::Uuid::NAMESPACE_DNS, resource_config.url.as_bytes());
@@ -102,8 +134,6 @@ impl PendingConnection {
         } else {
             self.start_known_packs(server).await;
         }
-        debug!("login acknowledged");
-        None
     }
 
     /// Starts the known packs exchange. Clients before 1.20.5 have no known packs, so

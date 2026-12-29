@@ -553,6 +553,19 @@ impl World {
             .await
     }
 
+    fn initial_border_size(server: &Weak<Server>) -> f64 {
+        server.upgrade().map_or(5.999_996_8E7, |server| {
+            (f64::from(
+                server
+                    .advanced_config
+                    .world
+                    .max_world_size
+                    .clamp(1, 29_999_984),
+            ) * 2.0)
+                .min(5.999_996_8E7)
+        })
+    }
+
     #[must_use]
     pub fn load(
         level: Arc<Level>,
@@ -607,7 +620,7 @@ impl World {
             worldborder: std::sync::Mutex::new(Worldborder::new(
                 0.0,
                 0.0,
-                5.999_996_8E7,
+                Self::initial_border_size(&server),
                 0,
                 5,
                 300,

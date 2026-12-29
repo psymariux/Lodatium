@@ -56,6 +56,21 @@ pub struct TCPNetworkDecoder<R: AsyncRead + Unpin> {
     compressed_scratch: Vec<u8>,
 }
 
+impl<R: tokio::io::AsyncBufRead + Unpin> TCPNetworkDecoder<R> {
+    /// Peeks the first available byte without consuming it from the buffered reader.
+    pub async fn peek_first_byte(&mut self) -> Result<Option<u8>, PacketDecodeError> {
+        use tokio::io::AsyncBufReadExt;
+        let Some(DecryptionReader::None(reader)) = self.reader.as_mut() else {
+            return Ok(None);
+        };
+        let buf = reader
+            .fill_buf()
+            .await
+            .map_err(|e| PacketDecodeError::FailedDecompression(e.to_string()))?;
+        Ok(buf.first().copied())
+    }
+}
+
 impl<R: AsyncRead + Unpin> TCPNetworkDecoder<R> {
     pub fn new(reader: R) -> Self {
         Self {

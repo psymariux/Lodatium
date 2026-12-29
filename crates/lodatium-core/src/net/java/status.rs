@@ -15,6 +15,10 @@ use tracing::debug;
 impl PendingConnection {
     pub async fn handle_status_request(&mut self, server: &Arc<Server>) {
         debug!("Handling status request");
+        if !server.advanced_config.networking.java.enable_status {
+            self.close();
+            return;
+        }
         let client_version = self.version.load();
         let mut status_response = {
             let status = server.get_status();

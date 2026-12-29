@@ -298,15 +298,23 @@ impl Level {
         dimension: Dimension,
     ) -> std::io::Result<Arc<Self>> {
         let settings = read_world_gen_settings(&root_folder);
+        let saved_structures = settings.as_ref().is_none_or(|s| s.generate_structures);
         let generator = settings
             .as_ref()
             .and_then(|settings| settings.dimensions.get(dimension.minecraft_name))
             .map(|settings| &settings.generator);
-        Self::from_root_folder_with_generator(level_config, root_folder, seed, dimension, generator)
-            .map_err(|err| match err {
-                ChunkConversionError::Io(err) => err,
-                other => std::io::Error::other(other),
-            })
+        Self::open_with_generator(
+            level_config,
+            root_folder,
+            seed,
+            dimension,
+            generator,
+            level_config.generate_structures && saved_structures,
+        )
+        .map_err(|err| match err {
+            ChunkConversionError::Io(err) => err,
+            other => std::io::Error::other(other),
+        })
     }
 
     /// Opens a level with the generator selected by the caller.
@@ -317,7 +325,30 @@ impl Level {
         dimension: Dimension,
         generator: Option<&Generator>,
     ) -> Result<Arc<Self>, ChunkConversionError> {
-        let world_gen = Self::configured_generator(Seed(seed as u64), dimension, generator);
+        let saved_structures =
+            read_world_gen_settings(&root_folder).is_none_or(|s| s.generate_structures);
+        Self::open_with_generator(
+            level_config,
+            root_folder,
+            seed,
+            dimension,
+            generator,
+            level_config.generate_structures && saved_structures,
+        )
+    }
+
+    fn open_with_generator(
+        level_config: &LevelConfig,
+        root_folder: PathBuf,
+        seed: i64,
+        dimension: Dimension,
+        generator: Option<&Generator>,
+        generate_structures: bool,
+    ) -> Result<Arc<Self>, ChunkConversionError> {
+        let mut world_gen = Self::configured_generator(Seed(seed as u64), dimension, generator);
+        if !generate_structures && let Some(wg) = Arc::get_mut(&mut world_gen) {
+            wg.disable_structures();
+        }
         let folder = LevelFolder::open(root_folder, world_gen.dimension(), &level_config.chunk)?;
         Ok(Self::from_folder_with_world_generator(
             level_config,
@@ -2578,5 +2609,26 @@ mod tests {
         let end_level =
             Level::from_root_folder(&config, root.clone(), 0, Dimension::THE_END).unwrap();
         assert_eq!(end_level.level_folder.dim_folder, root.join("DIM1"));
+    }
+
+    #[tokio::test]
+    async fn from_root_folder_disables_structures_when_configured_false() {
+        let temp_dir = TempDir::new().unwrap();
+        let config = LevelConfig {
+            generate_structures: false,
+            ..LevelConfig::default()
+        };
+        let level = Level::from_root_folder(
+            &config,
+            temp_dir.path().to_path_buf(),
+            7,
+            Dimension::OVERWORLD,
+        )
+        .unwrap();
+        assert!(
+            !level
+                .world_gen()
+                .can_locate_structure(0, lodatium_data::structures::StructureKeys::VillagePlains)
+        );
     }
 }

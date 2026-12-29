@@ -92,6 +92,8 @@ pub struct PendingConnection {
     pub known_packs_started: bool,
     /// Whether `CKnownPacks` was sent and its answer is still awaited.
     pub awaiting_known_packs: bool,
+    /// Whether `CCodeOfConduct` was sent and `SAcceptCodeOfConduct` is awaited.
+    pub awaiting_code_of_conduct: bool,
     /// Whether `CFinishConfig` was sent. `SAcknowledgeFinishConfig` is only valid after it.
     pub finish_config_sent: bool,
     /// For the connection packet events.
@@ -145,6 +147,7 @@ impl PendingConnection {
             login_success_sent: false,
             known_packs_started: false,
             awaiting_known_packs: false,
+            awaiting_code_of_conduct: false,
             finish_config_sent: false,
             pending_stream_keys: None,
             requested_compression: None,
@@ -388,6 +391,61 @@ impl PendingConnection {
         self.close();
     }
 
+    /// Formats a classic 1.6 legacy server list ping response packet (`0xFF`).
+    #[must_use]
+    pub fn format_legacy_ping_response(
+        version_name: &str,
+        motd: &str,
+        online: usize,
+        max_players: u32,
+    ) -> Vec<u8> {
+        let body =
+            format!("\u{00a7}1\x00127\x00{version_name}\x00{motd}\x00{online}\x00{max_players}");
+        let utf16: Vec<u16> = body.encode_utf16().collect();
+        let mut out = Vec::with_capacity(3 + utf16.len() * 2);
+        out.push(0xFF);
+        let char_count = u16::try_from(utf16.len()).unwrap_or(u16::MAX);
+        out.extend_from_slice(&char_count.to_be_bytes());
+        for unit in utf16 {
+            out.extend_from_slice(&unit.to_be_bytes());
+        }
+        out
+    }
+
+    async fn try_handle_legacy_ping(&mut self, server: &Arc<Server>) -> bool {
+        let close_token = self.close_token.clone();
+        let peeked = tokio::select! {
+            () = close_token.cancelled() => return true,
+            () = tokio::time::sleep(HANDSHAKE_IDLE_TIMEOUT) => {
+                debug!(
+                    "Client {} sent nothing for {}s before handshake, dropping it",
+                    self.id,
+                    HANDSHAKE_IDLE_TIMEOUT.as_secs()
+                );
+                self.close();
+                return true;
+            }
+            res = self.network_reader.peek_first_byte() => res,
+        };
+        let Ok(Some(0xFE)) = peeked else {
+            return false;
+        };
+        if server.advanced_config.networking.java.enable_status {
+            let motd = &server.advanced_config.networking.java.motd;
+            let online = server.get_player_count();
+            let max_players = server.advanced_config.networking.java.max_players;
+            let bytes = Self::format_legacy_ping_response(
+                &CURRENT_MC_VERSION.to_string(),
+                motd,
+                online,
+                max_players,
+            );
+            let _ = self.network_writer.write_raw_bytes(&bytes).await;
+        }
+        self.close();
+        true
+    }
+
     async fn read_haproxy_header(&mut self) -> bool {
         let Some(reader) = self.network_reader.reader_mut() else {
             return false;
@@ -440,6 +498,12 @@ impl PendingConnection {
         if server.advanced_config.networking.proxy.enabled
             && server.advanced_config.networking.proxy.haproxy.enabled
             && !self.read_haproxy_header().await
+        {
+            return PacketHandlerResult::Stop;
+        }
+
+        if self.connection_state.load() == ConnectionState::HandShake
+            && self.try_handle_legacy_ping(server).await
         {
             return PacketHandlerResult::Stop;
         }
@@ -712,6 +776,9 @@ impl PendingConnection {
             }
             id if id == SAcceptCodeOfConduct::to_id(version) => {
                 let _accept = SAcceptCodeOfConduct::read(&mut payload, &version)?;
+                if std::mem::take(&mut self.awaiting_code_of_conduct) {
+                    self.continue_after_code_of_conduct(server).await;
+                }
                 Ok(None)
             }
             _ => Err(ReadingError::Message(format!(
@@ -809,5 +876,101 @@ impl PendingConnection {
             packet.key,
             packet.payload.as_ref().map(|p| p.len())
         );
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn legacy_ping_response_encodes_utf16be_header_and_fields() {
+        let bytes = PendingConnection::format_legacy_ping_response("26.4", "Hello", 2, 20);
+        assert_eq!(bytes[0], 0xFF);
+        let char_count = u16::from_be_bytes([bytes[1], bytes[2]]) as usize;
+        assert_eq!(bytes.len(), 3 + char_count * 2);
+        let units: Vec<u16> = bytes[3..]
+            .as_chunks::<2>()
+            .0
+            .iter()
+            .map(|c| u16::from_be_bytes(*c))
+            .collect();
+        let decoded = String::from_utf16(&units).unwrap();
+        assert_eq!(decoded, "\u{00a7}1\x00127\x0026.4\x00Hello\x002\x0020");
+    }
+
+    #[test]
+    fn low_disk_space_check_respects_threshold() {
+        let tmp = tempfile::tempdir().unwrap();
+        assert!(Server::check_low_disk_space(tmp.path(), 0).is_none());
+        #[cfg(unix)]
+        assert!(Server::check_low_disk_space(tmp.path(), u64::MAX).is_some());
+    }
+
+    #[test]
+    fn vanilla_generator_disable_structures_clears_sets() {
+        use lodatium_world::generation::generator::GeneratorInit;
+        let mut generator = lodatium_world::generation::generator::VanillaGenerator::new(
+            lodatium_util::world_seed::Seed(42),
+            lodatium_data::dimension::Dimension::OVERWORLD,
+        );
+        assert!(!generator.enabled_structure_sets.is_empty());
+        generator.disable_structures();
+        assert!(generator.enabled_structure_sets.is_empty());
+        assert!(
+            !generator
+                .can_locate_structure(0, lodatium_data::structures::StructureKeys::VillagePlains)
+        );
+    }
+
+    #[tokio::test]
+    async fn enable_status_false_closes_status_request() -> Result<(), Box<dyn std::error::Error>> {
+        let folder = tempfile::tempdir()?;
+        let server = crate::entity::ai::test_support::server_with(&folder, |cfg| {
+            cfg.networking.java.enable_status = false;
+        })
+        .await?;
+        let (client_end, server_end) = tokio::io::duplex(1024);
+        let (read, write) = tokio::io::split(server_end);
+        let addr: SocketAddr = "127.0.0.1:25565".parse()?;
+        let mut conn = PendingConnection::from_transport(
+            Box::new(read),
+            Box::new(write),
+            addr,
+            1,
+            PacketRateLimiter::new(false, 100.0, 100.0),
+            Arc::downgrade(&server),
+        );
+        conn.handle_status_request(&server).await;
+        assert!(conn.is_closed());
+        drop(client_end);
+        Ok(())
+    }
+
+    #[tokio::test]
+    async fn resolve_code_of_conduct_respects_config_flag_and_text()
+    -> Result<(), Box<dyn std::error::Error>> {
+        let folder_off = tempfile::tempdir()?;
+        let server_off = crate::entity::ai::test_support::server_with(&folder_off, |cfg| {
+            cfg.networking.java.enable_code_of_conduct = false;
+            cfg.networking.java.code_of_conduct = "Be polite".to_string();
+        })
+        .await?;
+        assert_eq!(
+            PendingConnection::resolve_code_of_conduct(&server_off),
+            None
+        );
+
+        let folder_on = tempfile::tempdir()?;
+        let server_on = crate::entity::ai::test_support::server_with(&folder_on, |cfg| {
+            cfg.networking.java.enable_code_of_conduct = true;
+            cfg.networking.java.code_of_conduct = "Be polite".to_string();
+        })
+        .await?;
+        assert_eq!(
+            PendingConnection::resolve_code_of_conduct(&server_on),
+            Some("Be polite".to_string())
+        );
+        Ok(())
     }
 }
