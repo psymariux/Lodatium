@@ -53,9 +53,9 @@ use crate::entity::shearable::Shearable;
 use crate::entity::tnt::TNTEntity;
 use crate::entity::{Entity, EntityBase};
 use crate::plugin::api::events::player::player_shear_entity::PlayerShearEntityEvent;
-use crate::world::ExplosionInteraction;
 use crate::world::World;
 use crate::world::loot::{LootContextParameters, test_loot_condition};
+use crate::world::{Explosion, ExplosionInteraction};
 
 const PASSENGER_SINK_PER_SIZE: f64 = 0.015_625;
 const PICKUP_TIMER_DURATION: i32 = 100;
@@ -503,12 +503,14 @@ impl SulfurCubeEntity {
                 ExplosionInteraction::None
             };
             let pos = entity.pos.load();
-            world.explode_from(
-                self,
-                Vector3::new(pos.x, entity.get_y(0.0625), pos.z),
+            let blast = Explosion::new(
                 explosion.power as f32,
-                interaction,
-            );
+                Vector3::new(pos.x, entity.get_y(0.0625), pos.z),
+                world.get_block_interaction(interaction),
+            )
+            .with_source(self)
+            .with_fire(explosion.causes_fire);
+            world.run_explosion(&blast);
         }
 
         entity.remove();

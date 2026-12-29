@@ -452,3 +452,53 @@ async fn wind_burst_explosion_uses_large_gust_particle_and_immune_block_resistan
     world.level.shutdown().await;
     Ok(())
 }
+
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn an_explosion_that_asks_for_fire_lights_it() -> Result<(), Box<dyn std::error::Error>> {
+    use crate::enchantment::effects::{EnchantmentEntityEffectExt, explode::ExplodeEffect};
+    use crate::world::ExplosionInteraction;
+    use lodatium_data::enchantment::LevelBasedValue;
+
+    let folder = tempfile::tempdir()?;
+    let server = crate::entity::ai::test_support::server(&folder).await?;
+    let world = server.get_world_from_dimension(&Dimension::OVERWORLD);
+    let chunk_pos = BlockPos::new(8, 64, 8).chunk_position();
+    world
+        .level
+        .loaded_chunks
+        .insert(chunk_pos, ChunkData::empty_sync(chunk_pos.x, chunk_pos.y));
+    // Obsidian survives the blast, so only the air above it can catch.
+    for x in 0..16 {
+        for z in 0..16 {
+            world.set_block_state(
+                &BlockPos::new(x, 63, z),
+                Block::OBSIDIAN.default_state.id,
+                BlockFlags::FORCE_STATE,
+            );
+        }
+    }
+
+    ExplodeEffect::new(
+        false,
+        None,
+        None,
+        None,
+        Vector3::default(),
+        LevelBasedValue::Constant(3.0),
+        true,
+        ExplosionInteraction::Block,
+        None,
+        None,
+        None,
+    )
+    .apply(&world, 1, None, None, Vector3::new(8.0, 64.5, 8.0));
+
+    let lit = (0..16)
+        .flat_map(|x| (0..16).map(move |z| BlockPos::new(x, 64, z)))
+        .filter(|pos| world.get_block(pos) == &Block::FIRE)
+        .count();
+    assert!(lit > 0);
+
+    world.level.shutdown().await;
+    Ok(())
+}
