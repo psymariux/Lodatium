@@ -7,9 +7,10 @@ use lodatium_data::block_properties::{PoweredRailLikeProperties, RailShape};
 use lodatium_util::math::vector3::Vector3;
 use lodatium_util::math::{atan2, wrap_degrees};
 
-use super::behavior::{RIDEABLE_THRESHOLD, Rail, can_be_picked_up, exits, pushable_by};
+use super::behavior::{RIDEABLE_THRESHOLD, Rail, can_be_picked_up, exits};
 use super::{AbstractMinecart, MinecartType, RAIL_HEIGHT, is_minecart};
 use crate::entity::EntityBase;
+use crate::entity::vehicle::vehicle::{pushable_by, start_riding};
 use crate::world::World;
 
 /// Downhill acceleration per tick on a slope.
@@ -298,7 +299,7 @@ impl AbstractMinecart {
                 continue;
             }
             if !entity.has_passengers() && can_be_picked_up(other.as_ref()) {
-                Self::start_riding(entity, world, other);
+                start_riding(entity, world, other);
             } else {
                 other.push(caller);
             }

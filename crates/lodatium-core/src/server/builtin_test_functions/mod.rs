@@ -2,6 +2,7 @@ mod allay_interaction;
 mod armor_stand;
 mod block_placement_parity;
 mod block_tuning_and_invert;
+mod boat_pickup;
 mod brewing_stand;
 mod bubble_columns;
 mod buttons_levers_plates_variants;
@@ -104,6 +105,7 @@ pub fn ensure_builtin_test_functions_registered() {
         register_test_function("lodatium:shrieker_vibration_and_duration", sculk_shrieker::test_shrieker_vibration_and_duration);
         register_test_function("lodatium:allay_interaction", allay_interaction::test_allay_interaction);
         register_test_function("lodatium:armor_stand_dress_and_break", armor_stand::test_armor_stand_dress_and_break);
+        register_test_function("lodatium:boat_picks_up_mobs", boat_pickup::test_boat_picks_up_mobs);
         register_test_function("lodatium:fox_eating_pickup_and_death_drop", fox::test_fox_eating_pickup_and_death_drop);
         register_test_function("lodatium:fox_berry_harvesting_and_bush_immunity", fox::test_fox_berry_harvesting_and_bush_immunity);
         register_test_function("lodatium:fox_trust_and_breeding_inheritance", fox::test_fox_trust_and_breeding_inheritance);
