@@ -233,22 +233,31 @@ impl SimulatedPlayer {
         };
         let mut held = inventory.get_stack(slot_index);
         let before = held.clone();
-        let result = server.block_registry.use_with_item(
-            block,
-            &self.player,
-            position,
-            &hit,
-            &mut held,
-            &slot,
-            &server,
-            &world,
-        );
-        let result = if matches!(result, BlockActionResult::PassToDefaultBlockAction) {
-            server
-                .block_registry
-                .on_use(block, &self.player, position, &hit, &server, &world)
+        let skip_block_use = self.player.get_entity().is_sneaking()
+            && (!held.is_empty()
+                || !inventory
+                    .get_stack(PlayerInventory::OFF_HAND_SLOT)
+                    .is_empty());
+        let result = if skip_block_use {
+            BlockActionResult::Pass
         } else {
-            result
+            let result = server.block_registry.use_with_item(
+                block,
+                &self.player,
+                position,
+                &hit,
+                &mut held,
+                &slot,
+                &server,
+                &world,
+            );
+            if matches!(result, BlockActionResult::PassToDefaultBlockAction) {
+                server
+                    .block_registry
+                    .on_use(block, &self.player, position, &hit, &server, &world)
+            } else {
+                result
+            }
         };
         // block handlers may move the player, like the Java path stop there
         let in_world = || Arc::ptr_eq(&self.player.world(), &world);

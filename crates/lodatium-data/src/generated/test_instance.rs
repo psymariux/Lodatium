@@ -764,6 +764,9 @@ pub fn get_test_instance_json(path: &str) -> Option<&'static str> {
         "lodatium:referenced_environment" => Some(include_str!(
             "../../../../assets/tests/datapacks/lodatium-unit-test/data/lodatium/test_instance/referenced_environment.json"
         )),
+        "lodatium:rigid_block_support" => Some(include_str!(
+            "../../../../assets/tests/datapacks/lodatium-unit-test/data/lodatium/test_instance/rigid_block_support.json"
+        )),
         "lodatium:scaffolding_distance_and_collapse" => Some(include_str!(
             "../../../../assets/tests/datapacks/lodatium-unit-test/data/lodatium/test_instance/scaffolding_distance_and_collapse.json"
         )),
@@ -1308,6 +1311,7 @@ pub const fn all_test_instance_names() -> &'static [&'static str] {
         "lodatium:redstone_wire_strong_power_through_stone",
         "lodatium:redstone_wire_t_junction",
         "lodatium:referenced_environment",
+        "lodatium:rigid_block_support",
         "lodatium:scaffolding_distance_and_collapse",
         "lodatium:scaffolding_extend",
         "lodatium:scoreboard_automatic_criteria",

@@ -103,7 +103,7 @@ pub(crate) trait PressurePlate {
     fn can_pressure_plate_place_at(world: &dyn BlockAccessor, block_pos: &BlockPos) -> bool {
         let down_pos = block_pos.down();
         let floor = world.get_block_state(&down_pos);
-        floor.is_side_solid(BlockDirection::Up)
+        floor.is_side_rigid(BlockDirection::Up)
             || crate::block::can_support_center(world, &down_pos, BlockDirection::Up)
     }
 
