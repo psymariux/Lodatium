@@ -1129,6 +1129,77 @@ mod tests {
     }
 
     #[tokio::test]
+    async fn older_advancement_file_is_upgraded() {
+        let dir = tempdir().unwrap();
+        let manager = Arc::new(AdvancementManager::new(dir.path(), true, true));
+        let mut pa = PlayerAdvancement::new(manager, Uuid::new_v4());
+        // Renamed at data version 4769, one of them into another folder.
+        std::fs::write(
+            &pa.path,
+            r#"{
+          "minecraft:recipes/building_blocks/quartz_slab_from_stonecutting": {
+            "criteria": {"has_quartz_block": "2026-01-02 03:04:05 +0000"}, "done": true
+          },
+          "minecraft:recipes/building_blocks/mossy_stone_brick_wall_from_mossy_stone_brick_stonecutting": {
+            "criteria": {"has_mossy_stone_bricks": "2026-01-02 03:04:05 +0000"}, "done": true
+          },
+          "minecraft:story/root": {
+            "criteria": {"crafting_table": "2026-01-02 03:04:05 +0000"}, "done": true
+          },
+          "pack:custom": {"criteria": {"criterion": "2026-01-02 03:04:05 +0000"}, "done": true},
+          "DataVersion": 4671
+        }"#,
+        )
+        .unwrap();
+
+        pa.load().unwrap();
+        let renamed = [
+            "minecraft:recipes/building_blocks/quartz_slab_from_quartz_block_stonecutting",
+            "minecraft:recipes/decorations/mossy_stone_brick_wall_from_mossy_stone_bricks_stonecutting",
+        ];
+        for id in renamed {
+            let progress = pa.progress.map.get(&Identifier::parse(id).unwrap());
+            assert!(progress.is_some_and(AdvancementProgress::is_done), "{id}");
+        }
+        assert!(pa.progress.map[&Advancement::STORY_ROOT.id].is_done());
+        pa.save().await.unwrap();
+
+        let json: serde_json::Value =
+            serde_json::from_slice(&std::fs::read(&pa.path).unwrap()).unwrap();
+        assert_eq!(
+            json["DataVersion"],
+            lodatium_data::game_version::WORLD_VERSION
+        );
+        assert_eq!(json.as_object().unwrap().len(), 5);
+        for id in renamed {
+            assert_eq!(json[id]["done"], true, "{id}");
+        }
+        assert_eq!(json["pack:custom"]["done"], true);
+    }
+
+    #[tokio::test]
+    async fn unreadable_advancement_file_is_never_overwritten() {
+        let dir = tempdir().unwrap();
+        let manager = Arc::new(AdvancementManager::new(dir.path(), true, true));
+        let adv = dyn_adv(&manager, Advancement::STORY_ROOT);
+        let mut pa = PlayerAdvancement::new(manager, Uuid::new_v4());
+        let versioned = |version: i32| format!(r#"{{"DataVersion": {version}}}"#);
+        for content in [
+            // Newer than this server, and older than the worlds it loads.
+            versioned(lodatium_data::game_version::WORLD_VERSION + 1),
+            versioned(4670),
+            // Cut off in the middle.
+            r#"{"DataVersion": 4671, "minecraft:story/root": {"criteria": {"#.to_string(),
+        ] {
+            std::fs::write(&pa.path, &content).unwrap();
+            assert!(pa.reload().is_err(), "{content}");
+            assert!(pa.award(&adv, "crafting_table").awarded(), "{content}");
+            pa.save().await.unwrap();
+            assert_eq!(std::fs::read_to_string(&pa.path).unwrap(), content);
+        }
+    }
+
+    #[tokio::test]
     async fn save_disabled() {
         let temp_dir = tempdir().unwrap();
         let manager = Arc::new(AdvancementManager::new(temp_dir.path(), true, false));

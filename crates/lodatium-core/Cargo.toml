@@ -21,6 +21,7 @@ lodatium-config.workspace = true
 lodatium-command.workspace = true
 lodatium-inventory.workspace = true
 lodatium-world.workspace = true
+lodatium-datafix.workspace = true
 lodatium-data = { workspace = true, features = ["default"] }
 lodatium-protocol = { workspace = true, features = ["default"] }
 lodatium-macros.workspace = true

@@ -2411,6 +2411,7 @@ dependencies = [
  "lodatium-command",
  "lodatium-config",
  "lodatium-data",
+ "lodatium-datafix",
  "lodatium-gametest",
  "lodatium-inventory",
  "lodatium-macros",
