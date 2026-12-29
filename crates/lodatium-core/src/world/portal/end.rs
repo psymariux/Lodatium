@@ -1,14 +1,9 @@
 use std::sync::Arc;
 
-use lodatium_data::{Block, BlockDirection, entity::EntityType, fluid::Fluid, world::WorldEvent};
-use lodatium_util::{
-    GameMode,
-    math::{position::BlockPos, vector3::Vector3},
-};
-use lodatium_world::{chunk::ChunkHeightmapType, world::BlockFlags};
-use rand::RngExt;
+use lodatium_data::{Block, BlockDirection, world::WorldEvent};
+use lodatium_util::math::{position::BlockPos, vector3::Vector3};
+use lodatium_world::world::BlockFlags;
 
-use crate::entity::Entity;
 use crate::world::World;
 
 type EndPortalFrameProperties = lodatium_data::block_properties::EndPortalFrameLikeProperties;
@@ -57,112 +52,6 @@ impl EndPortal {
                         return Some(origin);
                     }
                 }
-            }
-        }
-        None
-    }
-
-    // PlayerSpawnFinder.findSpawn, used when returning without a valid personal spawn.
-    pub(super) async fn find_player_spawn(world: &World, spawn: BlockPos) -> Option<BlockPos> {
-        const ABSOLUTE_MAX_ATTEMPTS: i32 = 1024;
-        let mode = world
-            .server
-            .upgrade()?
-            .defaultgamemode
-            .lock()
-            .unwrap_or_else(std::sync::PoisonError::into_inner)
-            .gamemode;
-        if mode == GameMode::Spectator {
-            return Some(spawn);
-        }
-        if mode != GameMode::Adventure {
-            let border = world
-                .worldborder
-                .lock()
-                .unwrap_or_else(std::sync::PoisonError::into_inner)
-                .get_distance_to_border(f64::from(spawn.0.x), f64::from(spawn.0.z))
-                .floor() as i32;
-            let radius = if border <= 1 {
-                1
-            } else {
-                world
-                    .level_info
-                    .load()
-                    .game_rules
-                    .respawn_radius
-                    .clamp(0, i64::from(border)) as i32
-            };
-            let side = radius * 2 + 1;
-            let count = side.saturating_mul(side).min(ABSOLUTE_MAX_ATTEMPTS);
-            let step = if count <= 16 { count - 1 } else { 17 };
-            let offset = rand::rng().random_range(0..count);
-            for index in 0..count {
-                let value = (offset + step * index) % count;
-                let x = spawn.0.x + value % side - radius;
-                let z = spawn.0.z + value / side - radius;
-                let chunk = BlockPos::new(x, 0, z).chunk_position();
-                world.level.try_get_or_fetch_chunk(chunk, |_| ()).await?;
-                if let Some(pos) = Self::level_respawn_pos(world, x, z)
-                    && Self::clear_for_player(world, pos)
-                {
-                    return Some(pos);
-                }
-            }
-        }
-
-        world
-            .level
-            .try_get_or_fetch_chunk(spawn.chunk_position(), |_| ())
-            .await?;
-        let mut pos = spawn;
-        while pos.0.y < world.get_top_y() && !Self::clear_for_player(world, pos) {
-            pos = pos.up();
-        }
-        while pos.0.y > world.min_y + 1 && Self::clear_for_player(world, pos.down()) {
-            pos = pos.down();
-        }
-        Some(pos)
-    }
-
-    fn clear_for_player(world: &World, pos: BlockPos) -> bool {
-        let player = &EntityType::PLAYER;
-        let bounds =
-            Entity::make_bounding_box(player, pos.to_f64(), &Entity::type_dimensions(player));
-        world.is_space_empty(bounds)
-            && !world.contains_any_liquid(bounds)
-            && world.no_entity_collision(None, bounds)
-    }
-
-    fn level_respawn_pos(world: &World, x: i32, z: i32) -> Option<BlockPos> {
-        // ChunkGenerator.getSpawnHeight for ceiling dimensions.
-        const DEFAULT_SPAWN_HEIGHT: i32 = 64;
-        let top = if world.dimension.has_ceiling {
-            DEFAULT_SPAWN_HEIGHT
-        } else {
-            world.get_heightmap_height(ChunkHeightmapType::MotionBlocking, x, z)
-        };
-        if top < world.min_y {
-            return None;
-        }
-        let surface = world.get_heightmap_height(ChunkHeightmapType::WorldSurface, x, z);
-        if surface <= top {
-            // Lodatium doesn't store OCEAN_FLOOR. Its predicate on the surface
-            // block tells us whether the two heights differ.
-            let state = world.get_block_state(&BlockPos::new(x, surface, z));
-            if surface >= world.min_y
-                && !lodatium_data::block_properties::blocks_movement(state, state.id.to_block_id())
-            {
-                return None;
-            }
-        }
-        for y in (world.min_y..=top + 1).rev() {
-            let pos = BlockPos::new(x, y, z);
-            let state = world.get_block_state(&pos);
-            if Fluid::of_block_state(state.id) != &Fluid::EMPTY {
-                break;
-            }
-            if state.is_collision_face_full(BlockDirection::Up) {
-                return Some(pos.up());
             }
         }
         None
@@ -229,7 +118,6 @@ mod tests {
     use crate::test_support::TestServer;
     use lodatium_data::block_properties::HorizontalFacing::{East, North, South, West};
     use lodatium_data::dimension::Dimension;
-    use lodatium_data::game_rules::{GameRule, GameRuleValue};
     use lodatium_world::chunk::ChunkData;
 
     #[tokio::test]
@@ -263,37 +151,6 @@ mod tests {
         assert_eq!(
             EndPortal::find_portal(&world, corner),
             Some(corner.add(4, 0, 4))
-        );
-        Ok(())
-    }
-
-    #[tokio::test]
-    async fn end_portal_return_searches_for_a_dry_floor_inside_respawn_radius()
-    -> Result<(), Box<dyn std::error::Error>> {
-        let server = TestServer::new();
-        let world = server.get_world_from_dimension(&Dimension::OVERWORLD);
-        let spawn = BlockPos::new(8, 70, 8);
-        world
-            .level
-            .loaded_chunks
-            .insert(spawn.chunk_position(), ChunkData::empty_sync(0, 0));
-        world.set_game_rule(&GameRule::RespawnRadius, GameRuleValue::Int(1));
-        world.set_block_state(
-            &spawn.down(),
-            Block::STONE.default_state.id,
-            BlockFlags::empty(),
-        );
-        world.set_block_state(&spawn, Block::WATER.default_state.id, BlockFlags::empty());
-        let floor = spawn.add(-1, -3, 1);
-        world.set_block_state(&floor, Block::STONE.default_state.id, BlockFlags::empty());
-        assert_eq!(
-            EndPortal::find_player_spawn(&world, spawn).await,
-            Some(floor.up())
-        );
-        world.set_game_rule(&GameRule::RespawnRadius, GameRuleValue::Int(0));
-        assert_eq!(
-            EndPortal::find_player_spawn(&world, spawn).await,
-            Some(spawn.up())
         );
         Ok(())
     }
