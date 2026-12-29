@@ -604,7 +604,11 @@ impl World {
         chunk_loading.send_change();
         drop(chunk_loading);
 
-        let worldborder = Worldborder::new(0.0, 0.0, 5.999_996_8E7, 0, 5, 300);
+        let mut worldborder = Worldborder::new(0.0, 0.0, 5.999_996_8E7, 0, 5, 300);
+        let info = level_info.load();
+        worldborder.damage_per_block = info.border_damage_per_block as f32;
+        worldborder.buffer = info.border_safe_zone as f32;
+        drop(info);
         Self {
             uuid: Uuid::new_v4(),
             level,
