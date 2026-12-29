@@ -634,70 +634,156 @@ impl MapData {
         }
     }
 
+    fn sample_map_cell(world: &World, base_x: i32, base_z: i32, scale: i32) -> (u8, f64, u32) {
+        let mut height_sum = 0.0;
+        let mut water_depth: u32 = 0;
+        let mut color_counts = [0u16; 64];
+
+        for sx in 0..scale {
+            for sz in 0..scale {
+                let wx = base_x + sx;
+                let wz = base_z + sz;
+                if world.dimension.has_ceiling {
+                    let mut hash = wx.wrapping_add(wz.wrapping_mul(231_871));
+                    hash = hash
+                        .wrapping_mul(hash)
+                        .wrapping_mul(31_287_121)
+                        .wrapping_add(hash.wrapping_mul(11));
+                    let color_id = if (hash >> 20) & 1 == 0 {
+                        lodatium_data::Block::DIRT.map_color
+                    } else {
+                        lodatium_data::Block::STONE.map_color
+                    };
+                    if let Some(slot) = color_counts.get_mut(usize::from(color_id)) {
+                        *slot = slot.saturating_add(1);
+                    }
+                    height_sum += 100.0;
+                } else {
+                    if !world.level.is_chunk_loaded(&Vector2::new(wx >> 4, wz >> 4)) {
+                        continue;
+                    }
+                    let mut y = world.get_top_block(Vector2::new(wx, wz));
+                    let mut block = world.get_block(&BlockPos::new(wx, y, wz));
+                    while y > world.min_y && block.map_color == 0 {
+                        y -= 1;
+                        block = world.get_block(&BlockPos::new(wx, y, wz));
+                    }
+                    let (_, fluid_state) =
+                        world.get_fluid_and_fluid_state(&BlockPos::new(wx, y, wz));
+                    if !fluid_state.is_empty {
+                        let mut wy = y;
+                        while wy > world.min_y
+                            && !world
+                                .get_fluid_and_fluid_state(&BlockPos::new(wx, wy, wz))
+                                .1
+                                .is_empty
+                        {
+                            water_depth += 1;
+                            wy -= 1;
+                        }
+                    }
+                    height_sum += f64::from(y + 1);
+                    if let Some(slot) = color_counts.get_mut(usize::from(block.map_color)) {
+                        *slot = slot.saturating_add(1);
+                    }
+                }
+            }
+        }
+
+        let mut color = 0u8;
+        let mut best_count = 0u16;
+        for (id, &count) in color_counts.iter().enumerate().skip(1) {
+            if count > best_count {
+                best_count = count;
+                color = id as u8;
+            }
+        }
+        let cell_area = f64::from(scale * scale);
+        (color, height_sum / cell_area, water_depth)
+    }
+
     pub fn update(&mut self, player: &Player) {
         let world = player.world();
         if world.dimension != self.dimension {
             return;
         }
-        let scale = 1 << self.scale;
+        let scale = 1i32 << self.scale;
         let mut changed_columns = 0u128;
         let center_x = self.center_x;
         let center_z = self.center_z;
 
         let player_pos = player.position();
-        let player_x = player_pos.x as i32;
-        let player_z = player_pos.z as i32;
+        let player_x = player_pos.x.floor() as i32;
+        let player_z = player_pos.z.floor() as i32;
 
-        let start_img_x = ((player_x - center_x) / scale + 64).clamp(0, 127) as usize;
-        let start_img_z = ((player_z - center_z) / scale + 64).clamp(0, 127) as usize;
+        let center_img_x = (player_x - center_x).div_euclid(scale) + 64;
+        let center_img_z = (player_z - center_z).div_euclid(scale) + 64;
+        let mut radius = 128 / scale;
+        if world.dimension.has_ceiling {
+            radius /= 2;
+        }
 
-        let radius = 16;
-        let (range_x, range_z) = if self.fully_updated {
-            (
-                (start_img_x.saturating_sub(radius))..(start_img_x + radius).min(128),
-                (start_img_z.saturating_sub(radius))..(start_img_z + radius).min(128),
-            )
-        } else {
-            self.fully_updated = true;
-            (0..128, 0..128)
-        };
+        let min_x = (center_img_x - radius + 1).max(0);
+        let max_x = (center_img_x + radius).min(128);
+        let min_z = (center_img_z - radius + 1).max(0);
+        let max_z = (center_img_z + radius).min(128);
+        let cell_area = f64::from(scale * scale);
 
-        for img_x in range_x {
-            let mut prev_y = -1;
-            for img_z in range_z.clone() {
-                let world_x = (img_x as i32 - 64) * scale + center_x;
-                let world_z = (img_z as i32 - 64) * scale + center_z;
-
-                if !world
-                    .level
-                    .is_chunk_loaded(&Vector2::new(world_x >> 4, world_z >> 4))
-                {
-                    prev_y = -1;
+        for img_x in min_x..max_x {
+            let mut prev_avg_height = 0.0;
+            for img_z in min_z..max_z {
+                let dx = img_x - center_img_x;
+                let dz = img_z - center_img_z;
+                if dx * dx + dz * dz >= radius * radius {
                     continue;
                 }
 
-                let top_y = world.get_top_block(Vector2::new(world_x, world_z));
-                let block = world.get_block(&BlockPos::new(world_x, top_y, world_z));
-
-                let color_base = block.map_color;
-
-                let mut brightness = 2; // Normal
-                if prev_y != -1 {
-                    if top_y > prev_y {
-                        brightness = 3; // High
-                    } else if top_y < prev_y {
-                        brightness = 1; // Low
-                    }
+                let base_x = (img_x - 64) * scale + center_x;
+                let base_z = (img_z - 64) * scale + center_z;
+                if !world
+                    .level
+                    .is_chunk_loaded(&Vector2::new(base_x >> 4, base_z >> 4))
+                {
+                    continue;
                 }
-                prev_y = top_y;
 
-                let color = color_base * 4 + brightness;
-                if self.colors[img_z * 128 + img_x] != color {
+                let (color, avg_height, water_depth) =
+                    Self::sample_map_cell(&world, base_x, base_z, scale);
+                let dither = f64::from((img_x + img_z) & 1);
+                let brightness = if color == MapColor::WATER.id {
+                    let d2 = (f64::from(water_depth) / cell_area).mul_add(0.1, dither * 0.2);
+                    if d2 < 0.5 {
+                        MAP_BRIGHTNESS_HIGH
+                    } else if d2 > 0.9 {
+                        MAP_BRIGHTNESS_LOW
+                    } else {
+                        MAP_BRIGHTNESS_NORMAL
+                    }
+                } else {
+                    let d2 = (avg_height - prev_avg_height) * 4.0 / f64::from(scale + 4)
+                        + dither.mul_add(0.4, -0.2);
+                    if d2 > 0.6 {
+                        MAP_BRIGHTNESS_HIGH
+                    } else if d2 < -0.6 {
+                        MAP_BRIGHTNESS_LOW
+                    } else {
+                        MAP_BRIGHTNESS_NORMAL
+                    }
+                };
+                prev_avg_height = avg_height;
+
+                let packed = if color == 0 {
+                    0
+                } else {
+                    color * 4 + brightness
+                };
+                if self.colors[(img_z * 128 + img_x) as usize] != packed {
                     changed_columns |= 1u128 << img_x;
-                    self.set_color(img_x, img_z, color);
+                    self.set_color(img_x as usize, img_z as usize, packed);
                 }
             }
         }
+        self.fully_updated = true;
         self.check_banners(&world, player, scale, changed_columns);
     }
 }
@@ -1066,6 +1152,103 @@ mod tests {
         frame.kill(frame.as_ref());
         assert_eq!(markers().len(), 1);
         assert_eq!(markers()[0].pos, [8, 64, 1]);
+        Ok(())
+    }
+
+    #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+    async fn map_update_renders_water_depth_majority_color_wide_refresh_and_nether()
+    -> Result<(), Box<dyn std::error::Error>> {
+        use crate::entity::{EntityBase, ai::test_support};
+
+        let folder = tempfile::tempdir()?;
+        let server = test_support::server(&folder).await?;
+        let world = server.get_world_from_dimension(&Dimension::OVERWORLD);
+        let (player, _peer) = test_support::java_sound_recipient(&server, &world, "MapTest")?;
+        player.get_entity().set_pos(Vector3::new(0.5, 70.0, 0.5));
+
+        for cx in -4..=4 {
+            for cz in -4..=4 {
+                world
+                    .level
+                    .loaded_chunks
+                    .insert(Vector2::new(cx, cz), ChunkData::empty_sync(cx, cz));
+            }
+        }
+
+        // Shallow water (depth 1) at (2, 64, 2) vs deep water (depth 14) at (2, 64, 20).
+        world.set_block_state(
+            &BlockPos::new(2, 63, 2),
+            Block::STONE.default_state.id,
+            BlockFlags::NOTIFY_ALL,
+        );
+        world.set_block_state(
+            &BlockPos::new(2, 64, 2),
+            Block::WATER.default_state.id,
+            BlockFlags::NOTIFY_ALL,
+        );
+        for y in 51..=64 {
+            world.set_block_state(
+                &BlockPos::new(2, y, 20),
+                Block::WATER.default_state.id,
+                BlockFlags::NOTIFY_ALL,
+            );
+        }
+        world.set_block_state(
+            &BlockPos::new(2, 50, 20),
+            Block::STONE.default_state.id,
+            BlockFlags::NOTIFY_ALL,
+        );
+        // Far block beyond old radius 16 at (40, 64, 0).
+        world.set_block_state(
+            &BlockPos::new(40, 64, 0),
+            Block::GOLD_BLOCK.default_state.id,
+            BlockFlags::NOTIFY_ALL,
+        );
+
+        let mut map = MapData::new(Dimension::OVERWORLD, 0, 0, 0);
+        map.update(&player);
+        let shallow = map.colors[66 * 128 + 66];
+        let deep = map.colors[84 * 128 + 66];
+        assert_eq!(shallow / 4, MapColor::WATER.id);
+        assert_eq!(deep / 4, MapColor::WATER.id);
+        assert_eq!(shallow % 4, MAP_BRIGHTNESS_HIGH);
+        assert_eq!(deep % 4, MAP_BRIGHTNESS_LOW);
+        assert_eq!(map.colors[64 * 128 + 104] / 4, Block::GOLD_BLOCK.map_color);
+
+        // Scale 1 (2x2 per pixel): 3 stone + 1 grass block selects stone as majority.
+        world.set_block_state(
+            &BlockPos::new(10, 64, 10),
+            Block::GRASS_BLOCK.default_state.id,
+            BlockFlags::NOTIFY_ALL,
+        );
+        for (x, z) in [(11, 10), (10, 11), (11, 11)] {
+            world.set_block_state(
+                &BlockPos::new(x, 64, z),
+                Block::STONE.default_state.id,
+                BlockFlags::NOTIFY_ALL,
+            );
+        }
+        let mut scaled = MapData::new(Dimension::OVERWORLD, 0, 0, 1);
+        scaled.update(&player);
+        assert_eq!(scaled.colors[69 * 128 + 69] / 4, Block::STONE.map_color);
+
+        // Ceiling dimension renders deterministic DIRT/STONE pattern.
+        let mut nether_map = MapData::new(Dimension::THE_NETHER, 0, 0, 0);
+        let nether_world = server
+            .get_loaded_world(&Dimension::THE_NETHER)
+            .unwrap_or_else(|| {
+                server.create_world("world_nether".to_owned(), Dimension::THE_NETHER)
+            });
+        nether_world
+            .level
+            .loaded_chunks
+            .insert(Vector2::new(0, 0), ChunkData::empty_sync(0, 0));
+        player.get_entity().set_world(nether_world);
+        nether_map.update(&player);
+        let c = nether_map.colors[64 * 128 + 64] / 4;
+        assert!(c == Block::DIRT.map_color || c == Block::STONE.map_color);
+
+        server.shutdown().await;
         Ok(())
     }
 }
