@@ -61,7 +61,7 @@ jobs:
 
       - name: Build Release
         shell: bash
-        run: cargo build --verbose --release
+        run: cargo build --verbose --release --locked -p lodatium
 
       - name: Prepare artifacts
         shell: bash
@@ -154,7 +154,7 @@ jobs:
       - name: Build Release with cargo ndk
         env:
           CARGO_NDK_PLATFORM: 24
-        run: cargo ndk -t arm64-v8a build --release --locked
+        run: cargo ndk -t arm64-v8a build --release --locked -p lodatium
       - name: Prepare artifacts
         shell: bash
         run: |
@@ -198,7 +198,13 @@ jobs:
             VERSION=$(awk -F '"' '/^version/ {print $2}' Cargo.toml)
             TAG="${VERSION}"
           fi
-          echo "tag_name=${TAG}" >> $GITHUB_OUTPUT
+          BASE_TAG="${TAG%%+*}"
+          if [[ "${BASE_TAG}" == *-* ]]; then
+            echo "prerelease=true" >> "$GITHUB_OUTPUT"
+          else
+            echo "prerelease=false" >> "$GITHUB_OUTPUT"
+          fi
+          echo "tag_name=${TAG}" >> "$GITHUB_OUTPUT"
           echo "Determined release tag: ${TAG}"
 
       - name: Download prebuilt binary artifacts
@@ -237,6 +243,26 @@ jobs:
         with:
           tag_name: ${{ steps.tag.outputs.tag_name }}
           name: Release ${{ steps.tag.outputs.tag_name }}
+          prerelease: ${{ steps.tag.outputs.prerelease == 'true' }}
+          body: |
+            ### Quick install
+
+            **Linux and macOS (curl)**
+            ```sh
+            curl -fsSL https://raw.githubusercontent.com/psymariux/Lodatium/master/scripts/install.sh | sh
+            ```
+
+            **Windows (PowerShell)**
+            ```powershell
+            irm https://raw.githubusercontent.com/psymariux/Lodatium/master/scripts/install.ps1 | iex
+            ```
+
+            **Windows (curl.exe)**
+            ```cmd
+            curl.exe -fsSL https://raw.githubusercontent.com/psymariux/Lodatium/master/scripts/install.ps1 -o install.ps1 && powershell -ExecutionPolicy Bypass -File install.ps1
+            ```
+
+            Installer scripts detect your OS and CPU architecture, download the matching binary from GitHub Releases, verify its SHA-256 checksum against `checksums.sha256`, and generate `lodatium.toml` in `./lodatium-server`.
           files: |
             dist/lodatium*
             dist/checksums.sha256

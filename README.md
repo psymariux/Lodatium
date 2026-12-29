@@ -7,7 +7,7 @@ A Minecraft server written from scratch in Rust.
 [![CI](https://github.com/psymariux/Lodatium/actions/workflows/rust.yml/badge.svg)](https://github.com/psymariux/Lodatium/actions/workflows/rust.yml)
 [![License: GPL v3](https://img.shields.io/badge/License-GPLv3-yellow.svg)](LICENSE)
 
-[Build](#build-from-source) • [Configure](#configuration) • [Plugins](#plugins) • [Plugin book](https://psymariux.github.io/lodatium-book/) • [Roadmap](docs/ROADMAP.md) • [Contributing](CONTRIBUTING.md)
+[Quick install](#quick-install) | [Build](#build-from-source) | [Configure](#configuration) | [Plugins](#plugins) | [Plugin book](https://psymariux.github.io/lodatium-book/) | [Roadmap](docs/ROADMAP.md) | [Contributing](CONTRIBUTING.md)
 
 </div>
 
@@ -15,7 +15,7 @@ Lodatium aims to behave like the official (vanilla) Java Edition server while sp
 
 ## Status
 
-Lodatium is **pre-release**. There are no published releases, binaries or container images, so you build it yourself. Expect missing features and behaviour that differs from vanilla, and keep backups of any world you care about.
+Lodatium is in **early development**. Pre-release binaries are published on [GitHub Releases](https://github.com/psymariux/Lodatium/releases). Expect missing features and behaviour that differs from vanilla, and keep backups of any world you care about.
 
 | Area | State |
 | --- | --- |
@@ -26,6 +26,30 @@ Lodatium is **pre-release**. There are no published releases, binaries or contai
 | Server | Query, LAN broadcast, the management server protocol, BungeeCord, BungeeGuard and Velocity forwarding. |
 
 Player movement is client authoritative. This is deliberate and differs from vanilla.
+
+## Quick install
+
+These commands download the latest Early Dev pre-release binary for your OS and CPU architecture, verify its SHA-256 checksum against `checksums.sha256`, and initialize `lodatium.toml` inside `./lodatium-server`:
+
+**Linux and macOS (curl)**
+
+```sh
+curl -fsSL https://raw.githubusercontent.com/psymariux/Lodatium/master/scripts/install.sh | sh
+```
+
+**Windows (PowerShell)**
+
+```powershell
+irm https://raw.githubusercontent.com/psymariux/Lodatium/master/scripts/install.ps1 | iex
+```
+
+**Windows (curl.exe)**
+
+```cmd
+curl.exe -fsSL https://raw.githubusercontent.com/psymariux/Lodatium/master/scripts/install.ps1 -o install.ps1 && powershell -ExecutionPolicy Bypass -File install.ps1
+```
+
+You can override the target folder or release tag with `LODATIUM_DIR` and `LODATIUM_VERSION` (for example `LODATIUM_DIR=./my-server curl -fsSL ... | sh`). Prebuilt macOS binaries target Apple Silicon (`ARM64`); on Intel Macs, build from source below.
 
 ## Build from source
 
