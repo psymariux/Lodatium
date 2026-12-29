@@ -259,7 +259,7 @@ pub(crate) const fn to_wasm_bedrock_version(
 }
 
 const fn to_wasm_chat_mode(
-    mode: &lodatium_core::entity::player::ChatMode,
+    mode: lodatium_core::entity::player::ChatMode,
 ) -> lodatium::plugin::player::ChatMode {
     match mode {
         lodatium_core::entity::player::ChatMode::Enabled => {
@@ -4329,7 +4329,7 @@ impl lodatium::plugin::player::HostJavaPlayer for PluginHostState {
         Ok(lodatium::plugin::player::JavaPlayerSettings {
             locale: config.locale.clone(),
             view_distance: config.view_distance.get(),
-            chat_mode: to_wasm_chat_mode(&config.chat_mode),
+            chat_mode: to_wasm_chat_mode(config.chat_mode),
             chat_colors: config.chat_colors,
             skin_parts: parts,
             main_hand: match config.main_hand {

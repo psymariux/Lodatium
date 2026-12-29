@@ -345,6 +345,9 @@ impl OutgoingChatMessage {
         sender_name: &TextComponent,
         target_name: Option<&TextComponent>,
     ) {
+        if !player.accepts_chat_messages() {
+            return;
+        }
         match self {
             Self::Disguised { content } => {
                 let je_packet =

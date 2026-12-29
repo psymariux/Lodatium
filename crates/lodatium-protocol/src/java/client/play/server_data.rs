@@ -26,17 +26,24 @@ impl ClientPacket for CServerData<'_> {
     ) -> Result<(), crate::ser::WritingError> {
         if *version >= JavaMinecraftVersion::V_1_19_4 {
             write.write_component(self.motd, version)?;
-            if let Some(icon) = self.icon_base64 {
-                write.write_bool(true)?;
+            let icon_bytes = self.icon_base64.and_then(|icon| {
                 let raw_b64 = icon.strip_prefix("data:image/png;base64,").unwrap_or(icon);
-                if let Ok(bytes) =
-                    base64::Engine::decode(&base64::engine::general_purpose::STANDARD, raw_b64)
-                {
-                    write.write_slice(&bytes)?;
-                } else {
-                    write.write_slice(&[])?;
-                }
+                base64::Engine::decode(&base64::engine::general_purpose::STANDARD, raw_b64).ok()
+            });
+            if let Some(bytes) = icon_bytes {
+                write.write_bool(true)?;
+                let len = i32::try_from(bytes.len()).map_err(|_| {
+                    crate::ser::WritingError::Message(format!(
+                        "server icon length {} does not fit in VarInt",
+                        bytes.len()
+                    ))
+                })?;
+                write.write_var_int(&crate::codec::var_int::VarInt(len))?;
+                write.write_slice(&bytes)?;
             } else {
+                write.write_bool(false)?;
+            }
+            if *version < JavaMinecraftVersion::V_1_20_5 {
                 write.write_bool(false)?;
             }
         } else {
