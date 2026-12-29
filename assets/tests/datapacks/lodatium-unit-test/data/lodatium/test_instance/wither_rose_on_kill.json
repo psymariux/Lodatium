@@ -1,0 +1,8 @@
+{
+  "type": "minecraft:function",
+  "environment": "minecraft:default",
+  "structure": "minecraft:empty",
+  "function": "lodatium:wither_rose_on_kill",
+  "max_ticks": 20,
+  "setup_ticks": 0
+}

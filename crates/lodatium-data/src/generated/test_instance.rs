@@ -1025,6 +1025,9 @@ pub fn get_test_instance_json(path: &str) -> Option<&'static str> {
         "lodatium:wither_pattern_spawns" => Some(include_str!(
             "../../../../assets/tests/datapacks/lodatium-unit-test/data/lodatium/test_instance/wither_pattern_spawns.json"
         )),
+        "lodatium:wither_rose_on_kill" => Some(include_str!(
+            "../../../../assets/tests/datapacks/lodatium-unit-test/data/lodatium/test_instance/wither_rose_on_kill.json"
+        )),
         "lodatium:wither_summoning" => Some(include_str!(
             "../../../../assets/tests/datapacks/lodatium-unit-test/data/lodatium/test_instance/wither_summoning.json"
         )),
@@ -1392,6 +1395,7 @@ pub const fn all_test_instance_names() -> &'static [&'static str] {
         "lodatium:water_lava_interactions",
         "lodatium:waxed_copper_bulb_variants_toggle_and_remember_lit",
         "lodatium:wither_pattern_spawns",
+        "lodatium:wither_rose_on_kill",
         "lodatium:wither_summoning",
         "lodatium:wolf_armor",
         "lodatium:wooden_pressure_plate_activates_on_item_and_clears",

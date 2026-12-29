@@ -3524,6 +3524,9 @@ impl LivingEntity {
             if perished && let Some(mob) = dyn_self.get_mob() {
                 mob.drop_inventory();
             }
+            if perished {
+                self.create_wither_rose(&world, kill_credit.as_deref().or(killer));
+            }
             if emit_death_game_event {
                 world.send_entity_status(&self.entity, EntityStatus::Death, ActorEventID::Death);
                 self.entity.pose.store(EntityPose::Dying);
@@ -3541,6 +3544,39 @@ impl LivingEntity {
             {
                 self.reset_effects_and_attributes();
             }
+        }
+    }
+
+    fn create_wither_rose(
+        &self,
+        world: &Arc<crate::world::World>,
+        killer: Option<&dyn EntityBase>,
+    ) {
+        if !killer.is_some_and(|entity| entity.get_entity().entity_type == &EntityType::WITHER) {
+            return;
+        }
+        let mut placed = false;
+        if world.level_info.load().game_rules.mob_griefing {
+            let pos = self.entity.block_pos.load();
+            if world.get_block_state(&pos).is_air()
+                && world
+                    .get_block(&pos.down())
+                    .has_tag(&tag::Block::MINECRAFT_SUPPORTS_WITHER_ROSE)
+            {
+                world.set_block_state(
+                    &pos,
+                    Block::WITHER_ROSE.default_state.id,
+                    lodatium_world::world::BlockFlags::NOTIFY_ALL,
+                );
+                placed = true;
+            }
+        }
+        if !placed {
+            let item = Arc::new(crate::entity::item::ItemEntity::new(
+                Entity::new(world.clone(), self.entity.pos.load(), &EntityType::ITEM),
+                ItemStack::new(1, &lodatium_data::item::Item::WITHER_ROSE),
+            ));
+            world.spawn_entity(item);
         }
     }
 

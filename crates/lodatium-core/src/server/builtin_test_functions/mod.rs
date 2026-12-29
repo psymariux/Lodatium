@@ -59,6 +59,7 @@ mod tripwire;
 mod vault;
 mod vindicator;
 mod walls_stairs_and_shapes;
+mod wither_rose;
 mod wolf;
 mod world_interaction;
 mod zoglin;
@@ -223,6 +224,7 @@ pub fn ensure_builtin_test_functions_registered() {
         register_test_function("lodatium:snow_golem_shearing_leash_and_snow_formation", snow_golem_interaction::test_snow_golem_shearing_leash_and_snow_formation);
         register_test_function("lodatium:iron_golem_pattern_spawns", golems::test_iron_golem_pattern_spawns);
         register_test_function("lodatium:wither_pattern_spawns", golems::test_wither_pattern_spawns);
+        register_test_function("lodatium:wither_rose_on_kill", wither_rose::test_wither_rose_on_kill);
         register_test_function("lodatium:item_entities_merge", entities_and_ai::test_item_entities_merge);
         register_test_function("lodatium:zombie_pathfinds_to_villager", entities_and_ai::test_zombie_pathfinds_to_villager);
         register_test_function("lodatium:wither_summoning", entities_and_ai::test_wither_summoning);
