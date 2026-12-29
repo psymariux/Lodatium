@@ -409,6 +409,77 @@ impl<V: Hash + Eq + Copy + Default, const DIM: usize> PalettedContainer<V, DIM> 
     }
 
     #[must_use]
+    fn resolve_bits_per_entry(
+        palette_len: usize,
+        packed_len: usize,
+        minimum_bits_per_entry: u8,
+    ) -> u8 {
+        let min_bits = encompassing_bits(palette_len).max(minimum_bits_per_entry);
+        if packed_len == 0 || min_bits == 0 {
+            return min_bits;
+        }
+        let expected = Self::VOLUME.div_ceil((64 / min_bits) as usize);
+        if packed_len == expected {
+            return min_bits;
+        }
+        for bits in (min_bits + 1)..=15 {
+            if Self::VOLUME.div_ceil((64 / bits) as usize) == packed_len {
+                return bits;
+            }
+        }
+        min_bits
+    }
+
+    fn deduplicate_palette(palette: &[V]) -> (Vec<V>, Vec<usize>) {
+        let mut unique: Vec<V> = Vec::with_capacity(palette.len());
+        let mut remap = Vec::with_capacity(palette.len());
+        for &value in palette {
+            let idx = unique
+                .iter()
+                .position(|existing| *existing == value)
+                .unwrap_or_else(|| {
+                    unique.push(value);
+                    unique.len() - 1
+                });
+            remap.push(idx);
+        }
+        (unique, remap)
+    }
+
+    fn decode_indexed_palette(
+        unique_palette: Vec<V>,
+        remap: &[usize],
+        packed_data: &[i64],
+        bits_per_key: u8,
+        index_mask: u64,
+        keys_per_i64: usize,
+    ) -> Self {
+        let mut indices = Box::new([[[0u8; DIM]; DIM]; DIM]);
+        let mut counts = vec![0u16; unique_palette.len()];
+        let indices_flat = indices.as_flattened_mut().as_flattened_mut();
+        let mut packed_data_iter = packed_data.iter();
+        let mut current_packed_word = *packed_data_iter.next().unwrap_or(&0);
+        for (i, index_out) in indices_flat.iter_mut().enumerate().take(Self::VOLUME) {
+            if i > 0 && i % keys_per_i64 == 0 {
+                current_packed_word = *packed_data_iter.next().unwrap_or(&0);
+            }
+            let lookup_index = ((current_packed_word as u64)
+                >> ((i % keys_per_i64) as u64 * u64::from(bits_per_key)))
+                & index_mask;
+            let raw_idx = lookup_index as usize;
+            let idx = if raw_idx < remap.len() {
+                remap[raw_idx]
+            } else {
+                warn!("Lookup index out of bounds! Defaulting...");
+                0
+            };
+            *index_out = idx as u8;
+            counts[idx] += 1;
+        }
+        Self::finish_heterogeneous(PaletteStorage::Indexed(indices), unique_palette, counts)
+    }
+
+    #[must_use]
     pub fn from_palette_and_packed_data(
         palette: &[V],
         packed_data: &[i64],
@@ -418,100 +489,77 @@ impl<V: Hash + Eq + Copy + Default, const DIM: usize> PalettedContainer<V, DIM> 
             warn!("No palette data! Defaulting...");
             return Self::Homogeneous(V::default());
         }
-
         if palette.len() == 1 {
             return Self::Homogeneous(palette[0]);
         }
 
-        let bits_per_key = encompassing_bits(palette.len()).max(minimum_bits_per_entry);
-        let index_mask = (1 << bits_per_key) - 1;
-        let keys_per_i64 = 64 / bits_per_key;
-
-        // Optimized path for indexed storage if palette is small enough
-        if palette.len() <= 256 && std::mem::size_of::<V>() > 1 {
-            let mut indices = Box::new([[[0u8; DIM]; DIM]; DIM]);
-            let mut counts = vec![0u16; palette.len()];
-            let indices_flat = indices.as_flattened_mut().as_flattened_mut();
-
-            let mut packed_data_iter = packed_data.iter();
-            let mut current_packed_word = *packed_data_iter.next().unwrap_or(&0);
-
-            for (i, index_out) in indices_flat.iter_mut().enumerate().take(Self::VOLUME) {
-                let bit_index_in_word = i % keys_per_i64 as usize;
-                if bit_index_in_word == 0 && i > 0 {
-                    current_packed_word = *packed_data_iter.next().unwrap_or(&0);
-                }
-
-                let lookup_index = ((current_packed_word as u64)
-                    >> (bit_index_in_word as u64 * bits_per_key as u64))
-                    & index_mask;
-
-                let idx = lookup_index as usize;
-                if idx < palette.len() {
-                    *index_out = idx as u8;
-                    counts[idx] += 1;
-                } else {
-                    warn!("Lookup index out of bounds! Defaulting...");
-                    counts[0] += 1;
-                }
-            }
-
-            return Self::Heterogeneous(Box::new(HeterogeneousPaletteData {
-                storage: PaletteStorage::Indexed(indices),
-                palette: palette.to_vec(),
-                counts,
-            }));
+        let bits_per_key =
+            Self::resolve_bits_per_entry(palette.len(), packed_data.len(), minimum_bits_per_entry);
+        let index_mask = (1u64 << bits_per_key) - 1;
+        let keys_per_i64 = (64 / bits_per_key) as usize;
+        let (unique_palette, remap) = Self::deduplicate_palette(palette);
+        if unique_palette.len() == 1 {
+            return Self::Homogeneous(unique_palette[0]);
         }
 
-        let mut decompressed_values = Vec::with_capacity(Self::VOLUME);
+        if unique_palette.len() <= 256 && std::mem::size_of::<V>() > 1 {
+            return Self::decode_indexed_palette(
+                unique_palette,
+                &remap,
+                packed_data,
+                bits_per_key,
+                index_mask,
+                keys_per_i64,
+            );
+        }
 
+        let mut counts = vec![0u16; unique_palette.len()];
         let mut packed_data_iter = packed_data.iter();
         let mut current_packed_word = *packed_data_iter.next().unwrap_or(&0);
-
-        for i in 0..Self::VOLUME {
-            let bit_index_in_word = i % keys_per_i64 as usize;
-
-            if bit_index_in_word == 0 && i > 0 {
+        let mut cube = Box::new([[[V::default(); DIM]; DIM]; DIM]);
+        for (i, slot) in cube
+            .as_flattened_mut()
+            .as_flattened_mut()
+            .iter_mut()
+            .enumerate()
+            .take(Self::VOLUME)
+        {
+            if i > 0 && i % keys_per_i64 == 0 {
                 current_packed_word = *packed_data_iter.next().unwrap_or(&0);
             }
-
-            let lookup_index = (current_packed_word as u64
-                >> (bit_index_in_word as u64 * bits_per_key as u64))
+            let lookup_index = ((current_packed_word as u64)
+                >> ((i % keys_per_i64) as u64 * u64::from(bits_per_key)))
                 & index_mask;
-
-            let value = palette
-                .get(lookup_index as usize)
-                .copied()
-                .unwrap_or_else(|| {
+            let (value, idx) = remap.get(lookup_index as usize).map_or_else(
+                || {
                     warn!("Lookup index out of bounds! Defaulting...");
-                    V::default()
-                });
-
-            decompressed_values.push(value);
+                    let fallback = V::default();
+                    let pos = unique_palette
+                        .iter()
+                        .position(|v| *v == fallback)
+                        .unwrap_or(0);
+                    (fallback, pos)
+                },
+                |&idx| (unique_palette[idx], idx),
+            );
+            *slot = value;
+            counts[idx] += 1;
         }
+        Self::finish_heterogeneous(PaletteStorage::Dense(cube), unique_palette, counts)
+    }
 
-        // Now, with all decompressed values, build the counts.
-        let mut counts = vec![0; palette.len()];
-
-        for &value in &decompressed_values {
-            // This is the key optimization: find the index in the palette Vec
-            // and increment the corresponding count.
-            if let Some(index) = palette.iter().position(|v| v == &value) {
-                counts[index] += 1;
-            } else {
-                // This case should ideally not happen if the palette is complete.
-                warn!("Decompressed value not found in palette!");
-            }
+    fn finish_heterogeneous(
+        storage: PaletteStorage<V, DIM>,
+        palette: Vec<V>,
+        counts: Vec<u16>,
+    ) -> Self {
+        if counts.iter().filter(|&&c| c > 0).count() == 1 {
+            let only = counts.iter().position(|&c| c > 0).unwrap_or(0);
+            return Self::Homogeneous(palette[only]);
         }
-
-        let mut cube = Box::new([[[V::default(); DIM]; DIM]; DIM]);
-        cube.as_flattened_mut()
-            .as_flattened_mut()
-            .copy_from_slice(&decompressed_values);
-
         Self::Heterogeneous(Box::new(HeterogeneousPaletteData {
-            storage: PaletteStorage::Dense(cube),
-            palette: palette.to_vec(),
+            storage,
+            palette,
             counts,
         }))
     }
@@ -756,6 +804,11 @@ impl BiomePalette {
             nbt.data.as_ref().unwrap_or(&Box::default()),
             BIOME_DISK_MIN_BITS,
         )
+    }
+
+    #[must_use]
+    pub fn from_section_biomes(section: &SectionBiomePalette) -> Self {
+        Self::from_fn(|qx, qy, qz| section.get(qx * 4, qy * 4, qz * 4))
     }
 
     #[must_use]
@@ -1576,6 +1629,11 @@ pub type SectionBiomePalette = PalettedContainer<u8, 16>;
 
 impl SectionBiomePalette {
     #[must_use]
+    pub fn from_disk_nbt(nbt: &ChunkSectionBiomes) -> Self {
+        Self::from_palette_and_packed_data(&nbt.palette, nbt.data.as_deref().unwrap_or(&[]), 1)
+    }
+
+    #[must_use]
     pub fn convert_network(&self) -> NetworkSerialization<u8> {
         match self {
             Self::Homogeneous(registry_id) => NetworkSerialization {
@@ -1780,5 +1838,60 @@ mod tests {
                 .count(),
             1
         );
+    }
+
+    #[test]
+    fn decodes_non_minimal_bits_per_entry_for_blocks_and_biomes() {
+        let mut block_palette = vec![Block::AIR.default_state.id];
+        for i in 1..10u16 {
+            block_palette.push(BlockStateId::new_or_air(i));
+        }
+        // Pack 4096 entries with 5 bits/entry (12 per u64 -> 342 longs) instead of minimal 4 bits.
+        let mut block_data = vec![0i64; BlockPalette::VOLUME.div_ceil(12)];
+        for i in 0..BlockPalette::VOLUME {
+            let idx = (i % block_palette.len()) as u64;
+            let word = i / 12;
+            let shift = (i % 12) * 5;
+            block_data[word] |= (idx << shift) as i64;
+        }
+        let blocks = BlockPalette::from_disk_nbt(crate::chunk::format::ChunkSectionBlockStates {
+            data: Some(block_data.into_boxed_slice()),
+            palette: block_palette.into_boxed_slice(),
+        });
+        assert_eq!(blocks.get(3, 0, 0), BlockStateId::new_or_air(3));
+        assert_eq!(blocks.get(1, 0, 1), BlockStateId::new_or_air(7));
+
+        // 2-entry biome palette packed at 2 bits/entry (32 per u64 -> 2 longs) instead of 1 bit.
+        let mut biome_data = vec![0i64; 2];
+        for i in 0..BiomePalette::VOLUME {
+            let idx = (i % 2) as u64;
+            let word = i / 32;
+            let shift = (i % 32) * 2;
+            biome_data[word] |= (idx << shift) as i64;
+        }
+        let biomes = BiomePalette::from_disk_nbt(crate::chunk::format::ChunkSectionBiomes {
+            data: Some(biome_data.into_boxed_slice()),
+            palette: vec![1u8, 42u8].into_boxed_slice(),
+        });
+        assert_eq!(biomes.get(0, 0, 0), 1);
+        assert_eq!(biomes.get(1, 0, 0), 42);
+        assert_eq!(biomes.get(2, 3, 1), 1);
+        assert_eq!(biomes.get(3, 3, 1), 42);
+    }
+
+    #[test]
+    fn deduplicates_duplicate_palette_entries_safely() {
+        let air = Block::AIR.default_state.id;
+        let stone = Block::STONE.default_state.id;
+        let mut container = PalettedContainer::<BlockStateId, 4>::from_palette_and_packed_data(
+            &[air, stone, air],
+            &[(1 << 2) | (2 << 4)],
+            2,
+        );
+        assert_eq!(container.get(0, 0, 0), air);
+        assert_eq!(container.get(1, 0, 0), stone);
+        assert_eq!(container.get(2, 0, 0), air);
+        container.set(1, 0, 0, air);
+        assert!(matches!(container, PalettedContainer::Homogeneous(v) if v == air));
     }
 }
