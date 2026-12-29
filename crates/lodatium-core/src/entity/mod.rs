@@ -4774,6 +4774,10 @@ impl Entity {
             self.send_bedrock_actor_data(&bedrock_meta);
         }
 
+        if let Some(living) = caller.get_living_entity() {
+            living.update_frozen_speed_penalty();
+        }
+
         // Vanilla parity: full-freeze damage is tick-phase based.
         if can_freeze
             && new_frozen_ticks >= Self::MAX_FROZEN_TICKS

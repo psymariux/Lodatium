@@ -5741,8 +5741,46 @@ const HURT_DURATION: i32 = 10;
 
 pub const SPEED_MODIFIER_SPRINTING_ID: &str = "minecraft:sprinting";
 pub const SPEED_MODIFIER_SPRINTING_AMOUNT: f64 = 0.300_000_011_920_928_96;
+pub const SPEED_MODIFIER_POWDER_SNOW_ID: &str = "minecraft:powder_snow";
 
 impl LivingEntity {
+    pub fn update_frozen_speed_penalty(&self) {
+        let ticks = self.entity.frozen_ticks.load(Ordering::Relaxed);
+        let desired = (ticks > 0).then(|| {
+            let percent =
+                ticks.min(Entity::MAX_FROZEN_TICKS) as f32 / Entity::MAX_FROZEN_TICKS as f32;
+            f64::from(-0.05f32 * percent)
+        });
+        let mut changed = false;
+        self.update_attribute(&Attributes::MOVEMENT_SPEED, |speed| {
+            let current = speed
+                .modifiers
+                .iter()
+                .find(|m| m.id == SPEED_MODIFIER_POWDER_SNOW_ID)
+                .map(|m| (m.amount.to_bits(), m.operation));
+            let target = desired.map(|amount| (amount.to_bits(), ModifierOperation::Add));
+            if current == target {
+                return;
+            }
+            changed = true;
+            if let Some(amount) = desired {
+                speed.add_or_replace_modifier(Modifier {
+                    id: SPEED_MODIFIER_POWDER_SNOW_ID.to_string(),
+                    amount,
+                    operation: ModifierOperation::Add,
+                });
+            } else {
+                speed.remove_modifier(SPEED_MODIFIER_POWDER_SNOW_ID);
+            }
+        });
+        if changed {
+            crate::entity::attributes::send_attribute_updates_for_living(
+                self,
+                vec![Attributes::MOVEMENT_SPEED],
+            );
+        }
+    }
+
     pub fn set_sprinting(&self, is_sprinting: bool) {
         self.entity.set_sprinting(is_sprinting);
         self.update_attribute(&Attributes::MOVEMENT_SPEED, |speed| {
@@ -7832,5 +7870,41 @@ mod equipment_enchantment_tests {
         bow.enchant(&Enchantment::PUNCH, 2);
         assert_eq!(EnchantmentHelper::modify_melee_knockback(&bow, 0.0), 0.0);
         assert!(EnchantmentHelper::modify_knockback(&bow, 0.0) > 0.0);
+    }
+
+    #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+    async fn freezing_applies_and_removes_movement_speed_penalty() -> TestResult {
+        use crate::entity::Entity;
+        use std::sync::atomic::Ordering;
+
+        let server = TestServer::new();
+        let world = server.get_world_from_dimension(&Dimension::OVERWORLD);
+        let target = crate::entity::r#type::from_type(
+            &lodatium_data::entity::EntityType::COW,
+            lodatium_util::math::vector3::Vector3::new(0.0, 64.0, 0.0),
+            &world,
+            uuid::Uuid::new_v4(),
+        );
+        let living = target.get_living_entity().ok_or("cow missing living")?;
+        living.set_attribute_base(&Attributes::MOVEMENT_SPEED, 0.2);
+
+        living
+            .entity
+            .frozen_ticks
+            .store(Entity::MAX_FROZEN_TICKS / 2, Ordering::Relaxed);
+        living.update_frozen_speed_penalty();
+        assert!((living.get_attribute_value(&Attributes::MOVEMENT_SPEED) - 0.175).abs() < 1.0e-6);
+
+        living
+            .entity
+            .frozen_ticks
+            .store(Entity::MAX_FROZEN_TICKS, Ordering::Relaxed);
+        living.update_frozen_speed_penalty();
+        assert!((living.get_attribute_value(&Attributes::MOVEMENT_SPEED) - 0.15).abs() < 1.0e-6);
+
+        living.entity.frozen_ticks.store(0, Ordering::Relaxed);
+        living.update_frozen_speed_penalty();
+        assert!((living.get_attribute_value(&Attributes::MOVEMENT_SPEED) - 0.2).abs() < 1.0e-6);
+        Ok(())
     }
 }
