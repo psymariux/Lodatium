@@ -16,7 +16,7 @@
 use crate::command::argument_builder::{
     ArgumentBuilder, LiteralArgumentBuilder, RequiredArgumentBuilder, argument, command, literal,
 };
-use crate::command::argument_types::argument_type::JavaClientArgumentType;
+use crate::command::argument_types::argument_type::{ArgumentType, JavaClientArgumentType};
 use crate::command::argument_types::block_predicate::BlockPredicateArgumentType;
 use crate::command::argument_types::client_parsed::{ClientParsed, IdStringArgumentType};
 use crate::command::argument_types::coordinates::block_pos::BlockPosArgumentType;
@@ -36,6 +36,7 @@ use crate::command::argument_types::resource_key::{
 };
 use crate::command::argument_types::resource_or_tag::{ResourceOrTag, ResourceOrTagArgument};
 use crate::command::argument_types::score_holder::{ResolvedScoreHolder, ScoreHolderArgumentType};
+use crate::command::argument_types::slot::UNKNOWN_SLOT_ERROR_TYPE;
 use crate::command::commands::data::{
     BlockDataAccessor, DataAccessor, EntityDataAccessor, StorageDataAccessor,
 };
@@ -51,8 +52,10 @@ use crate::command::node::tree::Tree;
 use crate::command::node::{
     CommandExecutor, CommandExecutorResult, RedirectModifier, RedirectModifierResult, Redirection,
 };
+use crate::command::snbt::SnbtParser;
+use crate::command::string_reader::StringReader;
 use crate::command::suggestion::provider::{SuggestionProvider, SuggestionProviderResult};
-use crate::command::suggestion::suggestions::SuggestionsBuilder;
+use crate::command::suggestion::suggestions::{Suggestions, SuggestionsBuilder};
 use crate::entity::EntityBase;
 use crate::entity::mob::spawn::{EntitySpawnReason, finalize_spawn};
 use crate::entity::r#type::from_type;
@@ -60,7 +63,11 @@ use crate::world::World;
 use crate::world::scoreboard::{Scoreboard, ScoreboardObjective, ScoreboardTarget};
 use crate::world::stopwatches::Stopwatches;
 use lodatium_data::command_registry::context_key_set;
+use lodatium_data::data_component_impl::EquipmentSlot;
+use lodatium_data::item_stack::ItemStack;
+use lodatium_data::slot_ranges::{SLOT_RANGE_ALL_NAMES, get_slot_range};
 use lodatium_data::translation;
+use lodatium_inventory::Inventory;
 use lodatium_nbt::tag::NbtTag;
 use lodatium_util::PermissionLvl;
 use lodatium_util::identifier::Identifier;
@@ -1038,6 +1045,333 @@ fn check_stopwatch_matches(context: &CommandContext) -> Result<bool, CommandSynt
     Ok(range.matches(elapsed))
 }
 
+fn nbt_tag_to_json(tag: &NbtTag) -> serde_json::Value {
+    match tag {
+        NbtTag::End => serde_json::Value::Null,
+        NbtTag::Byte(v) => serde_json::json!(v),
+        NbtTag::Short(v) => serde_json::json!(v),
+        NbtTag::Int(v) => serde_json::json!(v),
+        NbtTag::Long(v) => serde_json::json!(v),
+        NbtTag::Float(v) => serde_json::json!(v),
+        NbtTag::Double(v) => serde_json::json!(v),
+        NbtTag::String(s) => serde_json::Value::String(s.to_string()),
+        NbtTag::ByteArray(arr) => {
+            serde_json::Value::Array(arr.iter().map(|v| serde_json::json!(v)).collect())
+        }
+        NbtTag::IntArray(arr) => {
+            serde_json::Value::Array(arr.iter().map(|v| serde_json::json!(v)).collect())
+        }
+        NbtTag::LongArray(arr) => {
+            serde_json::Value::Array(arr.iter().map(|v| serde_json::json!(v)).collect())
+        }
+        NbtTag::List(items) => {
+            serde_json::Value::Array(items.iter().map(nbt_tag_to_json).collect())
+        }
+        NbtTag::Compound(compound) => {
+            let mut map = serde_json::Map::with_capacity(compound.child_tags.len());
+            for (k, v) in &compound.child_tags {
+                map.insert(k.to_string(), nbt_tag_to_json(v));
+            }
+            serde_json::Value::Object(map)
+        }
+    }
+}
+
+#[derive(Clone, Debug)]
+enum SlotSourceArg {
+    SlotRange(String),
+    Inline(serde_json::Value),
+    Reference(String),
+}
+
+struct SlotSourceArgumentType;
+
+impl ArgumentType<crate::command::context::command_source::CommandSource>
+    for SlotSourceArgumentType
+{
+    type Item = SlotSourceArg;
+
+    fn parse(&self, reader: &mut StringReader) -> Result<Self::Item, CommandSyntaxError> {
+        reader.skip_whitespace();
+        if reader.peek() == Some('{') {
+            let tag = SnbtParser::parse_for_commands(reader)?;
+            return Ok(SlotSourceArg::Inline(nbt_tag_to_json(&tag)));
+        }
+
+        let start = reader.cursor();
+        reader.read_until_space();
+        let token = &reader.string()[start..reader.cursor()];
+        if token.is_empty() {
+            return Err(
+                UNKNOWN_SLOT_ERROR_TYPE.create(reader, TextComponent::text(token.to_owned()))
+            );
+        }
+        if get_slot_range(token).is_some() {
+            return Ok(SlotSourceArg::SlotRange(token.to_owned()));
+        }
+        if let Ok(id) = Identifier::parse(token) {
+            return Ok(SlotSourceArg::Reference(id.to_string()));
+        }
+        Err(UNKNOWN_SLOT_ERROR_TYPE.create(reader, TextComponent::text(token.to_owned())))
+    }
+
+    fn client_side_parser(&self) -> JavaClientArgumentType {
+        JavaClientArgumentType::SlotSource {
+            context: context_key_set::COMMAND_SLOT_SOURCE,
+        }
+    }
+
+    fn list_suggestions(
+        &self,
+        context: &CommandContext,
+        mut builder: SuggestionsBuilder,
+    ) -> Suggestions {
+        for name in SLOT_RANGE_ALL_NAMES {
+            builder = builder.suggest(name);
+        }
+        if let Some(world) = &context.source.world
+            && let Some(server) = world.server.upgrade()
+        {
+            for id in server.datapack_manager.get_slot_source_ids() {
+                builder = builder.suggest(id);
+            }
+        }
+        builder.build()
+    }
+
+    fn examples(&self) -> Vec<String> {
+        vec![
+            "hotbar.*".to_owned(),
+            "weapon.mainhand".to_owned(),
+            "container.*".to_owned(),
+            "{type:\"slot_range\",slots:\"hotbar.*\"}".to_owned(),
+        ]
+    }
+}
+
+impl SlotSourceArgumentType {
+    fn get<'a>(
+        context: &'a CommandContext,
+        name: &str,
+    ) -> Result<&'a SlotSourceArg, CommandSyntaxError> {
+        context.get_argument(name)
+    }
+}
+
+fn entity_slot_stack(entity: &dyn EntityBase, mojang_slot: usize) -> Option<ItemStack> {
+    if let Some(player) = entity.get_player() {
+        if (200..=226).contains(&mojang_slot) {
+            let ender_slot = mojang_slot - 200;
+            return (ender_slot < player.ender_chest_inventory.size())
+                .then(|| player.ender_chest_inventory.get_stack(ender_slot));
+        }
+        let inventory = player.inventory();
+        let mapped = match mojang_slot {
+            98 => inventory.get_selected_slot() as usize,
+            99 => 40,
+            100 => 36,
+            101 => 37,
+            102 => 38,
+            103 => 39,
+            0..=35 => mojang_slot,
+            _ => return None,
+        };
+        return Some(inventory.get_stack(mapped));
+    }
+    let living = entity.get_living_entity()?;
+    let eq_slot = match mojang_slot {
+        98 => EquipmentSlot::MAIN_HAND,
+        99 => EquipmentSlot::OFF_HAND,
+        100 => EquipmentSlot::FEET,
+        101 => EquipmentSlot::LEGS,
+        102 => EquipmentSlot::CHEST,
+        103 => EquipmentSlot::HEAD,
+        105 => EquipmentSlot::BODY,
+        106 => EquipmentSlot::SADDLE,
+        _ => return None,
+    };
+    Some(
+        living
+            .entity_equipment
+            .lock()
+            .unwrap_or_else(std::sync::PoisonError::into_inner)
+            .get(&eq_slot),
+    )
+}
+
+fn collect_entity_slot_range(entity: &dyn EntityBase, range_name: &str) -> Vec<ItemStack> {
+    let Some(slots) = get_slot_range(range_name) else {
+        return Vec::new();
+    };
+    slots
+        .iter()
+        .filter_map(|&slot| entity_slot_stack(entity, slot))
+        .collect()
+}
+
+fn collect_entity_all_slots(entity: &dyn EntityBase) -> Vec<ItemStack> {
+    let mut out = Vec::new();
+    if let Some(player) = entity.get_player() {
+        let inventory = player.inventory();
+        for slot in 0..=40 {
+            out.push(inventory.get_stack(slot));
+        }
+        for slot in 0..player.ender_chest_inventory.size() {
+            out.push(player.ender_chest_inventory.get_stack(slot));
+        }
+    } else if let Some(living) = entity.get_living_entity() {
+        let eq = living
+            .entity_equipment
+            .lock()
+            .unwrap_or_else(std::sync::PoisonError::into_inner);
+        for slot in [
+            EquipmentSlot::MAIN_HAND,
+            EquipmentSlot::OFF_HAND,
+            EquipmentSlot::FEET,
+            EquipmentSlot::LEGS,
+            EquipmentSlot::CHEST,
+            EquipmentSlot::HEAD,
+            EquipmentSlot::BODY,
+            EquipmentSlot::SADDLE,
+        ] {
+            out.push(eq.get(&slot));
+        }
+    }
+    out
+}
+
+fn eval_slot_source_arg(
+    arg: &SlotSourceArg,
+    candidates: &[ItemStack],
+    slot_lookup: &dyn Fn(&str) -> Vec<ItemStack>,
+    params: &crate::world::loot::LootContextParameters<'_>,
+) -> Vec<ItemStack> {
+    match arg {
+        SlotSourceArg::SlotRange(name) => slot_lookup(name)
+            .into_iter()
+            .filter(|s| !s.is_empty())
+            .collect(),
+        SlotSourceArg::Inline(value) => crate::world::loot::resolve_slot_source_with_slots(
+            value,
+            candidates,
+            slot_lookup,
+            params,
+        )
+        .unwrap_or_default(),
+        SlotSourceArg::Reference(id) => crate::world::loot::resolve_slot_source_by_id_with_slots(
+            id,
+            candidates,
+            slot_lookup,
+            params,
+        )
+        .unwrap_or_default(),
+    }
+}
+
+fn count_entity_slots_match(context: &CommandContext) -> Result<Option<i32>, CommandSyntaxError> {
+    let targets = EntityArgumentType::get_entities(context, "targets")?;
+    let slot_source = SlotSourceArgumentType::get(context, "slots")?;
+    let world = context.source.world.as_deref();
+    let world_time = world.map_or(0, |w| w.level_time.lock().map_or(0, |t| t.world_age as u64));
+    let mut total = 0i32;
+
+    for target in &targets {
+        let candidates = if matches!(slot_source, SlotSourceArg::SlotRange(_)) {
+            Vec::new()
+        } else {
+            collect_entity_all_slots(target.as_ref())
+        };
+        let params = crate::world::loot::LootContextParameters {
+            world,
+            this_entity: Some(target.as_ref()),
+            position: Some(target.get_entity().pos.load()),
+            world_time,
+            ..Default::default()
+        };
+        let lookup = |range: &str| collect_entity_slot_range(target.as_ref(), range);
+        let matched = eval_slot_source_arg(slot_source, &candidates, &lookup, &params);
+        let count = matched.iter().filter(|s| !s.is_empty()).count();
+        total = total.saturating_add(i32::try_from(count).unwrap_or(i32::MAX));
+    }
+
+    Ok((total > 0).then_some(total))
+}
+
+fn count_block_slots_match(context: &CommandContext) -> Result<Option<i32>, CommandSyntaxError> {
+    let pos = BlockPosArgumentType::get_loaded_block_pos(context, "pos")?;
+    let slot_source = SlotSourceArgumentType::get(context, "slots")?;
+    let Some(world) = context.source.world.as_deref() else {
+        return Ok(None);
+    };
+    let Some(block_entity) = world.get_block_entity(&pos) else {
+        return Ok(None);
+    };
+    let Some(inventory) = block_entity.get_inventory() else {
+        return Ok(None);
+    };
+    let inv_size = inventory.size();
+    let candidates: Vec<ItemStack> = if matches!(slot_source, SlotSourceArg::SlotRange(_)) {
+        Vec::new()
+    } else {
+        (0..inv_size)
+            .map(|slot| inventory.get_stack(slot))
+            .collect()
+    };
+    let world_time = world.level_time.lock().map_or(0, |t| t.world_age as u64);
+    let params = crate::world::loot::LootContextParameters {
+        world: Some(world),
+        this_entity: context.source.entity.as_deref(),
+        position: Some(pos.to_centered_f64()),
+        world_time,
+        ..Default::default()
+    };
+    let lookup = |range: &str| {
+        get_slot_range(range).map_or_else(Vec::new, |slots| {
+            slots
+                .iter()
+                .filter(|&&slot| slot < inv_size)
+                .map(|&slot| inventory.get_stack(slot))
+                .collect()
+        })
+    };
+    let matched = eval_slot_source_arg(slot_source, &candidates, &lookup, &params);
+    let count = matched.iter().filter(|s| !s.is_empty()).count();
+    let count_i32 = i32::try_from(count).unwrap_or(i32::MAX);
+    Ok((count_i32 > 0).then_some(count_i32))
+}
+
+fn execute_if_slots_entity_modifier(context: &CommandContext) -> RedirectModifierResult {
+    if count_entity_slots_match(context)?.is_some() {
+        Ok(vec![context.source.clone()])
+    } else {
+        Ok(vec![])
+    }
+}
+
+fn execute_unless_slots_entity_modifier(context: &CommandContext) -> RedirectModifierResult {
+    if count_entity_slots_match(context)?.is_none() {
+        Ok(vec![context.source.clone()])
+    } else {
+        Ok(vec![])
+    }
+}
+
+fn execute_if_slots_block_modifier(context: &CommandContext) -> RedirectModifierResult {
+    if count_block_slots_match(context)?.is_some() {
+        Ok(vec![context.source.clone()])
+    } else {
+        Ok(vec![])
+    }
+}
+
+fn execute_unless_slots_block_modifier(context: &CommandContext) -> RedirectModifierResult {
+    if count_block_slots_match(context)?.is_none() {
+        Ok(vec![context.source.clone()])
+    } else {
+        Ok(vec![])
+    }
+}
+
 fn execute_if_stopwatch_modifier(
     context: &CommandContext,
 ) -> crate::command::node::RedirectModifierResult {
@@ -1649,6 +1983,43 @@ pub fn register(dispatcher: &mut CommandDispatcher, registry: &PermissionRegistr
                         ),
                 )
                 .then(
+                    literal("slots")
+                        .then(
+                            literal("entity").then(
+                                argument("targets", EntityArgumentType::Entities).then(
+                                    argument("slots", SlotSourceArgumentType)
+                                        .fork(
+                                            Redirection::Root,
+                                            RedirectModifier::Custom(Arc::new(
+                                                execute_if_slots_entity_modifier,
+                                            )),
+                                        )
+                                        .executes(NumericConditionalExecutor {
+                                            expected: true,
+                                            count: count_entity_slots_match,
+                                        }),
+                                ),
+                            ),
+                        )
+                        .then(
+                            literal("block").then(
+                                argument("pos", BlockPosArgumentType).then(
+                                    argument("slots", SlotSourceArgumentType)
+                                        .fork(
+                                            Redirection::Root,
+                                            RedirectModifier::Custom(Arc::new(
+                                                execute_if_slots_block_modifier,
+                                            )),
+                                        )
+                                        .executes(NumericConditionalExecutor {
+                                            expected: true,
+                                            count: count_block_slots_match,
+                                        }),
+                                ),
+                            ),
+                        ),
+                )
+                .then(
                     literal("stopwatch").then(
                         argument("id", IdentifierArgumentType).then(
                             argument("range", FloatRangeArgumentType)
@@ -1880,6 +2251,43 @@ pub fn register(dispatcher: &mut CommandDispatcher, registry: &PermissionRegistr
                                         .executes(ConditionalExecutor(
                                             execute_unless_data_storage_modifier,
                                         )),
+                                ),
+                            ),
+                        ),
+                )
+                .then(
+                    literal("slots")
+                        .then(
+                            literal("entity").then(
+                                argument("targets", EntityArgumentType::Entities).then(
+                                    argument("slots", SlotSourceArgumentType)
+                                        .fork(
+                                            Redirection::Root,
+                                            RedirectModifier::Custom(Arc::new(
+                                                execute_unless_slots_entity_modifier,
+                                            )),
+                                        )
+                                        .executes(NumericConditionalExecutor {
+                                            expected: false,
+                                            count: count_entity_slots_match,
+                                        }),
+                                ),
+                            ),
+                        )
+                        .then(
+                            literal("block").then(
+                                argument("pos", BlockPosArgumentType).then(
+                                    argument("slots", SlotSourceArgumentType)
+                                        .fork(
+                                            Redirection::Root,
+                                            RedirectModifier::Custom(Arc::new(
+                                                execute_unless_slots_block_modifier,
+                                            )),
+                                        )
+                                        .executes(NumericConditionalExecutor {
+                                            expected: false,
+                                            count: count_block_slots_match,
+                                        }),
                                 ),
                             ),
                         ),
@@ -2209,5 +2617,123 @@ mod tests {
                 assert!(!result.errors.is_empty(), "{input}");
             }
         }
+    }
+
+    #[tokio::test]
+    async fn execute_if_and_unless_slots_entity_block_inline_and_datapack()
+    -> Result<(), Box<dyn std::error::Error>> {
+        use crate::block::entities::chest::ChestBlockEntity;
+        use crate::entity::ai::test_support::{java_sound_recipient, server as test_server};
+        use lodatium_data::Block;
+        use lodatium_data::item::Item;
+        use lodatium_world::world::BlockFlags;
+
+        let folder = tempfile::tempdir()?;
+        let pack_dir = folder
+            .path()
+            .join("datapacks/slot_test/data/slot_test/slot_source");
+        std::fs::create_dir_all(&pack_dir)?;
+        std::fs::write(
+            folder.path().join("datapacks/slot_test/pack.mcmeta"),
+            r#"{"pack":{"pack_format":61,"description":"slot test"}}"#,
+        )?;
+        std::fs::write(
+            pack_dir.join("diamonds_hotbar.json"),
+            r#"{"type":"minecraft:filtered","item_filter":{"items":"minecraft:diamond"},"slot_source":{"type":"minecraft:slot_range","slots":"hotbar.*"}}"#,
+        )?;
+
+        let server = test_server(&folder).await?;
+        let world = server
+            .worlds
+            .load()
+            .first()
+            .cloned()
+            .ok_or("missing overworld")?;
+        let (player, _peer) = java_sound_recipient(&server, &world, "slot_tester")?;
+        player
+            .inventory()
+            .set_stack(0, ItemStack::new(2, &Item::DIAMOND));
+        player
+            .inventory()
+            .set_stack(1, ItemStack::new(1, &Item::DIRT));
+        player
+            .inventory()
+            .set_stack(2, ItemStack::new(4, &Item::DIAMOND));
+
+        let pos = BlockPos::new(0, 64, 0);
+        world.level.insert_loaded_chunk(
+            Vector2::new(0, 0),
+            lodatium_world::chunk::ChunkData::empty_sync(0, 0),
+        );
+        world.set_block_state(&pos, Block::CHEST.default_state.id, BlockFlags::empty());
+        let chest = Arc::new(ChestBlockEntity::new(pos));
+        chest.set_stack(0, ItemStack::new(1, &Item::IRON_INGOT));
+        chest.set_stack(5, ItemStack::new(3, &Item::GOLD_INGOT));
+        world.add_block_entity(chest);
+
+        let mut dispatcher = CommandDispatcher::new();
+        register(&mut dispatcher, &PermissionRegistry::default());
+        let source = crate::command::CommandSender::Console
+            .into_source(&server)
+            .with_world(world.clone())
+            .with_entity(player.clone());
+
+        let run = |cmd: &str| -> Result<i32, String> {
+            let parsed = dispatcher.parse_input(cmd, &source);
+            assert!(parsed.errors.is_empty(), "{cmd}: {:?}", parsed.errors);
+            assert_eq!(
+                parsed.reader.remaining_length(),
+                0,
+                "{cmd}: unparsed={:?}",
+                parsed.reader.remaining_part()
+            );
+            let built = parsed.context.build(cmd);
+            let exec = built.command.as_ref().expect("command built");
+            exec.execute(&built).map_err(|e| format!("{e:?}"))
+        };
+
+        // Shorthand slot range on entity: 3 non-empty hotbar slots.
+        assert_eq!(run("execute if slots entity @s hotbar.*")?, 3);
+        assert!(run("execute unless slots entity @s hotbar.*").is_err());
+
+        // Offhand is empty.
+        assert!(run("execute if slots entity @s weapon.offhand").is_err());
+        assert_eq!(run("execute unless slots entity @s weapon.offhand")?, 1);
+
+        // Hold an item in offhand -> if passes, unless fails.
+        player
+            .inventory()
+            .set_stack(40, ItemStack::new(1, &Item::SHIELD));
+        assert_eq!(run("execute if slots entity @s weapon.offhand")?, 1);
+        assert!(run("execute unless slots entity @s weapon.offhand").is_err());
+
+        // Block container shorthand: 2 non-empty slots.
+        assert_eq!(run("execute if slots block 0 64 0 container.*")?, 2);
+        assert!(run("execute unless slots block 0 64 0 container.*").is_err());
+
+        // Inline SNBT filtered + limit_slots.
+        assert_eq!(
+            run(
+                r#"execute if slots entity @s {type:"filtered",item_filter:{items:"minecraft:diamond"},slot_source:{type:"slot_range",slots:"hotbar.*"}}"#
+            )?,
+            2
+        );
+        assert_eq!(
+            run(
+                r#"execute if slots entity @s {type:"limit_slots",limit:1,slot_source:{type:"filtered",item_filter:{items:"minecraft:diamond"},slot_source:{type:"slot_range",slots:"hotbar.*"}}}"#
+            )?,
+            1
+        );
+
+        // Datapack slot_source reference.
+        assert_eq!(
+            run("execute if slots entity @s slot_test:diamonds_hotbar")?,
+            2
+        );
+
+        for world in server.worlds.load().iter() {
+            world.shutdown().await?;
+        }
+        Ok(())
     }
 }
