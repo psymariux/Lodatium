@@ -8631,6 +8631,23 @@ impl Player {
         true
     }
 
+    #[must_use]
+    pub fn get_score(&self) -> i32 {
+        self.score.load(Ordering::Relaxed)
+    }
+
+    pub fn set_score(&self, value: i32) {
+        self.score.store(value, Ordering::Relaxed);
+        self.living_entity.entity.set_synced_data(
+            lodatium_data::tracked_data::player::DATA_SCORE_ID,
+            VarInt(value),
+        );
+    }
+
+    pub fn increase_score(&self, amount: i32) {
+        self.set_score(self.get_score().wrapping_add(amount));
+    }
+
     /// Add experience points to the player.
     pub fn add_experience_points(self: &Arc<Self>, mut added_points: i32) {
         let server = self.world().server.upgrade();
@@ -8639,6 +8656,7 @@ impl Player {
             event = server.plugin_manager.fire_blocking(&server, event);
             added_points = event.amount;
         }
+        self.increase_score(added_points);
 
         let current_level = self.experience_level.load(Ordering::Relaxed);
         let current_points = self.experience_points.load(Ordering::Relaxed);
@@ -10719,8 +10737,10 @@ impl EntityBase for Player {
             Ordering::Relaxed,
         );
 
-        self.score
-            .store(nbt.get_int("Score").unwrap_or(0), Ordering::Relaxed);
+        let score = nbt.get_int("Score").unwrap_or(0);
+        if score != self.get_score() || score != 0 {
+            self.set_score(score);
+        }
         if let Some(sleep_timer) = nbt.get_short("SleepTimer")
             && sleep_timer > 0
         {
@@ -12523,6 +12543,63 @@ mod tests {
             .get_effect(&StatusEffect::WATER_BREATHING)
             .ok_or("missing water breathing while submerged")?;
         assert_eq!(submerged_effect.duration, 100);
+        Ok(())
+    }
+
+    #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+    async fn score_updates_and_syncs_with_experience_and_nbt()
+    -> Result<(), Box<dyn std::error::Error>> {
+        use crate::entity::EntityBase;
+        use crate::entity::ai::test_support::java_sound_recipient;
+        use crate::test_support::TestServer;
+        use lodatium_data::dimension::Dimension;
+        use lodatium_data::tracked_data::player::DATA_SCORE_ID;
+        use lodatium_protocol::codec::var_int::VarInt;
+        use lodatium_util::version::JavaMinecraftVersion;
+
+        let server = TestServer::new();
+        let world = server.get_world_from_dimension(&Dimension::OVERWORLD);
+        let (player, _peer) = java_sound_recipient(&server, &world, "ScoreTest")?;
+        player
+            .living_entity
+            .entity
+            .synched_data
+            .define(DATA_SCORE_ID, VarInt(0));
+
+        assert_eq!(player.get_score(), 0);
+        player.add_experience_points(17);
+        assert_eq!(player.get_score(), 17);
+        let packed = player
+            .living_entity
+            .entity
+            .synched_data
+            .get_non_default_values_for_version(&JavaMinecraftVersion::V_26_4)
+            .ok_or("missing synced score metadata")?;
+        assert_eq!(packed.first().copied(), Some(DATA_SCORE_ID.id.0));
+
+        // Reset via set_score(0), clear dirty, and verify read_custom_nbt restores and syncs score.
+        player.set_score(0);
+        assert_eq!(player.get_score(), 0);
+        player.living_entity.entity.synched_data.clear_dirty();
+        assert!(
+            player
+                .living_entity
+                .entity
+                .synched_data
+                .pack_dirty_for_version(&JavaMinecraftVersion::V_26_4)
+                .is_none()
+        );
+        let mut nbt = NbtCompound::new();
+        nbt.put_int("Score", 42);
+        player.read_custom_nbt(&nbt);
+        assert_eq!(player.get_score(), 42);
+        let dirty = player
+            .living_entity
+            .entity
+            .synched_data
+            .pack_dirty_for_version(&JavaMinecraftVersion::V_26_4)
+            .ok_or("missing dirty score metadata after nbt load")?;
+        assert_eq!(dirty.first().copied(), Some(DATA_SCORE_ID.id.0));
         Ok(())
     }
 }

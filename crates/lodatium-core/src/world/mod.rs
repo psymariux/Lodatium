@@ -3973,6 +3973,9 @@ impl World {
         if !keep_inventory {
             player.set_experience(0, 0.0, 0);
             player.inventory.clear();
+            if !alive && !player.is_spectator() {
+                player.set_score(0);
+            }
         }
 
         player.get_entity().set_pos(position);
