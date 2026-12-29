@@ -277,6 +277,33 @@ impl Player {
         }
 
         if let Some(pos) = target
+            && !self.is_spectator()
+            && self.gamemode.load() != GameMode::Creative
+            && !entity.has_vehicle()
+        {
+            const MAX_PLAYER_SPEED_SQ: f64 = 100.0;
+            const MAX_ELYTRA_SPEED_SQ: f64 = 300.0;
+            let delta_sq = (pos - last_pos).length_squared();
+            let (check_player, check_elytra) = {
+                let info = self.world().level_info.load();
+                (
+                    info.game_rules.player_movement_check,
+                    info.game_rules.elytra_movement_check,
+                )
+            };
+            let too_fast = if entity.is_fall_flying() {
+                check_elytra && delta_sq > MAX_ELYTRA_SPEED_SQ
+            } else {
+                check_player && delta_sq > MAX_PLAYER_SPEED_SQ
+            };
+            if too_fast {
+                self.fail_client_move(last_pos, pos, "moved_too_quickly");
+                self.reject_client_move();
+                return ClientMoveOutcome::Rejected;
+            }
+        }
+
+        if let Some(pos) = target
             && pos != last_pos
             && server.plugin_manager.has_handlers::<PlayerMoveEvent>()
         {
@@ -608,5 +635,88 @@ fn packed_delta(last_pos: Vector3<f64>, pos: Vector3<f64>) -> Vector3<i16> {
 fn dismount_if_riding(entity: &crate::entity::Entity) {
     if let Some(vehicle) = entity.get_vehicle() {
         vehicle.get_entity().remove_passenger(entity.entity_id);
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::entity::ai::test_support;
+    use lodatium_data::dimension::Dimension;
+    use lodatium_data::game_rules::{GameRule, GameRuleValue};
+    use lodatium_util::math::vector2::Vector2;
+    use lodatium_world::chunk::ChunkData;
+
+    #[tokio::test]
+    async fn movement_check_gamerules_control_speed_rejection()
+    -> Result<(), Box<dyn std::error::Error>> {
+        let folder = tempfile::tempdir()?;
+        let server = test_support::server(&folder).await?;
+        let world = server.get_world_from_dimension(&Dimension::OVERWORLD);
+        for cx in -3..=3 {
+            for cz in -3..=3 {
+                world
+                    .level
+                    .loaded_chunks
+                    .insert(Vector2::new(cx, cz), ChunkData::empty_sync(cx, cz));
+            }
+        }
+        let (player, _peer) = test_support::java_sound_recipient(&server, &world, "Runner")?;
+        player.set_client_loaded(true);
+        for cx in -3..=3 {
+            for cz in -3..=3 {
+                player
+                    .chunk_sender
+                    .lock()
+                    .unwrap()
+                    .mark_sent_out_of_band(Vector2::new(cx, cz));
+            }
+        }
+        player.get_entity().set_pos(Vector3::new(0.5, 64.0, 0.5));
+        let fast_walk = ClientMove {
+            position: Some(Vector3::new(15.5, 64.0, 0.5)),
+            yaw: None,
+            pitch: None,
+            head_yaw: None,
+            on_ground: false,
+            horizontal_collision: false,
+        };
+        assert_eq!(
+            player.apply_client_move(&server, fast_walk),
+            ClientMoveOutcome::Rejected
+        );
+        *player.awaiting_teleport.lock().unwrap() = None;
+        assert!(world.set_game_rule_by(
+            &GameRule::PlayerMovementCheck,
+            GameRuleValue::Bool(false),
+            None,
+        ));
+        assert_eq!(
+            player.apply_client_move(&server, fast_walk),
+            ClientMoveOutcome::Applied
+        );
+
+        player.get_entity().set_pos(Vector3::new(0.5, 64.0, 0.5));
+        player.get_entity().set_fall_flying(true);
+        let fast_glide = ClientMove {
+            position: Some(Vector3::new(20.5, 64.0, 0.5)),
+            ..fast_walk
+        };
+        assert_eq!(
+            player.apply_client_move(&server, fast_glide),
+            ClientMoveOutcome::Rejected
+        );
+        assert!(world.set_game_rule_by(
+            &GameRule::ElytraMovementCheck,
+            GameRuleValue::Bool(false),
+            None,
+        ));
+        // Clear pending teleport before retrying move.
+        *player.awaiting_teleport.lock().unwrap() = None;
+        assert_eq!(
+            player.apply_client_move(&server, fast_glide),
+            ClientMoveOutcome::Applied
+        );
+        Ok(())
     }
 }

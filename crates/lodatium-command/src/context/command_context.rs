@@ -293,10 +293,14 @@ impl<'a, S: CommandSource> ContextChain<'a, S> {
         }
 
         let mut forked_mode = false;
+        let fork_limit = source.max_command_forks();
         let mut current_sources: Vec<Arc<S>> = vec![source.clone()];
 
         for modifier in &self.modifiers {
             forked_mode |= modifier.forks;
+            if forked_mode && fork_limit == 0 {
+                return Ok(0);
+            }
 
             let mut next_sources = Vec::new();
             for source in current_sources {
@@ -304,6 +308,10 @@ impl<'a, S: CommandSource> ContextChain<'a, S> {
                 let mut to_add =
                     Self::run_modifier(modifier, &source, &EmptyResultConsumer, forked_mode)?;
                 next_sources.append(&mut to_add);
+                if forked_mode && next_sources.len() >= fork_limit {
+                    next_sources.truncate(fork_limit);
+                    break;
+                }
             }
             if next_sources.is_empty() {
                 return Ok(0);
@@ -536,7 +544,7 @@ impl<'a, S: CommandSource> CommandContextBuilder<'a, S> {
 
 #[cfg(test)]
 mod test {
-    use crate::argument_builder::{ArgumentBuilder, CommandArgumentBuilder};
+    use crate::argument_builder::{ArgumentBuilder, CommandArgumentBuilder, command};
     use crate::context::command_context::{
         CommandContext, CommandContextBuilder, ContextChain, ParsedArgument, Stage,
     };
@@ -865,5 +873,41 @@ mod test {
         assert!(chain2.next_stage().is_none());
         let res = chain.execute_all(&source, dispatcher.consumer.as_ref());
         assert!(res.is_ok_and(|val| val == 1));
+    }
+
+    #[test]
+    fn max_command_forks_caps_and_disables_forked_execution() {
+        #[derive(Clone)]
+        struct LimitedSource(usize);
+        impl crate::source::CommandSource for LimitedSource {
+            fn send_message(&self, _: lodatium_util::text::TextComponent) {}
+            fn max_command_forks(&self) -> usize {
+                self.0
+            }
+        }
+        struct OneExecutor;
+        impl CommandExecutor<LimitedSource> for OneExecutor {
+            fn execute(&self, _: &CommandContext<LimitedSource>) -> CommandExecutorResult {
+                Ok(1)
+            }
+        }
+
+        let mut dispatcher = CommandDispatcher::<LimitedSource>::new();
+        dispatcher.register(command("ping", "").executes(OneExecutor));
+        dispatcher.register(command("fanout", "").fork(
+            Redirection::Root,
+            RedirectModifier::Custom(Arc::new(|context: &CommandContext<LimitedSource>| {
+                Ok((0..5).map(|_| context.source.clone()).collect())
+            })),
+        ));
+
+        let limited = Arc::new(LimitedSource(3));
+        assert_eq!(dispatcher.execute_input("fanout ping", &limited), Ok(3));
+        assert_eq!(
+            dispatcher.execute_input("fanout fanout ping", &limited),
+            Ok(3)
+        );
+        let zero = Arc::new(LimitedSource(0));
+        assert_eq!(dispatcher.execute_input("fanout ping", &zero), Ok(0));
     }
 }

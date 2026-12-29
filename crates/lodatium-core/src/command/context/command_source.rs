@@ -527,6 +527,18 @@ impl lodatium_command::source::CommandSource for CommandSource {
         self.entity_anchor
     }
 
+    fn max_command_forks(&self) -> usize {
+        self.world
+            .as_ref()
+            .map(|w| w.level_info.load().game_rules.max_command_forks)
+            .or_else(|| {
+                self.server
+                    .as_ref()
+                    .map(|s| s.level_info.load().game_rules.max_command_forks)
+            })
+            .map_or(usize::MAX, |v| usize::try_from(v).unwrap_or(0))
+    }
+
     fn anchor_position(&self, anchor: EntityAnchor) -> Vector3<f64> {
         let pos = self.position;
         self.entity
