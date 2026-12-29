@@ -67,6 +67,7 @@ impl World {
                 LoadedChunkChange::Unloaded(pos) => {
                     self.plugin_event(|| ChunkUnloadEvent::new(pos));
                 }
+                LoadedChunkChange::Replaced(_) => {}
             }
         }
     }

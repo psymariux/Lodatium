@@ -68,6 +68,8 @@ pub trait ChunkSaveHook: Send + Sync {
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum LoadedChunkChange {
     Loaded(Vector2<i32>),
+    /// Replaces an already-loaded chunk at the same position without firing a new load event.
+    Replaced(Vector2<i32>),
     /// Follows `Loaded` when world generation has just finished the chunk.
     Populated(Vector2<i32>),
     Unloaded(Vector2<i32>),
@@ -1117,12 +1119,18 @@ impl Level {
         Some(f(&chunk))
     }
 
-    /// Adds a loaded chunk and, if it wasn't loaded yet, announces it through
-    /// `loaded_chunk_changes`, which also registers its saved ticks.
+    /// Adds a loaded chunk and synchronizes its scheduled-tick tracking whether newly loaded
+    /// or replacing an existing chunk in place.
     pub fn insert_loaded_chunk(&self, pos: Vector2<i32>, chunk: SyncChunk) {
-        if self.loaded_chunks.insert(pos, chunk).is_none() {
+        let has_ticks = chunk.block_ticks.has_ticks() || chunk.fluid_ticks.has_ticks();
+        let previous = self.loaded_chunks.insert(pos, chunk);
+        if previous.is_none() {
             self.loaded_chunk_changes
                 .push(LoadedChunkChange::Loaded(pos));
+        } else if has_ticks {
+            self.track_scheduled_chunk(pos);
+        } else {
+            self.lock_scheduled_chunks().remove(&pos);
         }
     }
 
@@ -1155,14 +1163,17 @@ impl Level {
     pub fn loaded_chunk_changes(&self) -> impl Iterator<Item = LoadedChunkChange> + '_ {
         std::iter::from_fn(|| {
             let change = self.loaded_chunk_changes.pop()?;
-            if let LoadedChunkChange::Loaded(pos) = change
-                && self
+            if let LoadedChunkChange::Loaded(pos) | LoadedChunkChange::Replaced(pos) = change {
+                let has_ticks = self
                     .read_chunk_sync(&pos, |chunk| {
                         chunk.block_ticks.has_ticks() || chunk.fluid_ticks.has_ticks()
                     })
-                    .unwrap_or(false)
-            {
-                self.track_scheduled_chunk(pos);
+                    .unwrap_or(false);
+                if has_ticks {
+                    self.track_scheduled_chunk(pos);
+                } else if matches!(change, LoadedChunkChange::Replaced(_)) {
+                    self.lock_scheduled_chunks().remove(&pos);
+                }
             }
             Some(change)
         })
@@ -2680,5 +2691,54 @@ mod tests {
                 .world_gen()
                 .can_locate_structure(0, lodatium_data::structures::StructureKeys::VillagePlains)
         );
+    }
+
+    #[tokio::test]
+    async fn replacing_loaded_chunk_resyncs_scheduled_ticks() {
+        use lodatium_data::Block;
+        use lodatium_util::math::position::BlockPos;
+
+        let dir = TempDir::new().unwrap();
+        let level = Level::from_root_folder(
+            &LevelConfig::default(),
+            dir.path().to_path_buf(),
+            0,
+            Dimension::OVERWORLD,
+        )
+        .unwrap();
+        let pos = Vector2::new(2, 3);
+        let with_tick = ChunkData::empty_sync(pos.x, pos.y);
+        with_tick.block_ticks.schedule_tick(
+            &ScheduledTick {
+                delay: 1,
+                priority: TickPriority::Normal,
+                position: BlockPos::new(32, 64, 48),
+                value: &Block::STONE,
+            },
+            0,
+            0,
+        );
+        level.insert_loaded_chunk(pos, with_tick);
+        assert!(level.loaded_chunk_changes().next().is_some());
+        assert!(level.lock_scheduled_chunks().contains(&pos));
+
+        // Replacing with an empty chunk must untrack it so no stale tick runs.
+        level.insert_loaded_chunk(pos, ChunkData::empty_sync(pos.x, pos.y));
+        assert!(!level.lock_scheduled_chunks().contains(&pos));
+
+        // Replacing an empty chunk with one holding saved ticks must track the new chunk.
+        let replacement = ChunkData::empty_sync(pos.x, pos.y);
+        replacement.block_ticks.schedule_tick(
+            &ScheduledTick {
+                delay: 1,
+                priority: TickPriority::Normal,
+                position: BlockPos::new(32, 65, 48),
+                value: &Block::DIRT,
+            },
+            0,
+            1,
+        );
+        level.insert_loaded_chunk(pos, replacement);
+        assert!(level.lock_scheduled_chunks().contains(&pos));
     }
 }

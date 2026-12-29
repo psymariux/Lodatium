@@ -22,6 +22,13 @@ impl JavaClient {
         let position = use_item_on.position;
         let cursor_pos = use_item_on.cursor_pos;
 
+        if ![cursor_pos.x, cursor_pos.y, cursor_pos.z]
+            .into_iter()
+            .all(|v| v.is_finite() && (-0.0001..=1.0001).contains(&v))
+        {
+            return Ok(());
+        }
+
         let mut should_try_decrement = false;
 
         if !player.can_interact_with_block_at(&position, 1.0) {
@@ -38,6 +45,18 @@ impl JavaClient {
         };
 
         let world = player.world();
+        if !world.level.is_chunk_loaded(&position.chunk_position()) {
+            return Ok(());
+        }
+        if !world
+            .worldborder
+            .lock()
+            .unwrap_or_else(std::sync::PoisonError::into_inner)
+            .contains(f64::from(position.0.x) + 0.5, f64::from(position.0.z) + 0.5)
+        {
+            resend_use_item_on(player, &world, position, face);
+            return Ok(());
+        }
         if world.is_in_spawn_protection(player, &position) {
             player.send_system_message(&TextComponent::translate_cross(
                 lodatium_data::translation::java::BUILD_SPAWN_PROTECTION,
@@ -195,7 +214,10 @@ impl JavaClient {
             return Ok(());
         }
 
-        // TODO: reject unloaded target (get_block_state_id_if_loaded), teleport may unload it
+        // Reject unloaded targets since an earlier event or command may have teleported the player.
+        if !world.level.is_chunk_loaded(&position.chunk_position()) {
+            return Ok(());
+        }
         // fresh block: event and block handlers may change it
         let block = world.get_block(&position);
         let item_result = server.item_registry.use_on_block_with_hand(
@@ -1126,6 +1148,66 @@ mod tests {
         }
         assert_eq!(cancel_place.1.load(Ordering::Relaxed), 2);
         assert_eq!(world.get_block(&neighbour), &Block::AIR);
+        server.shutdown().await;
+        Ok(())
+    }
+
+    #[tokio::test]
+    async fn use_item_on_rejects_invalid_cursor_unloaded_chunk_and_outside_border()
+    -> Result<(), Box<dyn std::error::Error>> {
+        use crate::entity::ai::test_support;
+        use lodatium_data::dimension::Dimension;
+        use lodatium_data::item::Item;
+
+        let folder = tempfile::tempdir()?;
+        let server = test_support::server(&folder).await?;
+        let world = server.get_world_from_dimension(&Dimension::OVERWORLD);
+        let (player, _peer) = test_support::java_sound_recipient(&server, &world, "Placer")?;
+        player.set_client_loaded(true);
+        player.get_entity().set_pos(Vector3::new(0.5, 64.0, 0.5));
+        player
+            .inventory()
+            .set_stack(0, ItemStack::new(10, &Item::STONE));
+        let client = player.client.java().ok_or("expected java client")?;
+
+        let pos = BlockPos::new(1, 64, 0);
+        // Unloaded chunk is ignored without placing.
+        let mut packet = SUseItemOn {
+            hand: VarInt(0),
+            position: pos,
+            face: VarInt(BlockDirection::Up.to_index().into()),
+            cursor_pos: Vector3::new(0.5, 1.0, 0.5),
+            inside_block: false,
+            is_against_world_border: false,
+            sequence: VarInt(1),
+        };
+        client.handle_use_item_on(&player, &packet, &server)?;
+        assert_eq!(player.inventory().get_stack(0).item_count, 10);
+
+        // Load chunk, then reject NaN and out-of-range cursor positions.
+        world.level.insert_loaded_chunk(
+            pos.chunk_position(),
+            lodatium_world::chunk::ChunkData::empty_sync(0, 0),
+        );
+        world.set_block_state(&pos, Block::STONE.default_state.id, BlockFlags::empty());
+        for bad in [f32::NAN, 1.5, -0.5] {
+            packet.cursor_pos = Vector3::new(bad, 0.5, 0.5);
+            client.handle_use_item_on(&player, &packet, &server)?;
+            assert_eq!(
+                world.get_block(&pos.offset(BlockDirection::Up.to_offset())),
+                &Block::AIR
+            );
+        }
+
+        // Shrink border so pos is outside it; placement must be rejected.
+        packet.cursor_pos = Vector3::new(0.5, 1.0, 0.5);
+        world.worldborder.lock().unwrap().new_diameter = 1.0;
+        client.handle_use_item_on(&player, &packet, &server)?;
+        assert_eq!(
+            world.get_block(&pos.offset(BlockDirection::Up.to_offset())),
+            &Block::AIR
+        );
+        assert_eq!(player.inventory().get_stack(0).item_count, 10);
         server.shutdown().await;
         Ok(())
     }
