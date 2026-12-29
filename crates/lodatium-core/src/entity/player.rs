@@ -950,6 +950,7 @@ pub struct Player {
     pub won_game: AtomicBool,
     pub warden_spawn_tracker: std::sync::Mutex<WardenSpawnTracker>,
     pub score: AtomicI32,
+    last_level_up_time: AtomicI32,
     pub spawn_extra_particles_on_fall: AtomicBool,
     pub post_effects: std::sync::Mutex<Vec<String>>,
     /// Inbound packets waiting to be processed during player tick.
@@ -1309,6 +1310,7 @@ impl Player {
             won_game: AtomicBool::new(false),
             warden_spawn_tracker: std::sync::Mutex::new(WardenSpawnTracker::default()),
             score: AtomicI32::new(0),
+            last_level_up_time: AtomicI32::new(0),
             spawn_extra_particles_on_fall: AtomicBool::new(false),
             post_effects: std::sync::Mutex::new(Vec::new()),
             inbound_packets: SegQueue::new(),
@@ -2882,6 +2884,7 @@ impl Player {
 
         let (block, state_id) = world.get_block_and_state_id(pos);
 
+        let mut used_respawn_anchor = None;
         let (position, yaw, pitch) = if block == &Block::RESPAWN_ANCHOR
             && world.dimension.respawn_anchor_works
             && (respawn_point.force || AnchorProperties::from_state_id(state_id).charges > 0)
@@ -2895,6 +2898,7 @@ impl Player {
                     anchor.to_state_id(block),
                     lodatium_world::world::BlockFlags::NOTIFY_ALL,
                 );
+                used_respawn_anchor = Some(*pos);
             }
             (
                 position,
@@ -2946,6 +2950,7 @@ impl Player {
             yaw,
             pitch,
             dimension: respawn_point.dimension,
+            used_respawn_anchor,
         })
     }
 
@@ -8609,6 +8614,26 @@ impl Player {
         } else {
             self.set_experience_level(new_level, true);
         }
+
+        let tick_count = self.living_entity.entity.tick_count.load(Ordering::Relaxed);
+        if added_levels > 0
+            && new_level % 5 == 0
+            && self.last_level_up_time.load(Ordering::Relaxed) < tick_count - 100
+        {
+            let vol = if new_level > 30 {
+                1.0
+            } else {
+                new_level as f32 / 30.0
+            };
+            self.world().play_sound_fine(
+                Sound::EntityPlayerLevelup,
+                SoundCategory::Players,
+                &self.position(),
+                vol * 0.75,
+                1.0,
+            );
+            self.last_level_up_time.store(tick_count, Ordering::Relaxed);
+        }
     }
 
     /// Set the player's experience points directly. Returns `true` if successful.
@@ -11034,6 +11059,8 @@ pub struct CalculatedRespawnPoint {
     pub pitch: f32,
     /// The dimension to spawn in.
     pub dimension: Dimension,
+    /// Anchor position whose charge was consumed for this respawn, if any.
+    pub used_respawn_anchor: Option<BlockPos>,
 }
 
 /// Represents the player's chat mode settings.
@@ -12600,6 +12627,64 @@ mod tests {
             .pack_dirty_for_version(&JavaMinecraftVersion::V_26_4)
             .ok_or("missing dirty score metadata after nbt load")?;
         assert_eq!(dirty.first().copied(), Some(DATA_SCORE_ID.id.0));
+        Ok(())
+    }
+
+    #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+    async fn level_up_sound_plays_every_five_levels_after_cooldown()
+    -> Result<(), Box<dyn std::error::Error>> {
+        use crate::entity::ai::test_support::{
+            java_sound_recipient, read_java_packets_through_marker,
+        };
+        use crate::test_support::TestServer;
+        use lodatium_data::dimension::Dimension;
+        use lodatium_data::sound::Sound;
+        use lodatium_protocol::MultiVersionJavaPacket;
+        use lodatium_protocol::java::client::play::{CKeepAlive, CSoundEffect};
+        use lodatium_protocol::ser::NetworkReadExt;
+        use lodatium_util::version::JavaMinecraftVersion;
+        use std::sync::atomic::Ordering;
+
+        let server = TestServer::new();
+        let world = server.get_world_from_dimension(&Dimension::OVERWORLD);
+        let (player, peer) = java_sound_recipient(&server, &world, "LevelUpSound")?;
+        let client = player.client.java().ok_or("missing java client")?;
+        let version = JavaMinecraftVersion::V_26_4;
+
+        // Past the initial 100-tick cooldown; level 4 must not play, level 5 must play once.
+        player
+            .living_entity
+            .entity
+            .tick_count
+            .store(101, Ordering::Relaxed);
+        player.add_experience_levels(4);
+        player.add_experience_levels(1);
+        // Immediate second multiple of 5 inside cooldown must not play again.
+        player.add_experience_levels(5);
+        // After cooldown expires, level 15 plays again.
+        player
+            .living_entity
+            .entity
+            .tick_count
+            .store(202, Ordering::Relaxed);
+        player.add_experience_levels(5);
+
+        client.try_enqueue_packet_data_unobserved(client.serialize_packet(&CKeepAlive::new(77))?);
+        let mut decoder = lodatium_protocol::java::packet_decoder::TCPNetworkDecoder::new(
+            tokio::io::BufReader::new(peer),
+        );
+        let packets = read_java_packets_through_marker(&mut decoder, version, 77).await?;
+        let levelup_count = packets
+            .iter()
+            .filter(|p| p.id == CSoundEffect::to_id(version))
+            .filter(|p| {
+                p.payload
+                    .as_ref()
+                    .get_var_int()
+                    .is_ok_and(|v| v.0 - 1 == Sound::EntityPlayerLevelup as i32)
+            })
+            .count();
+        assert_eq!(levelup_count, 2);
         Ok(())
     }
 }

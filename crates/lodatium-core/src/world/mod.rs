@@ -3744,7 +3744,7 @@ impl World {
         let keep_inventory = default_world.level_info.load().game_rules.keep_inventory;
 
         // Get respawn position and dimension
-        let (position, yaw, pitch, respawn_dimension) = if let Some(respawn) =
+        let (position, yaw, pitch, respawn_dimension, used_respawn_anchor) = if let Some(respawn) =
             player.calculate_respawn_point(true).await
         {
             (
@@ -3752,6 +3752,7 @@ impl World {
                 respawn.yaw,
                 respawn.pitch,
                 respawn.dimension,
+                respawn.used_respawn_anchor,
             )
         } else {
             // No valid respawn point - send notification if player had one set
@@ -3783,6 +3784,7 @@ impl World {
                 yaw,
                 pitch,
                 default_world.dimension.clone(),
+                None,
             )
         };
 
@@ -3983,6 +3985,17 @@ impl World {
         player.get_entity().last_pos.store(position);
         // Restore health last so pickups only resume at the respawn position.
         player.living_entity.reset_state();
+
+        if let Some(anchor_pos) = used_respawn_anchor {
+            player.play_sound(
+                lodatium_data::sound::Sound::BlockRespawnAnchorDeplete as u16,
+                lodatium_data::sound::SoundCategory::Blocks,
+                &anchor_pos.to_f64(),
+                1.0,
+                1.0,
+                rand::random(),
+            );
+        }
 
         player.send_permission_lvl_update();
 

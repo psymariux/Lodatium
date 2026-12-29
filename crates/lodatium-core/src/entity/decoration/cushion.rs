@@ -214,6 +214,16 @@ impl EntityBase for CushionEntity {
         }
     }
 
+    fn on_passenger_removed(&self, _passenger: &dyn EntityBase, _is_last_passenger: bool) {
+        if !self.entity.removed.load(Ordering::Relaxed) {
+            self.entity.world.load().play_sound(
+                Sound::EntityCushionGetUp,
+                SoundCategory::Blocks,
+                &self.entity.pos.load(),
+            );
+        }
+    }
+
     fn can_hit(&self) -> bool {
         self.entity.is_alive()
     }
@@ -472,6 +482,48 @@ mod tests {
             "Cushion should be destroyed when its bounding box overlaps fire by 5e-10"
         );
 
+        Ok(())
+    }
+
+    #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+    async fn dismounting_a_living_cushion_plays_get_up_sound()
+    -> Result<(), Box<dyn std::error::Error>> {
+        use crate::entity::ai::test_support::{
+            java_sound_recipient, read_java_packets_through_marker,
+        };
+        use crate::test_support::TestServer;
+        use lodatium_data::dimension::Dimension;
+        use lodatium_protocol::MultiVersionJavaPacket;
+        use lodatium_protocol::java::client::play::{CKeepAlive, CSoundEffect};
+        use lodatium_protocol::ser::NetworkReadExt;
+        use lodatium_util::version::JavaMinecraftVersion;
+
+        let server = TestServer::new();
+        let world = server.get_world_from_dimension(&Dimension::OVERWORLD);
+        let (player, peer) = java_sound_recipient(&server, &world, "CushionSound")?;
+        let client = player.client.java().ok_or("missing java client")?;
+        let version = JavaMinecraftVersion::V_26_4;
+
+        let cushion = Arc::new(CushionEntity::new(
+            Entity::new(world.clone(), player.position(), &EntityType::CUSHION),
+            0,
+        ));
+        world.spawn_entity(cushion.clone());
+        cushion.on_passenger_removed(player.as_ref(), true);
+
+        client.try_enqueue_packet_data_unobserved(client.serialize_packet(&CKeepAlive::new(88))?);
+        let mut decoder = lodatium_protocol::java::packet_decoder::TCPNetworkDecoder::new(
+            tokio::io::BufReader::new(peer),
+        );
+        let packets = read_java_packets_through_marker(&mut decoder, version, 88).await?;
+        let got_sound = packets.iter().any(|p| {
+            p.id == CSoundEffect::to_id(version)
+                && p.payload
+                    .as_ref()
+                    .get_var_int()
+                    .is_ok_and(|v| v.0 - 1 == Sound::EntityCushionGetUp as i32)
+        });
+        assert!(got_sound, "Expected entity.cushion.get_up sound packet");
         Ok(())
     }
 }
