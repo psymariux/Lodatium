@@ -26,7 +26,6 @@ use lodatium_protocol::{
             actor_event::{ActorEventID, SActorEvent},
             animate::{AnimateAction, SAnimate},
             block_pick_request::SBlockPickRequest,
-            command_request::SCommandRequest,
             container_close::SContainerClose,
             emote::SEmote,
             emote_list::SEmoteList,
@@ -63,7 +62,6 @@ use crate::{
     plugin::player::{
         item_held::PlayerItemHeldEvent,
         player_chat::PlayerChatEvent,
-        player_command_preprocess::PlayerCommandPreprocessEvent,
         player_interact_entity_event::PlayerInteractEntityEvent,
         player_interact_event::{InteractAction, PlayerInteractEvent},
     },
@@ -221,7 +219,6 @@ pub mod actor_event;
 pub mod animate;
 pub mod block_actor_data;
 pub mod block_pick_request;
-pub mod chat_command;
 pub mod chat_message;
 pub mod container_close;
 pub mod emote;

@@ -474,6 +474,7 @@ mod tests {
         sync::{
             Arc, Mutex,
             atomic::{AtomicUsize, Ordering},
+            mpsc,
         },
         time::Duration,
     };
@@ -482,9 +483,11 @@ mod tests {
     use lodatium_config::{AdvancedConfiguration, BasicConfiguration, TelemetryConfig};
     use lodatium_data::packet::CURRENT_MC_VERSION;
     use lodatium_protocol::{
-        ConnectionState,
+        ConnectionState, RawPacket,
         java::{
-            client::play::CCommands, packet_decoder::TCPNetworkDecoder, server::play::SChatCommand,
+            client::play::CCommands,
+            packet_decoder::TCPNetworkDecoder,
+            server::play::{SChatCommand, SSetHeldItem},
         },
         packet::MultiVersionJavaPacket,
         ser::NetworkReadExt,
@@ -497,7 +500,11 @@ mod tests {
         command::{
             argument_builder::{ArgumentBuilder, command},
             context::command_context::CommandContext,
-            node::{CommandExecutor, CommandExecutorResult, dispatcher::CommandDispatcher},
+            handle_player_command,
+            node::{
+                CommandExecutor, CommandExecutorResult, detached::CommandDetachedNode,
+                dispatcher::CommandDispatcher,
+            },
         },
         data::VanillaData,
         entity::player::Player,
@@ -529,6 +536,46 @@ mod tests {
         fn execute(&self, _context: &CommandContext) -> CommandExecutorResult {
             self.0.fetch_add(1, Ordering::SeqCst);
             Ok(1)
+        }
+    }
+
+    struct HeldSlotRecorder(Arc<Mutex<Vec<u8>>>);
+
+    impl CommandExecutor for HeldSlotRecorder {
+        fn execute(&self, context: &CommandContext) -> CommandExecutorResult {
+            if let Some(player) = context.source.output.as_player() {
+                self.0
+                    .lock()
+                    .unwrap_or_else(std::sync::PoisonError::into_inner)
+                    .push(player.inventory.get_selected_slot());
+            }
+            Ok(1)
+        }
+    }
+
+    /// Reports whether the tick ended while it was waiting.
+    struct TickWaiter {
+        tick_ended: Mutex<mpsc::Receiver<()>>,
+        report: mpsc::Sender<bool>,
+    }
+
+    impl CommandExecutor for TickWaiter {
+        fn execute(&self, _context: &CommandContext) -> CommandExecutorResult {
+            let tick_ended = self
+                .tick_ended
+                .lock()
+                .unwrap_or_else(std::sync::PoisonError::into_inner)
+                .recv_timeout(Duration::from_secs(5))
+                .is_ok();
+            let _ = self.report.send(tick_ended);
+            Ok(1)
+        }
+    }
+
+    fn typed(command: &str) -> RawPacket {
+        RawPacket {
+            id: SChatCommand::to_id(CURRENT_MC_VERSION),
+            payload: [&[command.len() as u8], command.as_bytes()].concat().into(),
         }
     }
 
@@ -703,30 +750,82 @@ mod tests {
         );
 
         let client = player.client.java().ok_or("No Java client")?;
-        client
-            .handle_chat_command(
-                &player,
-                &server,
-                &SChatCommand {
-                    command: "blocked_cmd",
-                },
-            )
-            .await;
+        handle_player_command(&server, &player, "blocked_cmd".to_owned());
         assert_eq!(executions.load(Ordering::SeqCst), 0);
 
-        client
-            .handle_chat_command(
-                &player,
-                &server,
-                &SChatCommand {
-                    command: "alias_cmd",
-                },
-            )
-            .await;
+        handle_player_command(&server, &player, "alias_cmd".to_owned());
         assert_eq!(executions.load(Ordering::SeqCst), 1);
 
         client.close();
         client.await_tasks().await;
+        Ok(())
+    }
+
+    #[tokio::test(flavor = "multi_thread")]
+    async fn a_command_runs_between_the_packets_around_it() -> Result<(), Box<dyn std::error::Error>>
+    {
+        let (server, player, _peer) = test_server_and_player()?;
+        let world = player.world();
+        assert!(server.admit_player(&world, &player));
+        let seen = Arc::new(Mutex::new(Vec::new()));
+        server.command_dispatcher.rcu(|dispatcher| {
+            let mut next = (**dispatcher).clone();
+            next.register(
+                command("record_slot", "record").executes(HeldSlotRecorder(seen.clone())),
+            );
+            Arc::new(next)
+        });
+
+        let hold = |slot: i16| RawPacket {
+            id: SSetHeldItem::to_id(CURRENT_MC_VERSION),
+            payload: slot.to_be_bytes().to_vec().into(),
+        };
+        for packet in [
+            hold(1),
+            typed("record_slot"),
+            hold(2),
+            typed("record_slot"),
+            hold(3),
+        ] {
+            player.inbound_packets.push(packet);
+        }
+        server.tick();
+
+        assert_eq!(
+            *seen
+                .lock()
+                .unwrap_or_else(std::sync::PoisonError::into_inner),
+            [1, 2]
+        );
+        assert_eq!(player.inventory.get_selected_slot(), 3);
+        Ok(())
+    }
+
+    /// A plugin's handler may await something only the tick does.
+    #[tokio::test(flavor = "multi_thread")]
+    async fn a_plugin_command_does_not_hold_the_tick() -> Result<(), Box<dyn std::error::Error>> {
+        let (server, player, _peer) = test_server_and_player()?;
+        assert!(server.admit_player(&player.world(), &player));
+        let (end_tick, tick_ended) = mpsc::channel();
+        let (report, reported) = mpsc::channel();
+        let mut node: CommandDetachedNode = command("plugin_cmd", "waits")
+            .executes(TickWaiter {
+                tick_ended: Mutex::new(tick_ended),
+                report,
+            })
+            .into();
+        node.meta.source = Some("plugin".into());
+        server.command_dispatcher.rcu(|dispatcher| {
+            let mut next = (**dispatcher).clone();
+            next.register(node.clone());
+            Arc::new(next)
+        });
+
+        player.inbound_packets.push(typed("plugin_cmd"));
+        server.tick();
+        end_tick.send(())?;
+
+        assert!(reported.recv_timeout(Duration::from_secs(10))?);
         Ok(())
     }
 }

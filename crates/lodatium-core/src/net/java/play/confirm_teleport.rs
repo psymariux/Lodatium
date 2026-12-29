@@ -976,6 +976,37 @@ mod view_tests {
         Ok(())
     }
 
+    /// Vanilla `waitingForRespawn`: neither the load timeout nor a `PlayerLoaded` ends it.
+    #[tokio::test(flavor = "multi_thread")]
+    async fn a_dead_player_cannot_act_until_it_respawns() -> TestResult<()> {
+        let (_server, world, player) = java_player()?;
+        world.set_game_rule(&GameRule::RespawnRadius, GameRuleValue::Int(0));
+        let spawn = world.get_spawn_location().0.chunk_position();
+        world
+            .level
+            .loaded_chunks
+            .insert(spawn, ChunkData::empty_sync(spawn.x, spawn.y));
+        let run_out_the_load_timer = || {
+            for _ in 0..60 {
+                player.tick_client_load_timeout();
+            }
+        };
+        player.set_client_loaded(true);
+
+        player.living_entity.health.store(0.0);
+        player.handle_killed(&TextComponent::text("died"));
+        run_out_the_load_timer();
+        assert!(!player.has_client_loaded());
+        JavaClient::handle_player_loaded(&player);
+        assert!(!player.has_client_loaded());
+
+        world.respawn_player(&player, false).await;
+        assert!(!player.has_client_loaded());
+        run_out_the_load_timer();
+        assert!(player.has_client_loaded());
+        Ok(())
+    }
+
     #[tokio::test(flavor = "multi_thread")]
     async fn a_move_into_a_chunk_the_client_lacks_is_refused() -> TestResult<()> {
         let (server, _world, player) = java_player()?;

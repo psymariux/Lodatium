@@ -1760,13 +1760,14 @@ impl BedrockClient {
         }
     }
 
+    /// Returns the command the player typed, if the packet carries one. The caller runs it.
     #[allow(clippy::too_many_lines)]
     pub fn handle_play_packet(
         self: &Arc<Self>,
         player: &Arc<Player>,
         server: &Arc<Server>,
         packet: &RawPacket,
-    ) -> Result<(), Error> {
+    ) -> Result<Option<String>, Error> {
         let payload = &packet.payload[..];
         let reader = &mut &payload[..];
         match packet.id {
@@ -1834,13 +1835,8 @@ impl BedrockClient {
             }
             SCommandRequest::PACKET_ID => {
                 let req = SCommandRequest::read(reader)?;
-                let client = self.clone();
-                let player_c = player.clone();
-                let server_c = server.clone();
-                // TODO: commands write the world off-tick, racing tick read-then-write, run them in the tick
-                player.spawn_task(async move {
-                    client.handle_chat_command(&player_c, &server_c, req).await;
-                });
+                let command = req.command.strip_prefix('/').unwrap_or(&req.command);
+                return Ok(Some(command.to_string()));
             }
             SSetLocalPlayerAsInitialized::PACKET_ID => {
                 self.handle_set_local_player_as_initialized(
@@ -1937,7 +1933,7 @@ impl BedrockClient {
                 warn!("Bedrock: Received Unknown Game packet: {}", packet.id);
             }
         }
-        Ok(())
+        Ok(None)
     }
 
     pub fn handle_client_cache_blob_status(&self, packet: SClientCacheBlobStatus) {

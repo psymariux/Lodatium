@@ -4,7 +4,7 @@ use crate::plugin::api::events::player::player_client_loaded_world::PlayerClient
 
 impl JavaClient {
     pub fn handle_player_loaded(player: &Player) {
-        let first = !player.has_client_loaded();
+        let first = player.is_client_loading();
         player.set_client_loaded(true);
         if first {
             player.plugin_event(|player| PlayerClientLoadedWorldEvent::new(player, false));

@@ -888,6 +888,8 @@ pub struct Player {
     pub is_movement_locked: AtomicBool,
     /// The amount of time (in ticks) the client has to report having finished loading before being timed out.
     pub client_loaded_timeout: AtomicU32,
+    /// Dead, and the client has not asked to respawn yet.
+    pub waiting_for_respawn: AtomicBool,
     /// Counter for tracking chat and command spam. Decays each server tick.
     pub chat_spam_tick_count: AtomicU32,
     /// Item usage tracking for bows, crossbows, etc.
@@ -1238,6 +1240,7 @@ impl Player {
             client_loaded: AtomicBool::new(initially_loaded),
             bedrock_spawned: AtomicBool::new(false),
             client_loaded_timeout: AtomicU32::new(if initially_loaded { 0 } else { 60 }),
+            waiting_for_respawn: AtomicBool::new(false),
             chat_spam_tick_count: AtomicU32::new(0),
             // Item usage tracking
             using_item: AtomicBool::new(false),
@@ -3694,7 +3697,14 @@ impl Player {
     /// Sends the pending block-change ACK, then re-sends block entity data queued by a rejected
     /// break. The data must follow the ACK: before it the client still predicts the position as
     /// air and drops the block entity packet.
-    fn send_block_change_ack(&self, client: &crate::net::java::JavaClient) {
+    ///
+    /// Goes out after the world's block updates, so the client has the authoritative states before
+    /// its predictions end. In the packet loop it would make doors and other predicted blocks
+    /// briefly revert.
+    pub(crate) fn send_block_change_ack(&self) {
+        let ClientPlatform::Java(client) = self.client.as_ref() else {
+            return;
+        };
         let seq = client.packet_sequence.swap(-1, Ordering::Relaxed);
         if seq != -1 {
             client.try_send_packet(&CAcknowledgeBlockChange::new(seq.into()));
@@ -3731,42 +3741,33 @@ impl Player {
         }
     }
 
-    pub fn process_inbound_packets(&self) {
-        const MAX_PACKETS_PER_TICK: usize = 64;
-
-        // Both callers run this after the world's block-update flush. Acknowledge the previous
-        // tick's predictions here so Java clients receive the authoritative block states before
-        // resolving those predictions. Sending the ACK from the packet loop would make doors and
-        // other predicted blocks briefly revert because their updates are not flushed until the
-        // next tick.
-        if let ClientPlatform::Java(client) = self.client.as_ref() {
-            self.send_block_change_ack(client);
-        }
-
+    /// Handles at most `budget` queued packets and stops after one with a command, which the
+    /// caller runs before it goes on. Returns that command and the rest of the budget.
+    pub fn process_inbound_packets(&self, mut budget: usize) -> Option<(String, usize)> {
         if self.inbound_packets.is_empty() {
-            return;
+            return None;
         }
 
         if matches!(self.client.as_ref(), ClientPlatform::SimulatedPlayer(_)) {
-            return;
+            return None;
         }
-        let Some(player_arc) = self.world().get_online_player_by_uuid(self.gameprofile.id) else {
-            return;
-        };
-        let Some(server_arc) = self.world().server.upgrade() else {
-            return;
-        };
+        let player_arc = self
+            .world()
+            .get_online_player_by_uuid(self.gameprofile.id)?;
+        let server_arc = self.world().server.upgrade()?;
 
-        let mut count = 0;
-
-        while let Some(mut packet) = self.inbound_packets.pop() {
+        while budget > 0
+            && let Some(mut packet) = self.inbound_packets.pop()
+        {
+            budget -= 1;
             if self.client.closed() {
                 break;
             }
 
-            match self.client.as_ref() {
-                ClientPlatform::Java(client) => {
-                    if let Err(e) = client.handle_play_packet(&player_arc, &server_arc, &packet) {
+            let command = match self.client.as_ref() {
+                ClientPlatform::Java(client) => client
+                    .handle_play_packet(&player_arc, &server_arc, &packet)
+                    .unwrap_or_else(|e| {
                         if e.is_kick() {
                             if let Some(kick_reason) = e.client_kick_reason() {
                                 client.try_kick(&TextComponent::text(kick_reason));
@@ -3783,8 +3784,8 @@ impl Player {
                             packet.payload.len(),
                             e
                         );
-                    }
-                }
+                        None
+                    }),
                 ClientPlatform::Bedrock(client) => {
                     let cancelled = if server_arc
                         .plugin_manager
@@ -3806,22 +3807,25 @@ impl Player {
                     } else {
                         false
                     };
-                    if !cancelled
-                        && let Err(err) =
-                            client.handle_play_packet(&player_arc, &server_arc, &packet)
-                    {
-                        tracing::error!("Failed to handle Bedrock play packet: {err}");
+                    if cancelled {
+                        None
+                    } else {
+                        client
+                            .handle_play_packet(&player_arc, &server_arc, &packet)
+                            .unwrap_or_else(|err| {
+                                tracing::error!("Failed to handle Bedrock play packet: {err}");
+                                None
+                            })
                     }
                 }
 
-                ClientPlatform::SimulatedPlayer(_) => {}
-            }
-
-            count += 1;
-            if count >= MAX_PACKETS_PER_TICK {
-                break;
+                ClientPlatform::SimulatedPlayer(_) => None,
+            };
+            if let Some(command) = command {
+                return Some((command, budget));
             }
         }
+        None
     }
 
     fn get_maximum_flying_ticks(entity: &dyn EntityBase) -> i32 {
@@ -4741,11 +4745,20 @@ impl Player {
 
     #[must_use]
     pub fn has_client_loaded(&self) -> bool {
-        if !self.supports_player_loaded() {
-            return true;
-        }
-        self.client_loaded.load(Ordering::Relaxed)
-            || self.client_loaded_timeout.load(Ordering::Relaxed) == 0
+        !self.waiting_for_respawn.load(Ordering::Relaxed) && !self.is_client_loading()
+    }
+
+    /// Unlike [`Self::has_client_loaded`], a dead player's client counts as there: it is still
+    /// told about health and experience.
+    pub(crate) fn is_client_loading(&self) -> bool {
+        self.supports_player_loaded()
+            && !self.client_loaded.load(Ordering::Relaxed)
+            && self.client_loaded_timeout.load(Ordering::Relaxed) > 0
+    }
+
+    pub(crate) fn restart_client_load_timer_after_respawn(&self) {
+        self.waiting_for_respawn.store(false, Ordering::Relaxed);
+        self.set_client_loaded(false);
     }
 
     pub fn set_client_loaded(&self, loaded: bool) {
@@ -7180,7 +7193,7 @@ impl Player {
     }
 
     pub fn send_health(&self) {
-        if !self.has_client_loaded() {
+        if self.is_client_loading() {
             return;
         }
 
@@ -7242,7 +7255,7 @@ impl Player {
     }
 
     pub fn tick_health(&self) {
-        if !self.has_client_loaded() {
+        if self.is_client_loading() {
             return;
         }
 
@@ -7731,7 +7744,7 @@ impl Player {
         self.breath_manager.reset(self);
 
         if matches!(self.client.as_ref(), ClientPlatform::Java(_)) {
-            self.set_client_loaded(false);
+            self.waiting_for_respawn.store(true, Ordering::Relaxed);
         }
         self.send_combat_death(death_msg);
         self.send_health();
@@ -8133,7 +8146,7 @@ impl Player {
     }
 
     pub fn tick_experience(&self) {
-        if !self.has_client_loaded() {
+        if self.is_client_loading() {
             return;
         }
 

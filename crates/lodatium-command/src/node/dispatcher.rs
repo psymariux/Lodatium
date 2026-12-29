@@ -207,6 +207,14 @@ impl<S: CommandSource> CommandDispatcher<S> {
         self.tree.get(name).is_some()
     }
 
+    /// Returns `true` if a plugin registered the command with the given name or alias.
+    #[must_use]
+    pub fn is_plugin_command(&self, name: &str) -> bool {
+        self.tree
+            .get(&self.primary_command_name(name))
+            .is_some_and(|id| self.tree[id].meta.source.is_some())
+    }
+
     /// Collects the names of every root-level alias that redirects to the command
     /// with the given primary name.
     ///
