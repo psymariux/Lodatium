@@ -1,8 +1,19 @@
-use crate::block::GetStateForNeighborUpdateArgs;
-use crate::block::{BlockBehaviour, BlockMetadata, CanPlaceAtArgs};
-use lodatium_data::BlockStateId;
+use lodatium_data::configured_feature::ConfiguredFeature as FeatureKey;
+use lodatium_data::placed_feature::PlacedFeature;
 use lodatium_data::tag::Taggable;
-use lodatium_data::{Block, BlockId, tag};
+use lodatium_data::{Block, BlockId, BlockStateId, tag};
+use lodatium_util::random::{RandomGenerator, xoroshiro128::Xoroshiro};
+use lodatium_world::generation::feature::configured_features::with_configured_feature;
+use lodatium_world::generation::height_limit::HeightLimitView;
+use rand::RngExt;
+
+use crate::block::{
+    BlockBehaviour, BlockMetadata, BonemealArgs, CanPlaceAtArgs, GetStateForNeighborUpdateArgs,
+};
+use crate::plugin::api::events::world::structure_grow::{StructureGrowEvent, TreeType};
+use crate::world::generation_cache::WorldGenerationCache;
+
+const BONEMEAL_SUCCESS_PROBABILITY: f32 = 0.4;
 
 pub struct FungusBlock;
 
@@ -36,5 +47,57 @@ impl BlockBehaviour for FungusBlock {
             return Block::AIR.default_state.id;
         }
         args.state_id
+    }
+
+    fn is_valid_bonemeal_target(&self, args: BonemealArgs<'_>) -> bool {
+        let required = if args.block == &Block::WARPED_FUNGUS {
+            &Block::WARPED_NYLIUM
+        } else {
+            &Block::CRIMSON_NYLIUM
+        };
+        args.world.get_block(&args.position.down()) == required
+            && args.world.is_in_height_limit(args.position.0.y + 1)
+    }
+
+    fn is_bonemeal_success(&self, _args: BonemealArgs<'_>) -> bool {
+        rand::rng().random::<f32>() < BONEMEAL_SUCCESS_PROBABILITY
+    }
+
+    fn perform_bonemeal(&self, args: BonemealArgs<'_>) {
+        let (key, placed) = if args.block == &Block::WARPED_FUNGUS {
+            (FeatureKey::WarpedFungusPlanted, PlacedFeature::WarpedFungi)
+        } else {
+            (
+                FeatureKey::CrimsonFungusPlanted,
+                PlacedFeature::CrimsonFungi,
+            )
+        };
+        let event = StructureGrowEvent::new(*args.position, TreeType::Custom, true);
+        if args
+            .world
+            .fire_block_event(args.position, args.block, event)
+            .is_none()
+        {
+            return;
+        }
+        let portal = args.world.level.world_portal.load_full();
+        let Some(portal) = portal.as_ref() else {
+            return;
+        };
+        let mut cache = WorldGenerationCache::new(args.world.clone(), args.position);
+        let mut random = RandomGenerator::Xoroshiro(Xoroshiro::from_seed(rand::random()));
+        let (min_y, height) = (cache.bottom_y(), cache.height());
+        with_configured_feature(key, |feature| {
+            feature.generate(
+                &mut cache,
+                &**portal,
+                min_y,
+                height,
+                placed,
+                &mut random,
+                *args.position,
+            )
+        });
+        cache.apply();
     }
 }
