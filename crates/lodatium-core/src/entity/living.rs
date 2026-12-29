@@ -43,6 +43,7 @@ use crate::entity::mob::{Mob, equipment::DEFAULT_EQUIPMENT_DROP_CHANCE};
 use crate::entity::player::statistics::{CustomStatistic, StatisticCategory};
 use crate::server::Server;
 use crate::world::loot::LootContextParameters;
+use crate::world::waypoints;
 use crossbeam::atomic::AtomicCell;
 use lodatium_data::AttributeModifierSlot;
 use lodatium_data::attributes::Attributes;
@@ -181,6 +182,8 @@ pub struct LivingEntity {
     /// Modifier ids applied from the current item in each equipment slot.
     /// Used to remove them on unequip without the previous stack.
     equipment_attribute_modifier_ids: std::sync::Mutex<FxHashMap<EquipmentSlot, Vec<(u8, String)>>>,
+    /// How this entity shows on the locator bar.
+    pub locator_bar_icon: std::sync::Mutex<waypoints::Icon>,
 }
 
 #[derive(Clone)]
@@ -586,6 +589,7 @@ impl LivingEntity {
             auto_spin_attack_dmg: AtomicCell::new(0.0),
             auto_spin_attack_item_stack: std::sync::Mutex::new(None),
             equipment_attribute_modifier_ids: std::sync::Mutex::new(FxHashMap::default()),
+            locator_bar_icon: std::sync::Mutex::default(),
         }
     }
 
@@ -1661,6 +1665,17 @@ impl LivingEntity {
             .iter_mut()
             .filter_map(|(id, instance)| std::mem::take(instance.updated.get_mut()).then_some(*id))
             .collect();
+        for &attribute in &updated {
+            if attribute == Attributes::WAYPOINT_TRANSMIT_RANGE.id
+                || attribute == Attributes::WAYPOINT_RECEIVE_RANGE.id
+            {
+                self.entity
+                    .world
+                    .load()
+                    .waypoints
+                    .range_changed(self.entity.entity_id, attribute);
+            }
+        }
         if let Some(mob) = caller.get_mob() {
             for attribute in updated {
                 mob.get_mob_entity().on_attribute_updated(attribute);
@@ -4549,6 +4564,10 @@ impl LivingEntity {
         nbt.put_short("DeathTime", i16::from(self.death_time.load(Relaxed)));
         nbt.put("AbsorptionAmount", NbtTag::Float(self.absorption.load()));
         nbt.put_list("attributes", pack_attributes(self));
+        self.locator_bar_icon
+            .lock()
+            .unwrap_or_else(std::sync::PoisonError::into_inner)
+            .write_nbt(nbt);
         {
             let effects_vec: Vec<(Effect, Vec<Effect>)> = {
                 let effects = self
@@ -4684,6 +4703,10 @@ impl LivingEntity {
         if let Some(packed) = nbt.get_list("attributes") {
             apply_attributes(self, packed);
         }
+        *self
+            .locator_bar_icon
+            .lock()
+            .unwrap_or_else(std::sync::PoisonError::into_inner) = waypoints::Icon::read_nbt(nbt);
 
         self.read_effects_nbt(nbt);
 

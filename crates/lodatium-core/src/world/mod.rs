@@ -59,6 +59,7 @@ pub use spawner::{
     wandering_trader_spawner,
 };
 pub mod stopwatches;
+pub mod waypoints;
 
 use crate::block::BlockEvent;
 use crate::block::RandomTickArgs;
@@ -477,6 +478,7 @@ pub struct World {
     pub(crate) encoded_chunk_cache: DashMap<Vector2<i32>, crate::net::chunk_sender::EncodedChunk>,
     /// Entity tracker responsible for tracking entity visibility and sending delta/status packets to watchers.
     pub entity_tracker: entity_tracker::EntityTracker,
+    pub waypoints: waypoints::WaypointManager,
 }
 
 #[derive(Clone, Copy)]
@@ -600,6 +602,7 @@ impl World {
         chunk_loading.send_change();
         drop(chunk_loading);
 
+        let worldborder = Worldborder::new(0.0, 0.0, 5.999_996_8E7, 0, 5, 300);
         Self {
             uuid: Uuid::new_v4(),
             level,
@@ -612,14 +615,7 @@ impl World {
             island_schedule: std::sync::Mutex::default(),
             random: std::sync::Mutex::new(LegacyRand::from_seed(get_seed())),
             scoreboard,
-            worldborder: std::sync::Mutex::new(Worldborder::new(
-                0.0,
-                0.0,
-                5.999_996_8E7,
-                0,
-                5,
-                300,
-            )),
+            worldborder: std::sync::Mutex::new(worldborder),
             level_time: std::sync::Mutex::new(level_time),
             dimension,
             weather: std::sync::Mutex::new(Weather::new()),
@@ -674,6 +670,7 @@ impl World {
             custom_block_entity_data: DashMap::default(),
             encoded_chunk_cache: DashMap::new(),
             entity_tracker: entity_tracker::EntityTracker::new(),
+            waypoints: waypoints::WaypointManager::default(),
         }
     }
 
@@ -2025,6 +2022,7 @@ impl World {
             player.send_velocity_changes();
         }
         self.entity_tracker.update_all(self);
+        self.waypoints.tick(self);
 
         let ticking_block_entities = self.block_entities_to_tick(&active_chunks);
         let block_entity_count = ticking_block_entities.len();
@@ -3140,6 +3138,7 @@ impl World {
         self.entity_tracker
             .add_entity(&(player.clone() as Arc<dyn EntityBase>), self);
         player.get_entity().fire_add_to_world_event();
+        self.waypoints.add_player(&player);
 
         self.send_player_equipment(&player);
         player
@@ -3393,6 +3392,7 @@ impl World {
         self.entity_tracker
             .add_entity(&(player.clone() as Arc<dyn EntityBase>), self);
         player.get_entity().fire_add_to_world_event();
+        self.waypoints.add_player(player);
 
         // Broadcast metadata to Java players so they can correctly interact with the new player
         let skin_parts = player.config.load().skin_parts;
@@ -3955,6 +3955,12 @@ impl World {
                 .await;
         }
 
+        // Vanilla removes the dead player before the new one arrives. A change of world
+        // already did.
+        if target_world.uuid == self.uuid {
+            self.waypoints.remove_player(player);
+        }
+
         // Send respawn packet with target dimension (using send_packet_now to ensure proper order)
         player
             .send_client_packet(&CRespawn::new(
@@ -4036,6 +4042,7 @@ impl World {
             target_world
                 .entity_tracker
                 .respawn_entity(&(player.clone() as Arc<dyn EntityBase>), &target_world);
+            target_world.waypoints.add_player(player);
         } else {
             target_world.add_arriving_player(player);
             target_world
@@ -4303,6 +4310,7 @@ impl World {
             self.entity_tracker
                 .add_entity(&(player.clone() as Arc<dyn EntityBase>), self);
             player.get_entity().fire_add_to_world_event();
+            self.waypoints.add_player(player);
         }
         Ok(())
     }
@@ -4352,6 +4360,7 @@ impl World {
         self.entity_tracker
             .add_entity(&(player.clone() as Arc<dyn EntityBase>), self);
         player.get_entity().fire_add_to_world_event();
+        self.waypoints.add_player(player);
     }
 
     pub(crate) fn broadcast_bedrock_tab_list_visibility(&self, player: &Player) {
@@ -4447,6 +4456,7 @@ impl World {
             player.get_entity().fire_remove_from_world_event();
             self.entity_tracker
                 .remove_entity(player.as_ref() as &dyn EntityBase, self);
+            self.waypoints.remove_player(player);
             self.broadcast_editioned(
                 &CRemoveEntities::new(&[player.entity_id().into()]),
                 &CRemoveActor::new(VarLong(i64::from(player.entity_id()))),
@@ -4658,6 +4668,7 @@ impl World {
         player.get_entity().fire_remove_from_world_event();
         self.entity_tracker
             .remove_entity(player.as_ref() as &dyn EntityBase, self);
+        self.waypoints.remove_player(&player);
         self.broadcast_editioned(
             &CRemoveEntities::new(&[player.entity_id().into()]),
             &CRemoveActor::new(VarLong(i64::from(player.entity_id()))),
