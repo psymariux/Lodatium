@@ -310,17 +310,17 @@ where
 }
 
 /// Restores the sky sections a writer left out because they are uniformly lit. Everything above
-/// the highest stored array is open sky; absent sections below it stay dark.
-///
-/// Mirrors vanilla `SkyLightSectionStorage::getLightValue`, which answers 15 above the top
-/// section it holds data for. Nothing is stored below the world, so a chunk without any sky
-/// array at all (the nether) is left untouched.
-///
-// TODO: vanilla also reconstructs an absent section *inside* the band, by repeating the bottom
-// row of the nearest stored section above it (`SkyLightSectionStorage::createDataLayer` ->
-// `repeatFirstLayer`). Lodatium never writes that shape, so this only matters for imported
-// vanilla saves whose band has a gap.
+/// the highest stored array is open sky. An absent section inside the band repeats the bottom row
+/// of the nearest stored section above it, matching `SkyLightSectionStorage::createDataLayer` ->
+/// `repeatFirstLayer`. Nothing is stored below the world, so a chunk without any sky array at all
+/// (the nether) is left untouched.
 fn restore_open_sky(sky_lights: &mut [LightContainer]) {
+    let Some(bottom) = sky_lights
+        .iter()
+        .position(|container| matches!(container, LightContainer::Full(_)))
+    else {
+        return;
+    };
     let Some(top) = sky_lights
         .iter()
         .rposition(|container| matches!(container, LightContainer::Full(_)))
@@ -330,6 +330,39 @@ fn restore_open_sky(sky_lights: &mut [LightContainer]) {
 
     for container in &mut sky_lights[top + 1..] {
         *container = LightContainer::Empty(15);
+    }
+
+    if bottom >= top {
+        return;
+    }
+
+    let mut above_bottom_layer: Option<[u8; 128]> = None;
+    for container in sky_lights[bottom..=top].iter_mut().rev() {
+        match container {
+            LightContainer::Full(data) => {
+                if data.len() >= 128 {
+                    let mut layer = [0u8; 128];
+                    layer.copy_from_slice(&data[..128]);
+                    above_bottom_layer = Some(layer);
+                }
+            }
+            LightContainer::Empty(0) => {
+                if let Some(layer) = above_bottom_layer {
+                    if layer.iter().all(|&b| b == 0x00) {
+                        *container = LightContainer::Empty(0);
+                    } else if layer.iter().all(|&b| b == 0xFF) {
+                        *container = LightContainer::Empty(15);
+                    } else {
+                        let mut repeated = vec![0u8; LightContainer::ARRAY_SIZE];
+                        for chunk in repeated.as_chunks_mut::<128>().0 {
+                            chunk.copy_from_slice(&layer);
+                        }
+                        *container = LightContainer::Full(repeated.into_boxed_slice());
+                    }
+                }
+            }
+            LightContainer::Empty(_) => {}
+        }
     }
 }
 
@@ -699,13 +732,27 @@ impl ChunkData {
 
         let mut max_y_section = min_y_section;
         if let Some(sections_list) = root_tag.get_list("sections") {
+            let mut has_data_section = false;
+            let mut max_any_section = min_y_section;
             for section_tag in sections_list {
                 if let lodatium_nbt::tag::NbtTag::Compound(section_compound) = section_tag {
                     let y = section_y(section_compound) as i8;
-                    if y > max_y_section {
-                        max_y_section = y;
+                    if y > max_any_section {
+                        max_any_section = y;
+                    }
+                    if section_compound.has("block_states")
+                        || section_compound.has("biomes")
+                        || section_compound.has("noise_biomes")
+                    {
+                        has_data_section = true;
+                        if y > max_y_section {
+                            max_y_section = y;
+                        }
                     }
                 }
+            }
+            if !has_data_section {
+                max_y_section = max_any_section;
             }
         }
 
@@ -779,10 +826,20 @@ impl ChunkData {
                         block_palettes[index] = BlockPalette::default();
                     }
 
-                    if let Some(b_compound) = section_compound
-                        .get_compound("biomes")
-                        .or_else(|| section_compound.get_compound("noise_biomes"))
-                    {
+                    if let Some(nb_compound) = section_compound.get_compound("noise_biomes") {
+                        let data = nb_compound
+                            .get_long_array("data")
+                            .map(|arr| arr.to_vec().into_boxed_slice());
+                        let palette = nb_compound
+                            .get("palette")
+                            .map(extract_u8_array)
+                            .transpose()?
+                            .flatten()
+                            .unwrap_or_else(|| vec![0].into_boxed_slice());
+
+                        biome_palettes[index] =
+                            BiomePalette::from_disk_nbt(ChunkSectionBiomes { data, palette });
+                    } else if let Some(b_compound) = section_compound.get_compound("biomes") {
                         let data = b_compound
                             .get_long_array("data")
                             .map(|arr| arr.to_vec().into_boxed_slice());
@@ -793,8 +850,15 @@ impl ChunkData {
                             .flatten()
                             .unwrap_or_else(|| vec![0].into_boxed_slice());
 
-                        biome_palettes[index] =
-                            BiomePalette::from_disk_nbt(ChunkSectionBiomes { data, palette });
+                        if palette.len() > 1 && data.as_ref().is_some_and(|d| d.len() >= 64) {
+                            let full = crate::chunk::palette::SectionBiomePalette::from_disk_nbt(
+                                &ChunkSectionBiomes { data, palette },
+                            );
+                            biome_palettes[index] = BiomePalette::from_section_biomes(&full);
+                        } else {
+                            biome_palettes[index] =
+                                BiomePalette::from_disk_nbt(ChunkSectionBiomes { data, palette });
+                        }
                     } else {
                         biome_palettes[index] = BiomePalette::default();
                     }
@@ -3083,5 +3147,117 @@ mod tests {
                 ChunkParsingError::UnsupportedDataVersion(_)
             ))
         ));
+    }
+
+    #[test]
+    fn prefers_noise_biomes_over_26_4_per_block_biomes() {
+        use crate::chunk::ChunkData;
+        use lodatium_util::math::vector2::Vector2;
+
+        let mut section = test_section(-4, "minecraft:stone", false);
+        let mut noise = NbtCompound::new();
+        noise.put_list(
+            "palette",
+            vec![
+                NbtTag::String("minecraft:plains".into()),
+                NbtTag::String("minecraft:desert".into()),
+            ],
+        );
+        noise.put(
+            "data",
+            NbtTag::LongArray(vec![0xAAAA_AAAA_AAAA_AAAAu64 as i64]),
+        );
+        section.put_compound("noise_biomes", noise);
+        let mut full = NbtCompound::new();
+        full.put_list("palette", vec![NbtTag::String("minecraft:forest".into())]);
+        section.put_compound("biomes", full);
+
+        let chunk = ChunkData::from_bytes(&test_chunk(vec![section]).write(), Vector2::new(0, 0))
+            .expect("chunk parses");
+        let biomes = chunk.section.biome_sections.read().unwrap();
+        assert_eq!(biomes[0].get(0, 0, 0), Biome::PLAINS.id);
+        assert_eq!(biomes[0].get(1, 0, 0), Biome::DESERT.id);
+    }
+
+    #[test]
+    fn downsamples_26_4_per_block_biomes_when_noise_biomes_absent() {
+        use crate::chunk::ChunkData;
+        use lodatium_util::math::vector2::Vector2;
+
+        let mut section = test_section(-4, "minecraft:stone", false);
+        let mut biomes_nbt = NbtCompound::new();
+        biomes_nbt.put_list(
+            "palette",
+            vec![
+                NbtTag::String("minecraft:plains".into()),
+                NbtTag::String("minecraft:desert".into()),
+            ],
+        );
+        // 4096 entries at 1 bit/entry -> 64 longs. Set x in 4..8 to desert.
+        let mut data = vec![0i64; 64];
+        for y in 0..16usize {
+            for z in 0..16usize {
+                for x in 4..8usize {
+                    let i = (y * 16 + z) * 16 + x;
+                    data[i / 64] |= 1i64 << (i % 64);
+                }
+            }
+        }
+        biomes_nbt.put("data", NbtTag::LongArray(data));
+        section.put_compound("biomes", biomes_nbt);
+
+        let chunk = ChunkData::from_bytes(&test_chunk(vec![section]).write(), Vector2::new(0, 0))
+            .expect("chunk parses");
+        let biomes = chunk.section.biome_sections.read().unwrap();
+        assert_eq!(biomes[0].get(0, 0, 0), Biome::PLAINS.id);
+        assert_eq!(biomes[0].get(1, 0, 0), Biome::DESERT.id);
+        assert_eq!(biomes[0].get(2, 0, 0), Biome::PLAINS.id);
+    }
+
+    #[test]
+    fn ignores_light_only_top_section_when_sizing_chunk() {
+        use crate::chunk::ChunkData;
+        use lodatium_util::math::vector2::Vector2;
+
+        let mut sections: Vec<NbtCompound> = (-4..=19)
+            .map(|y| test_section(y, "minecraft:stone", true))
+            .collect();
+        let mut below = NbtCompound::new();
+        below.put_byte("Y", -5);
+        below.put("SkyLight", NbtTag::ByteArray(vec![0i8; 2048].into()));
+        sections.push(below);
+        let mut above = NbtCompound::new();
+        above.put_byte("Y", 20);
+        above.put("SkyLight", NbtTag::ByteArray(vec![-1i8; 2048].into()));
+        sections.push(above);
+
+        let chunk = ChunkData::from_bytes(&test_chunk(sections).write(), Vector2::new(0, 0))
+            .expect("chunk parses");
+        assert_eq!(chunk.section.count, 24);
+    }
+
+    #[test]
+    fn reconstructs_absent_interior_sky_light_section_from_section_above() {
+        use crate::chunk::ChunkData;
+        use lodatium_util::math::vector2::Vector2;
+
+        let mut s0 = test_section(0, "minecraft:stone", true);
+        s0.put("SkyLight", NbtTag::ByteArray(vec![0i8; 2048].into()));
+        let s1 = test_section(1, "minecraft:stone", true);
+        let mut s2 = test_section(2, "minecraft:stone", true);
+        let mut s2_sky = vec![0i8; 2048];
+        for b in &mut s2_sky[..128] {
+            *b = 0x73; // x even = 3, x odd = 7
+        }
+        s2.put("SkyLight", NbtTag::ByteArray(s2_sky.into()));
+        let s3 = test_section(3, "minecraft:stone", true);
+
+        let mut nbt = test_chunk(vec![s0, s1, s2, s3]);
+        nbt.root_tag.put_int("yPos", 0);
+        let chunk = ChunkData::from_bytes(&nbt.write(), Vector2::new(0, 0)).expect("chunk parses");
+        let light = chunk.light_engine.lock().unwrap();
+        assert_eq!(light.sky_light[1].get(0, 0, 0), 3);
+        assert_eq!(light.sky_light[1].get(1, 15, 15), 7);
+        assert!(matches!(light.sky_light[3], LightContainer::Empty(15)));
     }
 }
