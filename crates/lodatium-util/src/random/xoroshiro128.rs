@@ -43,6 +43,30 @@ impl Xoroshiro {
         Self::new(lo, hi)
     }
 
+    /// Expands a 64-bit seed into an unmixed 128-bit `(lo, hi)` seed pair.
+    #[must_use]
+    pub const fn upgrade_seed_to_128_unmixed(seed: u64) -> (u64, u64) {
+        Self::mix_u64(seed)
+    }
+
+    /// Creates a new Xoroshiro generator from an unmixed 128-bit `(lo, hi)` seed pair.
+    #[must_use]
+    pub const fn from_seed_128(lo: u64, hi: u64) -> Self {
+        Self::new(mix_stafford_13(lo), mix_stafford_13(hi))
+    }
+
+    /// Creates a new Xoroshiro generator directly from raw 128-bit state words `(lo, hi)`.
+    #[must_use]
+    pub const fn from_state(lo: u64, hi: u64) -> Self {
+        Self::new(lo, hi)
+    }
+
+    /// Returns the current 128-bit generator state words `(lo, hi)`.
+    #[must_use]
+    pub const fn seed_state(&self) -> (u64, u64) {
+        (self.lo, self.hi)
+    }
+
     /// Creates a new Xoroshiro generator with the given state words.
     ///
     /// If both state words are zero, they are replaced with default values

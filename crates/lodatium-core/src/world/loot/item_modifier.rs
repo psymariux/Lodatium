@@ -24,7 +24,7 @@ use lodatium_protocol::codec::item_components::{
     apply_json_components_to_stack, json_map_to_nbt_compound,
 };
 use lodatium_util::loot_table::LootNumberProvider;
-use lodatium_util::random::{RandomImpl, xoroshiro128::Xoroshiro};
+use lodatium_util::random::RandomImpl;
 use lodatium_util::text::TextComponent;
 use serde_json::Value;
 
@@ -51,9 +51,25 @@ pub fn apply_item_modifier_by_id(
     let Some(value) = server.datapack_manager.get_item_modifier(modifier_id) else {
         return Err(format!("Unknown item modifier '{modifier_id}'"));
     };
-    let mut rng = Xoroshiro::from_seed(rand::random());
     let mut visited = HashSet::new();
-    apply_modifier_inner(stack, &value, params, &mut rng, &mut visited, 0)?;
+    if let Ok(sequence) = lodatium_util::identifier::Identifier::parse(modifier_id) {
+        let world_seed = server.level_info.load().world_gen_settings.seed;
+        let mut sequences = server
+            .random_sequences
+            .lock()
+            .unwrap_or_else(std::sync::PoisonError::into_inner);
+        apply_modifier_inner(
+            stack,
+            &value,
+            params,
+            &mut sequences.get_or_create(&sequence, world_seed).rng,
+            &mut visited,
+            0,
+        )?;
+    } else {
+        let mut rng = super::context_rng(params);
+        apply_modifier_inner(stack, &value, params, &mut rng, &mut visited, 0)?;
+    }
     Ok(true)
 }
 
@@ -64,7 +80,7 @@ pub fn apply_item_modifier_json(
     value: &Value,
     params: &LootContextParameters<'_>,
 ) -> Result<(), String> {
-    let mut rng = Xoroshiro::from_seed(rand::random());
+    let mut rng = super::context_rng(params);
     let mut visited = HashSet::new();
     apply_modifier_inner(stack, value, params, &mut rng, &mut visited, 0)
 }

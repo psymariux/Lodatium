@@ -605,11 +605,12 @@ pub(crate) fn roll_loot(
     block: &Block,
     params: &LootContextParameters,
 ) -> Vec<ItemStack> {
-    let Some(loot_table) = block.loot_table.and_then(|key| world.get_loot_table(key)) else {
+    let Some(loot_key) = block.loot_table else {
         return Vec::new();
     };
-    // TODO: vanilla rolls from the loot table's `random_sequence`, which is seeded per world.
-    let seed: i64 = rand::random();
+    let Some(loot_table) = world.get_loot_table(loot_key) else {
+        return Vec::new();
+    };
     let params = LootContextParameters {
         world: Some(world),
         tool: Some(
@@ -620,7 +621,14 @@ pub(crate) fn roll_loot(
         ),
         ..params.clone()
     };
-    crate::world::loot::generate_loot_from_handle(&loot_table, seed, &params)
+    crate::world::loot::generate_loot_with_optional_seed(
+        world,
+        loot_key,
+        &loot_table,
+        0,
+        &params,
+        false,
+    )
 }
 
 pub(crate) fn finish_loot(
