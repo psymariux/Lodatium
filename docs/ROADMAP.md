@@ -49,11 +49,8 @@ Done when every block entity type and every saved entity type survives a save an
 1. **Player commands race with the tick** (M, effect not reproduced). They run outside it. See `net/java/mod.rs`.
 2. **Ender pearls in flight are not saved with the player and do not load chunks** (M).
 3. **Advancement files from an older data version are refused** (S). `entity/player/advancement/disk.rs` accepts only the current version. Upgrade old files instead.
-4. **Nether generation can deadlock the worker pool** (M, reported). Confirm it still happens, then look in `crates/lodatium-world/src/chunk_system/`.
-5. **A chunk replaced in place can still run old scheduled ticks** (M, reported). See `crates/lodatium-world/src/tick/`.
-6. **Memory grows with each join and leave** (M, reported, about 3 MB each). Measure first.
-7. **A double chest checks only the lock of the clicked half** (S). An unlocked half can open a locked one and roll its loot. See `block/blocks/chests.rs`; vanilla is `ChestBlock.MENU_PROVIDER_COMBINER`.
-8. **Fishing bobbers are saved with the chunk** (S, from reading). Vanilla never saves them. See `world/mod.rs`.
+4. **A double chest checks only the lock of the clicked half** (S). An unlocked half can open a locked one and roll its loot. See `block/blocks/chests.rs`; vanilla is `ChestBlock.MENU_PROVIDER_COMBINER`.
+5. **Fishing bobbers are saved with the chunk** (S, from reading). Vanilla never saves them. See `world/mod.rs`.
 
 Paths without a crate are under `crates/lodatium-core/src/`, here and below.
 

@@ -3630,3 +3630,31 @@ async fn generated_shape_removal_respects_cancellation_and_retries_replacements(
     server.shutdown().await;
     Ok(())
 }
+
+#[tokio::test]
+async fn unloaded_chunks_do_not_delay_the_poi_scan() -> Result<(), Box<dyn std::error::Error>> {
+    use crate::entity::ai::test_support::world as test_world;
+    use lodatium_world::chunk::ChunkData;
+
+    let folder = tempfile::tempdir()?;
+    let world = test_world(&folder);
+    for x in 0..200 {
+        let pos = Vector2::new(x, 5);
+        // The queue holds weak references, so this chunk is gone at once.
+        world
+            .level
+            .chunk_listener
+            .process_new_chunk(pos, &ChunkData::empty_sync(pos.x, pos.y));
+    }
+    let chunk = ChunkData::empty_sync(0, 0);
+    let bell = BlockPos::new(3, 64, 3);
+    chunk.set_block_absolute_y(3, 64, 3, Block::BELL.default_state.id);
+    world
+        .level
+        .chunk_listener
+        .process_new_chunk(Vector2::new(0, 0), &chunk);
+
+    world.process_poi_chunks();
+    assert!(world.portal_poi.lock().unwrap().get_type(&bell).is_some());
+    Ok(())
+}

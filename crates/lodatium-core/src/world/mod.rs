@@ -1156,14 +1156,13 @@ impl World {
     fn process_poi_chunks(&self) {
         let mut chunks = Vec::new();
         if let Ok(receiver) = self.poi_chunk_receiver.try_lock() {
-            for _ in 0..poi_scan::MAX_CHUNKS_PER_TICK {
-                let Ok((_, chunk)) = receiver.try_recv() else {
-                    break;
-                };
-                if let Some(chunk) = chunk.upgrade() {
-                    chunks.push(chunk);
-                }
-            }
+            chunks.extend(
+                receiver
+                    .try_iter()
+                    .take(poi_scan::MAX_NOTICES_PER_TICK)
+                    .filter_map(|(_, chunk)| chunk.upgrade())
+                    .take(poi_scan::MAX_CHUNKS_PER_TICK),
+            );
         }
         if chunks.is_empty() {
             return;

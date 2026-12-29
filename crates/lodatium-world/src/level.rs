@@ -1081,8 +1081,8 @@ impl Level {
         if let Some(res) = self.read_chunk_sync(&pos, &f) {
             return Some(res);
         }
+        // The scheduler already published it. Inserting it again could replace a newer copy.
         let chunk = self.fetch_chunk(pos).await?;
-        self.insert_loaded_chunk(pos, chunk.clone());
         Some(f(&chunk))
     }
 
@@ -1139,6 +1139,10 @@ impl Level {
 
     async fn fetch_chunk(self: &Arc<Self>, pos: Vector2<i32>) -> Option<SyncChunk> {
         let recv = self.chunk_listener.add_single_chunk_listener(pos);
+        // A chunk published before the listener was added notifies nobody.
+        if let Some(chunk) = self.read_chunk_sync(&pos, Arc::clone) {
+            return Some(chunk);
+        }
 
         {
             let mut lock = self
@@ -1900,6 +1904,52 @@ mod tests {
         let portal: Arc<dyn WorldPortalExt> = Arc::new(SpawnPortal(on_spawn));
         level.world_portal.store(Arc::new(Some(portal)));
         level
+    }
+
+    #[tokio::test]
+    async fn fetching_a_chunk_published_in_the_meantime_returns_it() {
+        let folder = TempDir::new().unwrap();
+        let level = flat_level(&folder, |_| {});
+        let pos = Vector2::new(0, 0);
+        {
+            let mut loading = level.chunk_loading.lock().unwrap();
+            loading.add_ticket(pos, ChunkLoading::FULL_CHUNK_LEVEL);
+            loading.send_change();
+        };
+        let published = level.get_or_fetch_chunk(pos, Arc::clone).await;
+
+        // What a caller does when the chunk is published right after its look at the map.
+        let fetched = tokio::time::timeout(Duration::from_secs(10), level.fetch_chunk(pos))
+            .await
+            .expect("a published chunk is returned without waiting")
+            .unwrap();
+        assert!(Arc::ptr_eq(&fetched, &published));
+        assert!(!level.chunk_listener.has_pending_requests());
+        level.shutdown().await;
+    }
+
+    #[tokio::test]
+    async fn a_late_fetch_keeps_the_newer_copy_of_the_chunk() {
+        let folder = TempDir::new().unwrap();
+        let level = flat_level(&folder, |_| {});
+        let pos = Vector2::new(0, 0);
+        let mut fetch = std::pin::pin!(level.try_get_or_fetch_chunk(pos, Arc::clone));
+        assert!(futures::poll!(&mut fetch).is_pending());
+        tokio::time::timeout(Duration::from_secs(30), async {
+            while !level.is_chunk_loaded(&pos) {
+                tokio::time::sleep(Duration::from_millis(5)).await;
+            }
+        })
+        .await
+        .expect("the chunk is published");
+
+        // The chunk unloads and loads again before the waiting task runs.
+        let newer = ChunkData::empty_sync(pos.x, pos.y);
+        level.loaded_chunks.insert(pos, newer.clone());
+        fetch.await.unwrap();
+        let current = level.read_chunk_sync(&pos, Arc::clone).unwrap();
+        assert!(Arc::ptr_eq(&current, &newer));
+        level.shutdown().await;
     }
 
     /// The failed task borrows the 3x3 chunks around its centre, and they have to come back.

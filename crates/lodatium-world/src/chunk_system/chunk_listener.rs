@@ -31,10 +31,12 @@ impl ChunkListener {
         pos: ChunkPos,
     ) -> oneshot::Receiver<Result<SyncChunk, String>> {
         let (tx, rx) = oneshot::channel();
-        self.single
+        let mut single = self
+            .single
             .lock()
-            .unwrap_or_else(std::sync::PoisonError::into_inner)
-            .push((pos, tx));
+            .unwrap_or_else(std::sync::PoisonError::into_inner);
+        single.retain(|(_, sender)| !sender.is_closed());
+        single.push((pos, tx));
         rx
     }
 
@@ -65,12 +67,14 @@ impl ChunkListener {
         rx
     }
 
-    pub(super) fn has_pending_requests(&self) -> bool {
-        !self
+    /// Whether a caller still waits for a chunk. Forgets the ones that gave up.
+    pub(crate) fn has_pending_requests(&self) -> bool {
+        let mut single = self
             .single
             .lock()
-            .unwrap_or_else(std::sync::PoisonError::into_inner)
-            .is_empty()
+            .unwrap_or_else(std::sync::PoisonError::into_inner);
+        single.retain(|(_, sender)| !sender.is_closed());
+        !single.is_empty()
     }
 
     pub(super) fn cancel_blocked(&self, blocked: &super::HashSetType<ChunkPos>) {
