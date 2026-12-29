@@ -94,3 +94,112 @@ impl FlowingFluid for FlowingWater {
         world.level_info.load().game_rules.water_source_conversion
     }
 }
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::block::fluid::physics;
+    use crate::entity::ai::test_support;
+    use lodatium_data::fluid::{Falling, FlowingFluidProperties, Level};
+    use lodatium_util::math::vector2::Vector2;
+    use lodatium_world::chunk::ChunkData;
+    use lodatium_world::world::BlockFlags;
+
+    type TestResult = Result<(), Box<dyn std::error::Error>>;
+
+    #[test]
+    fn aquatic_blocks_count_as_water_sources_and_are_not_replaceable() {
+        let wet_stairs = Block::OAK_STAIRS
+            .set_waterlogged(Block::OAK_STAIRS.default_state.id, true)
+            .expect("stairs should be waterloggable");
+        for state_id in [
+            Block::KELP.default_state.id,
+            Block::KELP_PLANT.default_state.id,
+            Block::SEAGRASS.default_state.id,
+            Block::TALL_SEAGRASS.default_state.id,
+            Block::BUBBLE_COLUMN.default_state.id,
+            wet_stairs,
+        ] {
+            let props = FlowingWater
+                .get_effective_props(&Fluid::WATER, state_id)
+                .expect("aquatic or waterlogged block should provide water source");
+            assert_eq!(props.level, Level::L8);
+            assert_eq!(props.falling, Falling::False);
+        }
+
+        for state_id in [
+            Block::AIR.default_state.id,
+            Block::STONE.default_state.id,
+            Block::LAVA.default_state.id,
+        ] {
+            assert!(
+                FlowingWater
+                    .get_effective_props(&Fluid::WATER, state_id)
+                    .is_none()
+            );
+        }
+        assert!(!physics::can_be_replaced(&Block::BUBBLE_COLUMN));
+    }
+
+    #[tokio::test]
+    async fn aquatic_blocks_spread_and_form_infinite_water_sources() -> TestResult {
+        let folder = tempfile::tempdir()?;
+        let world = test_support::world(&folder);
+        let chunk = ChunkData::empty_sync(0, 0);
+        world.level.loaded_chunks.insert(Vector2::new(0, 0), chunk);
+
+        let floor = BlockPos::new(4, 63, 4);
+        for dx in -2..=2 {
+            for dz in -2..=2 {
+                world.set_block_state(
+                    &BlockPos::new(floor.0.x + dx, floor.0.y, floor.0.z + dz),
+                    Block::STONE.default_state.id,
+                    BlockFlags::NOTIFY_ALL,
+                );
+            }
+        }
+
+        let kelp_pos = BlockPos::new(4, 64, 4);
+        world.set_block_state(
+            &kelp_pos,
+            Block::KELP.default_state.id,
+            BlockFlags::NOTIFY_ALL,
+        );
+        FlowingWater.on_scheduled_tick(&world, &Fluid::WATER, &kelp_pos);
+        assert_eq!(world.get_block(&kelp_pos), &Block::KELP);
+        let beside_kelp = world.get_block_state_id(&BlockPos::new(5, 64, 4));
+        let spread = FlowingFluidProperties::from_state_id(beside_kelp, &Fluid::WATER)
+            .ok_or("kelp should spread flowing water into adjacent air")?;
+        assert_eq!(spread.level, Level::L7);
+        assert_eq!(spread.falling, Falling::False);
+
+        let bubble_pos = BlockPos::new(6, 64, 4);
+        world.set_block_state(
+            &BlockPos::new(6, 63, 4),
+            Block::STONE.default_state.id,
+            BlockFlags::NOTIFY_ALL,
+        );
+        world.set_block_state(
+            &bubble_pos,
+            Block::BUBBLE_COLUMN.default_state.id,
+            BlockFlags::NOTIFY_ALL,
+        );
+        world.set_block_state(
+            &BlockPos::new(5, 64, 4),
+            Block::AIR.default_state.id,
+            BlockFlags::NOTIFY_ALL,
+        );
+        FlowingWater.on_scheduled_tick(&world, &Fluid::WATER, &bubble_pos);
+        assert_eq!(world.get_block(&bubble_pos), &Block::BUBBLE_COLUMN);
+
+        let mid = BlockPos::new(5, 64, 4);
+        let mid_props = FlowingWater
+            .get_new_liquid(&world, &Fluid::WATER, &mid)
+            .ok_or("space between kelp and bubble column should become a water source")?;
+        assert_eq!(mid_props.level, Level::L8);
+        assert_eq!(mid_props.falling, Falling::False);
+
+        world.level.shutdown().await;
+        Ok(())
+    }
+}

@@ -78,8 +78,9 @@ pub trait FlowingFluid: Send + Sync {
         self.get_effective_props(fluid, state_id).is_some()
     }
 
-    /// Returns correct fluid properties for a state, treating waterlogged blocks as water sources
-    /// (level 8, non-falling). Returns `None` if the state doesn't contain this fluid.
+    /// Returns correct fluid properties for a state, treating waterlogged and aquatic water blocks
+    /// (such as kelp, seagrass, and bubble columns) as water sources (level 8, non-falling).
+    /// Returns `None` if the state doesn't contain this fluid.
     fn get_effective_props(
         &self,
         fluid: &'static Fluid,
@@ -88,12 +89,10 @@ pub trait FlowingFluid: Send + Sync {
         if let Some(props) = FlowingFluidProperties::from_state_id(state_id, fluid) {
             return Some(props);
         }
-        // TODO: vanilla reads `getFluidState()`, so kelp, seagrass and bubble columns are water sources too.
-        if fluid.matches_type(&Fluid::WATER) {
-            let block = Block::from_state_id(state_id);
-            if block.is_waterlogged(state_id) {
-                return Some(self.get_source(false));
-            }
+        if fluid.matches_type(&Fluid::WATER)
+            && Fluid::of_block_state(state_id).matches_type(&Fluid::WATER)
+        {
+            return Some(self.get_source(false));
         }
         None
     }
@@ -119,7 +118,8 @@ pub trait FlowingFluid: Send + Sync {
             return;
         }
 
-        let waterlogged = block.is_waterlogged(current_block_state_id);
+        let preserves_block = block.is_waterlogged(current_block_state_id)
+            || (fluid.matches_type(&Fluid::WATER) && block != &Block::WATER);
         let Some(current_fluid_state) = self.get_effective_props(fluid, current_block_state_id)
         else {
             return;
@@ -129,7 +129,7 @@ pub trait FlowingFluid: Send + Sync {
         let state_for_spreading: FlowingFluidProperties;
 
         // Update state if non-source
-        if !is_source && !waterlogged {
+        if !is_source && !preserves_block {
             let new_fluid_state = self.get_new_liquid(world, fluid, block_pos);
 
             if let Some(new_state) = new_fluid_state {
@@ -160,7 +160,7 @@ pub trait FlowingFluid: Send + Sync {
                     };
                 }
             } else {
-                if !waterlogged
+                if !preserves_block
                     && let Some(changed_id) =
                         fire_level_change(world, block, block_pos, Block::AIR.default_state.id)
                 {

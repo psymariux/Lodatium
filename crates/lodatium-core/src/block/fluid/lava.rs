@@ -280,8 +280,10 @@ impl FlowingFluid for FlowingLava {
             return;
         }
 
-        // Don't flow into waterlogged blocks
-        if block.is_waterlogged(current_state_id) {
+        // Don't flow into waterlogged or aquatic water blocks
+        if block != &Block::WATER
+            && Fluid::of_block_state(current_state_id).matches_type(&Fluid::WATER)
+        {
             return;
         }
 
