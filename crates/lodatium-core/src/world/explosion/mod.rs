@@ -19,6 +19,7 @@ use crate::{
             fire::{FireBlockBase, fire::FireBlock},
             infested::InfestedBlock,
         },
+        drop_block_experience,
         finish_loot, roll_loot,
     },
     entity::{Entity, EntityBase, item::ItemEntity, projectile::is_redirectable, tnt::TNTEntity},
@@ -794,6 +795,10 @@ impl<'a> Explosion<'a> {
             ..Default::default()
         };
         let mut drops: Vec<(BlockPos, ItemStack)> = Vec::new();
+        let player_drops_xp = world.level_info.load().game_rules.block_drops
+            && self
+                .indirect_source()
+                .is_some_and(|entity| entity.get_player().is_some());
 
         for pos in blocks {
             // Vanilla reads the live state: updates from earlier blocks may have broken or replaced this one.
@@ -802,8 +807,6 @@ impl<'a> Explosion<'a> {
                 continue;
             }
             let lodatium_block = world.block_registry.get_lodatium_block(block.id);
-
-            // TODO vanilla `onExplosionHit`: blocks drop XP (`spawnAfterBreak`) when the indirect source is a player.
             let drop_items = lodatium_block.is_none_or(|s| s.should_drop_items_on_explosion());
             if drop_items
                 && !BeehiveBlock::evacuate_for_drop(world, pos, state.id, self.source, None)
@@ -844,6 +847,9 @@ impl<'a> Explosion<'a> {
                     add_or_append_stack(&mut drops, stack, *pos);
                 }
             }
+            if drop_items && player_drops_xp && !infested && block != &Block::SPAWNER {
+                drop_block_experience(world, block, pos, pos.to_centered_f64());
+            }
             if infested {
                 if drop_items {
                     InfestedBlock::spawn_after_break(world, pos, ItemStack::EMPTY);
@@ -861,6 +867,7 @@ impl<'a> Explosion<'a> {
             world.drop_stack(&pos, stack);
         }
     }
+<<<<<<< HEAD
 
     fn create_fire<'b>(world: &Arc<World>, positions: impl Iterator<Item = &'b BlockPos>) {
         for pos in positions {

@@ -502,3 +502,51 @@ async fn an_explosion_that_asks_for_fire_lights_it() -> Result<(), Box<dyn std::
     world.level.shutdown().await;
     Ok(())
 }
+
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn player_explosion_drops_ore_experience_and_non_player_does_not()
+-> Result<(), Box<dyn std::error::Error>> {
+    use crate::entity::ai::test_support;
+    use crate::entity::experience_orb::ExperienceOrbEntity;
+
+    let folder = tempfile::tempdir()?;
+    let server = test_support::server(&folder).await?;
+    let world = server.get_world_from_dimension(&Dimension::OVERWORLD);
+    let (player, _peer) = test_support::java_sound_recipient(&server, &world, "BlastXpTest")?;
+    let pos = BlockPos::new(0, 64, 0);
+    world.level.loaded_chunks.insert(
+        pos.chunk_position(),
+        ChunkData::empty_sync(pos.chunk_position().x, pos.chunk_position().y),
+    );
+    let count_orbs = || {
+        world
+            .entities
+            .load()
+            .iter()
+            .filter(|e| e.cast_any().downcast_ref::<ExperienceOrbEntity>().is_some())
+            .count()
+    };
+
+    // Non-player explosion destroys diamond ore without dropping XP orbs.
+    world.set_block_state(
+        &pos,
+        Block::DIAMOND_ORE.default_state.id,
+        BlockFlags::NOTIFY_ALL,
+    );
+    let orbs_before = count_orbs();
+    Explosion::new(4.0, pos.to_centered_f64(), BlockInteraction::Destroy).explode_inner(&world);
+    assert_eq!(count_orbs(), orbs_before);
+
+    // Player-attributed explosion destroys diamond ore and drops XP orbs.
+    world.set_block_state(
+        &pos,
+        Block::DIAMOND_ORE.default_state.id,
+        BlockFlags::NOTIFY_ALL,
+    );
+    Explosion::new(4.0, pos.to_centered_f64(), BlockInteraction::Destroy)
+        .with_indirect_source(Some(player as Arc<dyn EntityBase>))
+        .explode_inner(&world);
+    assert!(count_orbs() > orbs_before);
+    server.shutdown().await;
+    Ok(())
+}
