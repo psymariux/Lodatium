@@ -12636,6 +12636,7 @@ mod tests {
         use lodatium_data::dimension::Dimension;
         use lodatium_data::tracked_data::player::DATA_SCORE_ID;
         use lodatium_protocol::codec::var_int::VarInt;
+        use lodatium_protocol::java::client::play::Metadata;
         use lodatium_util::version::JavaMinecraftVersion;
 
         let server = TestServer::new();
@@ -12647,6 +12648,13 @@ mod tests {
             .synched_data
             .define(DATA_SCORE_ID, VarInt(0));
 
+        let expected_entry = |score: i32| -> Result<Vec<u8>, Box<dyn std::error::Error>> {
+            let mut buf = Vec::new();
+            Metadata::new_raw(DATA_SCORE_ID.id, DATA_SCORE_ID.r#type, VarInt(score))
+                .write(&mut buf, &JavaMinecraftVersion::V_26_4)?;
+            Ok(buf)
+        };
+
         assert_eq!(player.get_score(), 0);
         player.add_experience_points(17);
         assert_eq!(player.get_score(), 17);
@@ -12656,7 +12664,12 @@ mod tests {
             .synched_data
             .get_non_default_values_for_version(&JavaMinecraftVersion::V_26_4)
             .ok_or("missing synced score metadata")?;
-        assert_eq!(packed.first().copied(), Some(DATA_SCORE_ID.id.0));
+        let expected_17 = expected_entry(17)?;
+        assert!(
+            packed
+                .windows(expected_17.len())
+                .any(|w| w == expected_17.as_slice())
+        );
 
         // Reset via set_score(0), clear dirty, and verify read_custom_nbt restores and syncs score.
         player.set_score(0);
@@ -12680,7 +12693,12 @@ mod tests {
             .synched_data
             .pack_dirty_for_version(&JavaMinecraftVersion::V_26_4)
             .ok_or("missing dirty score metadata after nbt load")?;
-        assert_eq!(dirty.first().copied(), Some(DATA_SCORE_ID.id.0));
+        let expected_42 = expected_entry(42)?;
+        assert!(
+            dirty
+                .windows(expected_42.len())
+                .any(|w| w == expected_42.as_slice())
+        );
         Ok(())
     }
 

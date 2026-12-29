@@ -135,6 +135,11 @@ pub async fn run(options: GameTestOptions) -> Result<(), String> {
     )
     .await
     .map_err(|error| format!("Failed to start GameTest server: {error}"))?;
+    server
+        .management_hub
+        .settings
+        .pause_when_empty_seconds
+        .store(0, std::sync::atomic::Ordering::Relaxed);
 
     // Packs copied into a new world are usually enabled already by `configure_world_packs`.
     let level_info = server.level_info.load_full();

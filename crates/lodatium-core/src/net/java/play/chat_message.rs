@@ -12,13 +12,6 @@ impl JavaClient {
     ) {
         player.update_last_action_time();
 
-        if let Some(command) = chat_message.message.strip_prefix('/') {
-            let command_packet = SChatCommand { command };
-            self.handle_chat_command(player, server, &command_packet)
-                .await;
-            return;
-        }
-
         if player.config.load().chat_mode == ChatMode::Hidden {
             let notice = TextComponent::translate(
                 lodatium_data::translation::java::CHAT_DISABLED_OPTIONS,

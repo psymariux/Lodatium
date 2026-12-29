@@ -19,8 +19,7 @@ use crate::{
             fire::{FireBlockBase, fire::FireBlock},
             infested::InfestedBlock,
         },
-        drop_block_experience,
-        finish_loot, roll_loot,
+        drop_block_experience, finish_loot, roll_loot,
     },
     entity::{Entity, EntityBase, item::ItemEntity, projectile::is_redirectable, tnt::TNTEntity},
     plugin::api::events::block::block_ignite::BlockIgniteEvent,
@@ -867,7 +866,6 @@ impl<'a> Explosion<'a> {
             world.drop_stack(&pos, stack);
         }
     }
-<<<<<<< HEAD
 
     fn create_fire<'b>(world: &Arc<World>, positions: impl Iterator<Item = &'b BlockPos>) {
         for pos in positions {

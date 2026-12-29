@@ -222,6 +222,7 @@ impl Generator {
                 let r = self.predicate(range);
                 quote! { LootCondition::ValueCheck { value: #val, range: #r } }
             }
+            DynamicLootCondition::EntityScores { .. } => quote! { LootCondition::Never },
             DynamicLootCondition::Reference(name) => {
                 quote! { LootCondition::Reference(#name) }
             }

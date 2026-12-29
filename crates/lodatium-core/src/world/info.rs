@@ -178,7 +178,6 @@ impl World {
                 .unwrap_or_else(std::sync::PoisonError::into_inner)
                 .clone();
             level_time.send_time(self);
-<<<<<<< HEAD
         } else if let Some(server) = self.server.upgrade() {
             match (rule, value) {
                 (GameRule::ReducedDebugInfo, GameRuleValue::Bool(enabled)) => {
