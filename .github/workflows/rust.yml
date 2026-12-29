@@ -254,9 +254,10 @@ jobs:
           profile: pixel_5
           force-avd-creation: false
           emulator-options: -no-snapshot-load -no-snapshot-save -no-window -gpu swiftshader_indirect -noaudio -no-boot-anim -camera-back none -camera-front none
+          # Some tests replace process-wide state. Nextest gives each its own process, cargo test does not.
           script: |
             adb push assets /data/local/tmp/
-            cargo ndk -t x86_64 test --workspace
+            cargo ndk -t x86_64 test --workspace -- --test-threads=1
 
   build_pull_request:
     name: Build affected packages

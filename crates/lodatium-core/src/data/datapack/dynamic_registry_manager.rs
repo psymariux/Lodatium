@@ -632,8 +632,7 @@ mod tests {
             id: "core",
             version: "26.4.1",
         }];
-        let files = std::path::Path::new(env!("CARGO_MANIFEST_DIR"))
-            .join("../../assets/datapack/data/minecraft");
+        let files = crate::data::datapack::vanilla_datapack_dir().join("data/minecraft");
         let mut omitted = 0;
         for registry in manager.get_synced_registries_filtered(&core, "26.4.1") {
             let folder = files.join(registry.registry_id.trim_start_matches("minecraft:"));

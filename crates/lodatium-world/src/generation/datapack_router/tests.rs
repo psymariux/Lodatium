@@ -44,12 +44,13 @@ fn read_registry(name: &str) -> HashMap<String, Value> {
             } else {
                 let id = path.strip_prefix(root).unwrap().with_extension("");
                 let json = serde_json::from_slice(&std::fs::read(&path).unwrap()).unwrap();
-                entries.insert(format!("minecraft:{}", id.to_str().unwrap()), json);
+                let id = id.to_str().unwrap().replace('\\', "/");
+                entries.insert(format!("minecraft:{id}"), json);
             }
         }
     }
-    let root = Path::new(env!("CARGO_MANIFEST_DIR"))
-        .join("../../assets/datapack/data/minecraft/worldgen")
+    let root = crate::vanilla_datapack_dir()
+        .join("data/minecraft/worldgen")
         .join(name);
     let mut entries = HashMap::new();
     read(&root, &root, &mut entries);
