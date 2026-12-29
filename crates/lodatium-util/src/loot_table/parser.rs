@@ -108,6 +108,7 @@ fn provider(value: &Value) -> Option<LootNumberProvider> {
         return Some(LootNumberProvider::Constant(value));
     }
     match kind(value) {
+        "constant" => Some(LootNumberProvider::Constant(scalar(value.get("value")?)?)),
         "uniform" | "" => Some(LootNumberProvider::Uniform {
             min: scalar(value.get("min")?)?,
             max: scalar(value.get("max")?)?,
@@ -367,6 +368,19 @@ impl<R: Fn(&str) -> Option<Value>> Parser<'_, R> {
                 let val = value.get("value").and_then(provider)?;
                 let range = value.get("range").cloned().unwrap_or(Value::Null);
                 Condition::ValueCheck { value: val, range }
+            }
+            "entity_scores" => {
+                let entity = match value.get("entity").and_then(Value::as_str) {
+                    Some("attacker" | "killer") => LootEntityTarget::Attacker,
+                    Some("direct_attacker" | "direct_killer") => LootEntityTarget::DirectAttacker,
+                    _ => LootEntityTarget::This,
+                };
+                let scores = value
+                    .get("scores")
+                    .and_then(Value::as_object)
+                    .map(|map| map.iter().map(|(k, v)| (k.clone(), v.clone())).collect())
+                    .unwrap_or_default();
+                Condition::EntityScores { entity, scores }
             }
             "reference" => {
                 let name = value.get("name").and_then(Value::as_str)?;
@@ -719,7 +733,17 @@ impl<R: Fn(&str) -> Option<Value>> Parser<'_, R> {
                     | "sequence"
                     | "reference"
                     | "discard"
-                    | "set_item" => LootFunctionKind::RawModifier(function.clone()),
+                    | "set_item"
+                    | "fill_player_head"
+                    | "set_attributes"
+                    | "set_banner_pattern"
+                    | "set_book_cover"
+                    | "set_contents"
+                    | "set_firework_explosion"
+                    | "set_fireworks"
+                    | "set_loot_table"
+                    | "set_writable_book_pages"
+                    | "set_written_book_pages" => LootFunctionKind::RawModifier(function.clone()),
                     _ => return None,
                 };
                 let enchantment = function

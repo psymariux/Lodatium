@@ -9,12 +9,18 @@ use std::borrow::Cow;
 use std::collections::HashSet;
 
 use lodatium_data::Enchantment;
+use lodatium_data::banner_pattern::BannerPattern;
 use lodatium_data::data_component::DataComponent;
 use lodatium_data::data_component_impl::{
-    BundleContentsImpl, ContainerImpl, CustomDataImpl, CustomModelDataImpl, CustomNameImpl,
-    DamageImpl, EnchantmentsImpl, InstrumentImpl, ItemNameImpl, LoreImpl, MaxDamageImpl,
-    OminousBottleAmplifierImpl, PotionContentsImpl, StoredEnchantmentsImpl, TooltipDisplayImpl,
+    AttributeModifiersImpl, BannerPatternHolder, BannerPatternLayer, BannerPatternsImpl,
+    BundleContentsImpl, ContainerImpl, ContainerLootImpl, CustomDataImpl, CustomModelDataImpl,
+    CustomNameImpl, DamageImpl, EnchantmentsImpl, FireworkExplosionImpl, FireworkExplosionShape,
+    FireworksImpl, InstrumentImpl, ItemNameImpl, LoreImpl, MaxDamageImpl, Modifier,
+    ModifierDisplay, OminousBottleAmplifierImpl, Operation, PotionContentsImpl, ProfileImpl,
+    StoredEnchantmentsImpl, TooltipDisplayImpl, WritableBookContentImpl, WrittenBookContentImpl,
+    attribute_from_name, slot_from_name,
 };
+use lodatium_data::dye_color::DyeColor;
 use lodatium_data::item::Item;
 use lodatium_data::item_stack::ItemStack;
 use lodatium_data::potion::Potion;
@@ -193,9 +199,8 @@ fn apply_modifier_inner(
         }
         "set_count" => {
             if let Some(count_val) = obj.get("count")
-                && let Some(prov) = parse_number_provider(count_val)
+                && let Some(delta) = eval_number_provider_int(count_val, params, rng)
             {
-                let delta = sample_int(prov, rng);
                 let add = obj.get("add").and_then(Value::as_bool).unwrap_or(false);
                 let next = if add {
                     i32::from(stack.item_count).saturating_add(delta)
@@ -216,11 +221,17 @@ fn apply_modifier_inner(
                 if let Some(fixed) = limit.as_i64() {
                     count = fixed as i32;
                 } else if let Some(lim_obj) = limit.as_object() {
-                    if let Some(min_v) = lim_obj.get("min").and_then(parse_number_provider) {
-                        count = count.max(sample_int(min_v, rng));
+                    if let Some(min_v) = lim_obj
+                        .get("min")
+                        .and_then(|v| eval_number_provider_int(v, params, rng))
+                    {
+                        count = count.max(min_v);
                     }
-                    if let Some(max_v) = lim_obj.get("max").and_then(parse_number_provider) {
-                        count = count.min(sample_int(max_v, rng));
+                    if let Some(max_v) = lim_obj
+                        .get("max")
+                        .and_then(|v| eval_number_provider_int(v, params, rng))
+                    {
+                        count = count.min(max_v);
                     }
                 }
                 if count <= 0 {
@@ -306,7 +317,7 @@ fn apply_modifier_inner(
         }
         "set_damage" => {
             if let Some(dmg_val) = obj.get("damage")
-                && let Some(prov) = parse_number_provider(dmg_val)
+                && let Some(delta) = eval_number_provider_float(dmg_val, params, rng)
             {
                 let max_damage = stack
                     .get_data_component::<MaxDamageImpl>()
@@ -321,7 +332,7 @@ fn apply_modifier_inner(
                     } else {
                         0.0
                     };
-                    let remaining = (sample_float(prov, rng) + base).clamp(0.0, 1.0);
+                    let remaining = (delta + base).clamp(0.0, 1.0);
                     let new_damage = ((1.0 - remaining) * max_damage as f32).floor() as i32;
                     stack.set_data_component(DamageImpl { damage: new_damage });
                 }
@@ -402,10 +413,9 @@ fn apply_modifier_inner(
                     else {
                         continue;
                     };
-                    let Some(prov) = parse_number_provider(lvl_val) else {
+                    let Some(delta) = eval_number_provider_int(lvl_val, params, rng) else {
                         continue;
                     };
-                    let delta = sample_int(prov, rng);
                     if let Some(existing) = list.iter_mut().find(|(e, _)| *e == enc) {
                         let next = if add { existing.1 + delta } else { delta }.clamp(0, 255);
                         if next <= 0 {
@@ -670,10 +680,363 @@ fn apply_modifier_inner(
                 }
             }
         }
+        "fill_player_head" => apply_fill_player_head(stack, obj, params),
+        "set_attributes" => apply_set_attributes(stack, obj, params, rng),
+        "set_banner_pattern" => apply_set_banner_pattern(stack, obj),
+        "set_book_cover" => apply_set_book_cover(stack, obj),
+        "set_contents" => apply_set_contents(stack, obj),
+        "set_firework_explosion" => apply_set_firework_explosion(stack, obj),
+        "set_fireworks" => apply_set_fireworks(stack, obj, params, rng),
+        "set_loot_table" => apply_set_loot_table(stack, obj),
+        "set_writable_book_pages" => apply_set_writable_book_pages(stack, obj),
+        "set_written_book_pages" => apply_set_written_book_pages(stack, obj),
         _ => {}
     }
 
     Ok(())
+}
+
+fn entity_from_json_target<'a>(
+    raw: Option<&str>,
+    params: &'a LootContextParameters<'a>,
+) -> Option<&'a dyn crate::entity::EntityBase> {
+    match raw {
+        Some("attacker" | "killer" | "attacking_entity") => params.killer_entity,
+        Some("direct_attacker" | "direct_killer" | "direct_attacking_entity") => {
+            params.direct_killer_entity
+        }
+        _ => params.this_entity,
+    }
+}
+
+fn apply_fill_player_head(
+    stack: &mut ItemStack,
+    obj: &serde_json::Map<String, Value>,
+    params: &LootContextParameters<'_>,
+) {
+    let Some(player) = entity_from_json_target(obj.get("entity").and_then(Value::as_str), params)
+        .and_then(|e| e.get_player())
+    else {
+        return;
+    };
+    let bytes = player.gameprofile.id.as_bytes();
+    let id = [
+        i32::from_be_bytes([bytes[0], bytes[1], bytes[2], bytes[3]]),
+        i32::from_be_bytes([bytes[4], bytes[5], bytes[6], bytes[7]]),
+        i32::from_be_bytes([bytes[8], bytes[9], bytes[10], bytes[11]]),
+        i32::from_be_bytes([bytes[12], bytes[13], bytes[14], bytes[15]]),
+    ];
+    stack.set_data_component(ProfileImpl {
+        name: Some(player.gameprofile.name.clone()),
+        id: Some(id),
+        ..ProfileImpl::default()
+    });
+}
+
+fn apply_set_attributes(
+    stack: &mut ItemStack,
+    obj: &serde_json::Map<String, Value>,
+    params: &LootContextParameters<'_>,
+    rng: &mut impl RandomImpl,
+) {
+    let Some(entries) = obj.get("modifiers").and_then(Value::as_array) else {
+        return;
+    };
+    let replace = obj.get("replace").and_then(Value::as_bool).unwrap_or(true);
+    let mut modifiers = if replace {
+        Vec::new()
+    } else {
+        stack
+            .get_data_component::<AttributeModifiersImpl>()
+            .map(|c| c.attribute_modifiers.to_vec())
+            .unwrap_or_default()
+    };
+    for entry in entries {
+        let Some(attr_name) = entry.get("attribute").and_then(Value::as_str) else {
+            continue;
+        };
+        let Some(attr) = attribute_from_name(attr_name) else {
+            continue;
+        };
+        let Some(id) = entry.get("id").and_then(Value::as_str) else {
+            continue;
+        };
+        let Some(amount) = entry
+            .get("amount")
+            .and_then(|v| eval_number_provider_float(v, params, rng))
+            .map(f64::from)
+        else {
+            continue;
+        };
+        let Some(op) = entry
+            .get("operation")
+            .and_then(Value::as_str)
+            .and_then(Operation::from_name)
+        else {
+            continue;
+        };
+        let slot = entry
+            .get("slot")
+            .and_then(|v| {
+                v.as_str()
+                    .or_else(|| v.as_array().and_then(|a| a.first()).and_then(Value::as_str))
+            })
+            .and_then(slot_from_name)
+            .unwrap_or(lodatium_data::AttributeModifierSlot::Any);
+        modifiers.push(Modifier {
+            r#type: attr,
+            id: Cow::Owned(id.to_owned()),
+            amount,
+            operation: op,
+            slot,
+            display: ModifierDisplay::Default,
+        });
+    }
+    stack.set_data_component(AttributeModifiersImpl {
+        attribute_modifiers: Cow::Owned(modifiers),
+    });
+}
+
+fn apply_set_banner_pattern(stack: &mut ItemStack, obj: &serde_json::Map<String, Value>) {
+    let Some(entries) = obj.get("patterns").and_then(Value::as_array) else {
+        return;
+    };
+    let append = obj.get("append").and_then(Value::as_bool).unwrap_or(false);
+    let mut layers = if append {
+        stack
+            .get_data_component::<BannerPatternsImpl>()
+            .map(|c| c.layers.clone())
+            .unwrap_or_default()
+    } else {
+        Vec::new()
+    };
+    for entry in entries {
+        let Some(pattern_name) = entry.get("pattern").and_then(Value::as_str) else {
+            continue;
+        };
+        let Some(pattern) = BannerPattern::from_name(pattern_name) else {
+            continue;
+        };
+        let Some(color) = entry
+            .get("color")
+            .and_then(Value::as_str)
+            .and_then(DyeColor::by_name)
+        else {
+            continue;
+        };
+        layers.push(BannerPatternLayer {
+            pattern: BannerPatternHolder::Reference(pattern),
+            color,
+        });
+    }
+    stack.set_data_component(BannerPatternsImpl { layers });
+}
+
+fn apply_set_book_cover(stack: &mut ItemStack, obj: &serde_json::Map<String, Value>) {
+    let mut book = stack
+        .get_data_component::<WrittenBookContentImpl>()
+        .cloned()
+        .unwrap_or(WrittenBookContentImpl {
+            title: String::new(),
+            author: String::new(),
+            generation: 0,
+            pages: Vec::new(),
+            resolved: false,
+        });
+    if let Some(t) = obj.get("title").and_then(|title| {
+        title
+            .get("raw")
+            .and_then(Value::as_str)
+            .or_else(|| title.as_str())
+    }) {
+        t.clone_into(&mut book.title);
+    }
+    if let Some(author) = obj.get("author").and_then(Value::as_str) {
+        author.clone_into(&mut book.author);
+    }
+    if let Some(generation) = obj.get("generation").and_then(Value::as_i64) {
+        book.generation = (generation as i32).clamp(0, 3);
+    }
+    stack.set_data_component(book);
+}
+
+fn apply_set_contents(stack: &mut ItemStack, obj: &serde_json::Map<String, Value>) {
+    let Some(entries) = obj.get("entries").and_then(Value::as_array) else {
+        return;
+    };
+    let mut items = Vec::new();
+    for (idx, entry) in entries.iter().enumerate() {
+        let Some(name) = entry.get("name").and_then(Value::as_str) else {
+            continue;
+        };
+        let key = name.strip_prefix("minecraft:").unwrap_or(name);
+        let Some(item) = Item::from_registry_key(key) else {
+            continue;
+        };
+        if let Ok(slot) = u8::try_from(idx) {
+            items.push((slot, ItemStack::new(1, item)));
+        }
+    }
+    stack.set_data_component(ContainerImpl { items });
+}
+
+fn parse_firework_explosion(obj: &serde_json::Map<String, Value>) -> Option<FireworkExplosionImpl> {
+    let shape = obj
+        .get("shape")
+        .and_then(Value::as_str)
+        .and_then(FireworkExplosionShape::from_name)?;
+    let parse_colors = |key: &str| {
+        obj.get(key)
+            .and_then(Value::as_array)
+            .map(|arr| {
+                arr.iter()
+                    .filter_map(|v| v.as_i64().map(|n| n as i32))
+                    .collect()
+            })
+            .unwrap_or_default()
+    };
+    let has_trail = obj
+        .get("has_trail")
+        .and_then(Value::as_bool)
+        .unwrap_or(false);
+    let has_twinkle = obj
+        .get("has_twinkle")
+        .and_then(Value::as_bool)
+        .unwrap_or(false);
+    Some(FireworkExplosionImpl::new(
+        shape,
+        parse_colors("colors"),
+        parse_colors("fade_colors"),
+        has_trail,
+        has_twinkle,
+    ))
+}
+
+fn apply_set_firework_explosion(stack: &mut ItemStack, obj: &serde_json::Map<String, Value>) {
+    if let Some(exp) = parse_firework_explosion(obj) {
+        stack.set_data_component(exp);
+    }
+}
+
+fn apply_set_fireworks(
+    stack: &mut ItemStack,
+    obj: &serde_json::Map<String, Value>,
+    params: &LootContextParameters<'_>,
+    rng: &mut impl RandomImpl,
+) {
+    let existing = stack.get_data_component::<FireworksImpl>();
+    let flight_duration = obj
+        .get("flight_duration")
+        .and_then(|v| eval_number_provider_int(v, params, rng))
+        .unwrap_or_else(|| existing.map_or(1, |f| f.flight_duration));
+    let mut explosions = existing.map(|f| f.explosions.clone()).unwrap_or_default();
+    if let Some(exp_obj) = obj.get("explosions").and_then(Value::as_object) {
+        let mode = exp_obj
+            .get("mode")
+            .and_then(Value::as_str)
+            .unwrap_or("replace_all");
+        let parsed: Vec<FireworkExplosionImpl> = exp_obj
+            .get("values")
+            .and_then(Value::as_array)
+            .map(|arr| {
+                arr.iter()
+                    .filter_map(Value::as_object)
+                    .filter_map(parse_firework_explosion)
+                    .collect()
+            })
+            .unwrap_or_default();
+        if mode == "append" {
+            explosions.extend(parsed);
+        } else {
+            explosions = parsed;
+        }
+    }
+    stack.set_data_component(FireworksImpl::new(flight_duration, explosions));
+}
+
+fn apply_set_loot_table(stack: &mut ItemStack, obj: &serde_json::Map<String, Value>) {
+    let Some(table) = obj.get("name").and_then(Value::as_str) else {
+        return;
+    };
+    let seed = obj.get("seed").and_then(Value::as_i64).unwrap_or(0);
+    stack.set_data_component(ContainerLootImpl {
+        loot_table: table.to_owned(),
+        seed,
+    });
+}
+
+fn apply_list_mode<T>(
+    existing: &mut Vec<T>,
+    new_items: Vec<T>,
+    obj: &serde_json::Map<String, Value>,
+) {
+    let mode = obj
+        .get("mode")
+        .and_then(Value::as_str)
+        .unwrap_or("replace_all");
+    match mode {
+        "append" => existing.extend(new_items),
+        "insert" => {
+            let offset = obj
+                .get("offset")
+                .and_then(Value::as_u64)
+                .map_or(0, |o| (o as usize).min(existing.len()));
+            existing.splice(offset..offset, new_items);
+        }
+        _ => *existing = new_items,
+    }
+}
+
+fn apply_set_writable_book_pages(stack: &mut ItemStack, obj: &serde_json::Map<String, Value>) {
+    let Some(pages_arr) = obj.get("pages").and_then(Value::as_array) else {
+        return;
+    };
+    let new_pages: Vec<String> = pages_arr
+        .iter()
+        .filter_map(|p| {
+            p.get("raw")
+                .and_then(Value::as_str)
+                .or_else(|| p.as_str())
+                .map(ToOwned::to_owned)
+        })
+        .collect();
+    let mut book = stack
+        .get_data_component::<WritableBookContentImpl>()
+        .cloned()
+        .unwrap_or(WritableBookContentImpl { pages: Vec::new() });
+    apply_list_mode(&mut book.pages, new_pages, obj);
+    stack.set_data_component(book);
+}
+
+fn apply_set_written_book_pages(stack: &mut ItemStack, obj: &serde_json::Map<String, Value>) {
+    let Some(pages_arr) = obj.get("pages").and_then(Value::as_array) else {
+        return;
+    };
+    let new_pages: Vec<TextComponent> = pages_arr
+        .iter()
+        .map(|p| {
+            let raw = p.get("raw").unwrap_or(p);
+            raw.as_str().map_or_else(
+                || {
+                    serde_json::from_value::<TextComponent>(raw.clone())
+                        .unwrap_or_else(|_| TextComponent::text(raw.to_string()))
+                },
+                |s| TextComponent::text(s.to_owned()),
+            )
+        })
+        .collect();
+    let mut book = stack
+        .get_data_component::<WrittenBookContentImpl>()
+        .cloned()
+        .unwrap_or(WrittenBookContentImpl {
+            title: String::new(),
+            author: String::new(),
+            generation: 0,
+            pages: Vec::new(),
+            resolved: false,
+        });
+    apply_list_mode(&mut book.pages, new_pages, obj);
+    stack.set_data_component(book);
 }
 
 /// Evaluates a datapack `slot_source` (`data/<ns>/slot_source/*.json`) by ID against a set of
@@ -833,6 +1196,80 @@ fn merge_nbt_compound(target: &mut NbtCompound, incoming: &NbtCompound) {
     for (k, v) in &incoming.child_tags {
         target.put(k.as_ref(), v.clone());
     }
+}
+
+fn eval_number_provider_float(
+    value: &Value,
+    params: &LootContextParameters<'_>,
+    rng: &mut impl RandomImpl,
+) -> Option<f32> {
+    if let Some(prov) = parse_number_provider(value) {
+        return Some(sample_float(prov, rng));
+    }
+    let kind = value
+        .get("type")
+        .and_then(Value::as_str)
+        .map_or("", |s| s.strip_prefix("minecraft:").unwrap_or(s));
+    match kind {
+        "score" => {
+            let world = params.world?;
+            let objective = value.get("score").and_then(Value::as_str)?;
+            let scale = value.get("scale").and_then(Value::as_f64).unwrap_or(1.0);
+            let target = value.get("target")?;
+            let holder = if matches!(
+                target.get("type").and_then(Value::as_str),
+                Some("fixed" | "minecraft:fixed")
+            ) {
+                target.get("name").and_then(Value::as_str)?.to_owned()
+            } else {
+                let entity =
+                    entity_from_json_target(target.get("name").and_then(Value::as_str), params)?;
+                entity.get_player().map_or_else(
+                    || entity.get_entity().entity_uuid.to_string(),
+                    |p| p.gameprofile.name.clone(),
+                )
+            };
+            let score = world
+                .scoreboard
+                .lock()
+                .unwrap_or_else(std::sync::PoisonError::into_inner)
+                .get_score_value(&holder, objective)?;
+            Some((f64::from(score) * scale) as f32)
+        }
+        "storage" => {
+            let server = params.world?.server.upgrade()?;
+            let storage_id = value.get("storage").and_then(Value::as_str)?;
+            let path = value.get("path").and_then(Value::as_str)?;
+            let nbt = server
+                .command_storage
+                .lock()
+                .unwrap_or_else(std::sync::PoisonError::into_inner)
+                .get(storage_id)?
+                .clone();
+            let tag = nbt.get(path)?;
+            match tag {
+                lodatium_nbt::tag::NbtTag::Byte(v) => Some(f32::from(*v)),
+                lodatium_nbt::tag::NbtTag::Short(v) => Some(f32::from(*v)),
+                lodatium_nbt::tag::NbtTag::Int(v) => Some(*v as f32),
+                lodatium_nbt::tag::NbtTag::Long(v) => Some(*v as f32),
+                lodatium_nbt::tag::NbtTag::Float(v) => Some(*v),
+                lodatium_nbt::tag::NbtTag::Double(v) => Some(*v as f32),
+                _ => None,
+            }
+        }
+        _ => None,
+    }
+}
+
+fn eval_number_provider_int(
+    value: &Value,
+    params: &LootContextParameters<'_>,
+    rng: &mut impl RandomImpl,
+) -> Option<i32> {
+    if let Some(prov) = parse_number_provider(value) {
+        return Some(sample_int(prov, rng));
+    }
+    eval_number_provider_float(value, params, rng).map(|v| v.round() as i32)
 }
 
 fn parse_number_provider(value: &Value) -> Option<LootNumberProvider> {
@@ -1086,5 +1523,149 @@ mod tests {
                 .expect("slot source must resolve");
         assert_eq!(selected.len(), 1);
         assert_eq!(selected[0].item, &Item::DIAMOND);
+    }
+
+    #[test]
+    fn applies_new_loot_functions() {
+        let mut stack = ItemStack::new(1, &Item::FIREWORK_ROCKET);
+        let fw = serde_json::json!({
+            "function": "minecraft:set_fireworks",
+            "flight_duration": {"type": "minecraft:constant", "value": 3},
+            "explosions": {
+                "mode": "replace_all",
+                "values": [{"shape": "star", "colors": [16711680], "has_twinkle": true}]
+            }
+        });
+        apply_item_modifier_json(&mut stack, &fw, &LootContextParameters::default())
+            .expect("set_fireworks");
+        let comp = stack
+            .get_data_component::<FireworksImpl>()
+            .expect("fireworks");
+        assert_eq!(comp.flight_duration, 3);
+        assert_eq!(comp.explosions.len(), 1);
+        assert_eq!(comp.explosions[0].shape, FireworkExplosionShape::Star);
+
+        let mut banner = ItemStack::new(1, &Item::WHITE_BANNER);
+        let bp = serde_json::json!({
+            "function": "minecraft:set_banner_pattern",
+            "patterns": [{"pattern": "minecraft:stripe_top", "color": "red"}],
+            "append": false
+        });
+        apply_item_modifier_json(&mut banner, &bp, &LootContextParameters::default())
+            .expect("set_banner_pattern");
+        assert_eq!(
+            banner
+                .get_data_component::<BannerPatternsImpl>()
+                .map(|b| b.layers.len()),
+            Some(1)
+        );
+
+        let mut book = ItemStack::new(1, &Item::WRITTEN_BOOK);
+        let cover = serde_json::json!({
+            "function": "minecraft:set_book_cover",
+            "title": {"raw": "Guide"},
+            "author": "Tester",
+            "generation": 2
+        });
+        apply_item_modifier_json(&mut book, &cover, &LootContextParameters::default())
+            .expect("set_book_cover");
+        let written = book
+            .get_data_component::<WrittenBookContentImpl>()
+            .expect("written book");
+        assert_eq!(written.title, "Guide");
+        assert_eq!(written.author, "Tester");
+        assert_eq!(written.generation, 2);
+
+        let mut chest = ItemStack::new(1, &Item::CHEST);
+        let loot = serde_json::json!({
+            "function": "minecraft:set_loot_table",
+            "name": "minecraft:chests/simple_dungeon",
+            "seed": 99
+        });
+        apply_item_modifier_json(&mut chest, &loot, &LootContextParameters::default())
+            .expect("set_loot_table");
+        let cl = chest
+            .get_data_component::<ContainerLootImpl>()
+            .expect("container_loot");
+        assert_eq!(cl.loot_table, "minecraft:chests/simple_dungeon");
+        assert_eq!(cl.seed, 99);
+
+        let mut writable = ItemStack::new(1, &Item::WRITABLE_BOOK);
+        let pages = serde_json::json!({
+            "function": "minecraft:set_writable_book_pages",
+            "pages": [{"raw": "Page 1"}, {"raw": "Page 2"}],
+            "mode": "replace_all"
+        });
+        apply_item_modifier_json(&mut writable, &pages, &LootContextParameters::default())
+            .expect("set_writable_book_pages");
+        assert_eq!(
+            writable
+                .get_data_component::<WritableBookContentImpl>()
+                .map(|b| b.pages.len()),
+            Some(2)
+        );
+    }
+
+    #[tokio::test]
+    async fn evaluates_score_and_storage_number_providers_and_entity_scores()
+    -> Result<(), Box<dyn std::error::Error>> {
+        use crate::command::CommandSender;
+        use crate::entity::ai::test_support;
+        use lodatium_data::dimension::Dimension;
+
+        let folder = tempfile::tempdir()?;
+        let server = test_support::server(&folder).await?;
+        let world = server.get_world_from_dimension(&Dimension::OVERWORLD);
+        let (player, _peer) = test_support::java_sound_recipient(&server, &world, "LootTester")?;
+        let source = CommandSender::Console.into_source(&server);
+        let dispatcher = server.command_dispatcher.load();
+        dispatcher.handle_command(&source, "scoreboard objectives add pts dummy");
+        dispatcher.handle_command(&source, "scoreboard players set LootTester pts 4");
+        let mut storage_nbt = NbtCompound::new();
+        storage_nbt.put_int("n", 7);
+        server
+            .command_storage
+            .lock()
+            .unwrap()
+            .insert("test:loot".to_owned(), storage_nbt);
+
+        let params = LootContextParameters {
+            world: Some(&world),
+            this_entity: Some(player.as_ref()),
+            ..Default::default()
+        };
+        assert!(predicates::matches_entity_scores(
+            lodatium_util::loot_table::LootEntityTarget::This,
+            &[("pts".to_owned(), serde_json::json!({"min": 3, "max": 5}))],
+            &params,
+        ));
+        assert!(!predicates::matches_entity_scores(
+            lodatium_util::loot_table::LootEntityTarget::This,
+            &[("pts".to_owned(), serde_json::json!({"min": 6}))],
+            &params,
+        ));
+
+        let mut score_stack = ItemStack::new(1, &Item::EMERALD);
+        apply_item_modifier_json(
+            &mut score_stack,
+            &serde_json::json!({
+                "function": "minecraft:set_count",
+                "count": {"type": "minecraft:score", "target": {"type": "fixed", "name": "LootTester"}, "score": "pts"}
+            }),
+            &params,
+        )?;
+        assert_eq!(score_stack.item_count, 4);
+
+        let mut storage_stack = ItemStack::new(1, &Item::EMERALD);
+        apply_item_modifier_json(
+            &mut storage_stack,
+            &serde_json::json!({
+                "function": "minecraft:set_count",
+                "count": {"type": "minecraft:storage", "storage": "test:loot", "path": "n"}
+            }),
+            &params,
+        )?;
+        assert_eq!(storage_stack.item_count, 7);
+        Ok(())
     }
 }

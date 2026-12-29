@@ -279,6 +279,10 @@ pub enum DynamicLootCondition {
         value: LootNumberProvider,
         range: serde_json::Value,
     },
+    EntityScores {
+        entity: LootEntityTarget,
+        scores: Vec<(String, serde_json::Value)>,
+    },
     Reference(String),
 }
 
