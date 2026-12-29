@@ -1198,7 +1198,7 @@ mod tests {
             }
         }
 
-        let mut raid = Raid::new(1, BlockPos::new(0, 64, 0), Difficulty::Normal);
+        let mut raid = Raid::new(1, BlockPos::new(8, 64, 8), Difficulty::Normal);
         raid.raid_cooldown_ticks = 0;
         let mut notices = Vec::new();
         raid.tick(&world, &mut notices);

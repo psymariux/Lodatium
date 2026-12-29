@@ -164,6 +164,19 @@ async fn interrupted_join_transfer_releases_both_worlds_during_a_save()
         .loaded_chunks
         .insert(pos.chunk_position(), ChunkData::empty_sync(0, 0));
     let (player, _peer) = test_support::java_sound_recipient(&server, &source, "Transfer")?;
+    player.config.store(Arc::new(crate::net::PlayerConfig {
+        view_distance: std::num::NonZero::new(2).unwrap_or(std::num::NonZero::<u8>::MIN),
+        ..crate::net::PlayerConfig::default()
+    }));
+    let start_chunk = player.living_entity.entity.chunk_pos.load();
+    for cx in (start_chunk.x - 3)..=(start_chunk.x + 3) {
+        for cz in (start_chunk.y - 3)..=(start_chunk.y + 3) {
+            source
+                .level
+                .loaded_chunks
+                .insert(Vector2::new(cx, cz), ChunkData::empty_sync(cx, cz));
+        }
+    }
     let client = player.client.java().ok_or("expected Java client")?;
     client.spawn_pending.store(true, Ordering::Release);
     super::chunker::update_position(&player);
