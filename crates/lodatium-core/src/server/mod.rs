@@ -196,6 +196,8 @@ pub struct Server {
     pub(crate) debug_profiler: debug_profiler::DebugProfiler,
     /// The metrics recording session driven by `/perf`
     pub perf_profiler: perf_profiler::PerfProfiler,
+    /// The profiling session driven by `/jfr`
+    pub jfr_profiler: std::sync::Mutex<crate::command::commands::jfr::JfrProfiler>,
     /// Random unique Server ID used by Bedrock Edition
     pub server_guid: u64,
     /// Player idle timeout in minutes (0 = disabled)
@@ -459,6 +461,9 @@ impl Server {
             tick_count: AtomicI32::new(0),
             debug_profiler: debug_profiler::DebugProfiler::new(),
             perf_profiler: perf_profiler::PerfProfiler::default(),
+            jfr_profiler: std::sync::Mutex::new(
+                crate::command::commands::jfr::JfrProfiler::default(),
+            ),
             tasks: TaskTracker::new(),
             stop_token: crate::STOP_INTERRUPT.child_token(),
             admission_closed: std::sync::RwLock::new(false),

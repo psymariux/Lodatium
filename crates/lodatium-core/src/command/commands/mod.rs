@@ -40,6 +40,7 @@ mod gamerule;
 mod give;
 mod help;
 mod item;
+pub mod jfr;
 mod kick;
 mod kill;
 mod list;
@@ -95,6 +96,7 @@ mod title;
 mod tps;
 mod transfer;
 mod trigger;
+mod version;
 mod waypoint;
 mod weather;
 mod whitelist;
@@ -125,6 +127,7 @@ pub fn default_dispatcher(
     recipe::register(&mut dispatcher, registry);
     reload::register(&mut dispatcher, registry);
     help::register(&mut dispatcher, registry);
+    jfr::register(&mut dispatcher, registry);
     kill::register(&mut dispatcher, registry);
     op::register(&mut dispatcher, registry);
     perf::register(&mut dispatcher, registry);
@@ -138,6 +141,7 @@ pub fn default_dispatcher(
     saveoff::register(&mut dispatcher, registry);
     saveon::register(&mut dispatcher, registry);
     setidletimeout::register(&mut dispatcher, registry);
+    version::register(&mut dispatcher, registry);
     spreadplayers::register(&mut dispatcher, registry);
     stop::register(&mut dispatcher, registry);
     tag::register(&mut dispatcher, registry);
@@ -468,12 +472,14 @@ mod override_tests {
     }
 
     #[test]
-    fn version_is_an_alias_of_lodatium() {
+    fn version_is_a_standalone_command() {
         let manager = PermissionManager::new();
         let dispatcher = default_dispatcher(&manager, &CommandsConfig::default());
 
         assert!(dispatcher.has_command("version"));
-        assert_eq!(dispatcher.primary_command_name("version"), "lodatium");
+        assert_eq!(dispatcher.primary_command_name("version"), "version");
+        assert!(dispatcher.has_command("lodatium"));
+        assert_eq!(dispatcher.primary_command_name("lodatium"), "lodatium");
         assert!(!dispatcher.has_command("ver"));
     }
 }

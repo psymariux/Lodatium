@@ -120,10 +120,9 @@ pub fn register(dispatcher: &mut CommandDispatcher, registry: &PermissionRegistr
         PermissionDefault::Op(PermissionLvl::Zero),
     ));
 
-    dispatcher.register_with_aliases(
+    dispatcher.register(
         command("lodatium", DESCRIPTION)
             .requires(PERMISSION)
             .executes(Executor),
-        &["version"],
     );
 }
