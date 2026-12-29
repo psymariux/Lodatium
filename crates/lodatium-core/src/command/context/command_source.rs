@@ -383,7 +383,8 @@ impl CommandSource {
         let Some(server) = &self.server else {
             return;
         };
-        if server.level_info.load().game_rules.send_command_feedback {
+        let rules = server.level_info.load();
+        if rules.game_rules.send_command_feedback {
             let output_player = match &self.output {
                 CommandSender::Player(sender) => Some(sender),
                 _ => None,
@@ -395,6 +396,9 @@ impl CommandSource {
                     player.send_system_message(&text);
                 }
             }
+        }
+        if rules.game_rules.log_admin_commands && !matches!(self.output, CommandSender::Console) {
+            tracing::info!("{}", text.get_text());
         }
     }
 

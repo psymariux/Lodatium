@@ -165,9 +165,9 @@ impl World {
             }
         }
         let mut new_info = (**self.level_info.load()).clone();
-        match (new_info.game_rules.get_mut(rule), value) {
-            (GameRuleValue::Int(target), GameRuleValue::Int(val)) => *target = val,
-            (GameRuleValue::Bool(target), GameRuleValue::Bool(val)) => *target = val,
+        match (new_info.game_rules.get_mut(rule), &value) {
+            (GameRuleValue::Int(target), GameRuleValue::Int(val)) => *target = *val,
+            (GameRuleValue::Bool(target), GameRuleValue::Bool(val)) => *target = *val,
             _ => return false,
         }
         self.level_info.store(Arc::new(new_info));
@@ -178,6 +178,33 @@ impl World {
                 .unwrap_or_else(std::sync::PoisonError::into_inner)
                 .clone();
             level_time.send_time(self);
+        } else if let Some(server) = self.server.upgrade() {
+            match (rule, value) {
+                (GameRule::ReducedDebugInfo, GameRuleValue::Bool(enabled)) => {
+                    let status = if enabled {
+                        lodatium_data::entity::EntityStatus::ReducedDebugInfo as i8
+                    } else {
+                        lodatium_data::entity::EntityStatus::FullDebugInfo as i8
+                    };
+                    for player in server.get_all_players() {
+                        let packet = lodatium_protocol::java::client::play::CEntityStatus::new(
+                            player.entity_id(),
+                            status,
+                        );
+                        player.try_send_client_packet(&packet);
+                    }
+                }
+                (GameRule::ImmediateRespawn, GameRuleValue::Bool(enabled)) => {
+                    let packet = lodatium_protocol::java::client::play::CGameEvent::new(
+                        lodatium_protocol::java::client::play::GameEvent::EnabledRespawnScreen,
+                        if enabled { 1.0 } else { 0.0 },
+                    );
+                    for player in server.get_all_players() {
+                        player.try_send_client_packet(&packet);
+                    }
+                }
+                _ => {}
+            }
         }
         true
     }
@@ -214,5 +241,90 @@ impl World {
         level_data.game_rules.spawn_mobs
             && level_data.game_rules.spawn_monsters
             && level_data.difficulty != Difficulty::Peaceful
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use crate::entity::ai::test_support::{java_sound_recipient, read_java_packets_through_marker};
+    use crate::test_support::TestServer;
+    use lodatium_data::dimension::Dimension;
+    use lodatium_data::entity::EntityStatus;
+    use lodatium_data::game_rules::{GameRule, GameRuleValue};
+    use lodatium_protocol::MultiVersionJavaPacket;
+    use lodatium_protocol::java::client::play::{CEntityStatus, CGameEvent, CKeepAlive, GameEvent};
+    use lodatium_protocol::ser::NetworkReadExt;
+    use lodatium_util::version::JavaMinecraftVersion;
+
+    #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+    async fn gamerule_changes_notify_online_players() -> Result<(), Box<dyn std::error::Error>> {
+        let server = TestServer::new();
+        let world = server.get_world_from_dimension(&Dimension::OVERWORLD);
+        let (player, peer) = java_sound_recipient(&server, &world, "RuleTest")?;
+        let client = player.client.java().ok_or("missing java client")?;
+        let version = JavaMinecraftVersion::V_26_4;
+
+        assert!(world.set_game_rule_by(
+            &GameRule::ReducedDebugInfo,
+            GameRuleValue::Bool(true),
+            None
+        ));
+        assert!(world.set_game_rule_by(
+            &GameRule::ReducedDebugInfo,
+            GameRuleValue::Bool(false),
+            None
+        ));
+        assert!(world.set_game_rule_by(
+            &GameRule::ImmediateRespawn,
+            GameRuleValue::Bool(true),
+            None
+        ));
+        assert!(world.set_game_rule_by(
+            &GameRule::ImmediateRespawn,
+            GameRuleValue::Bool(false),
+            None
+        ));
+
+        client.try_enqueue_packet_data_unobserved(client.serialize_packet(&CKeepAlive::new(99))?);
+        let mut decoder = lodatium_protocol::java::packet_decoder::TCPNetworkDecoder::new(
+            tokio::io::BufReader::new(peer),
+        );
+        let packets = read_java_packets_through_marker(&mut decoder, version, 99).await?;
+
+        let statuses: Vec<i8> = packets
+            .iter()
+            .filter(|p| p.id == CEntityStatus::to_id(version))
+            .filter_map(|p| {
+                let mut r = p.payload.as_ref();
+                let _id = r.get_i32_be().ok()?;
+                r.get_i8().ok()
+            })
+            .collect();
+        assert_eq!(
+            statuses,
+            vec![
+                EntityStatus::ReducedDebugInfo as i8,
+                EntityStatus::FullDebugInfo as i8
+            ]
+        );
+
+        let events: Vec<(u8, u32)> = packets
+            .iter()
+            .filter(|p| p.id == CGameEvent::to_id(version))
+            .filter_map(|p| {
+                let mut r = p.payload.as_ref();
+                let event = r.get_u8().ok()?;
+                let value = r.get_f32_be().ok()?.to_bits();
+                Some((event, value))
+            })
+            .collect();
+        assert_eq!(
+            events,
+            vec![
+                (GameEvent::EnabledRespawnScreen as u8, 1.0f32.to_bits()),
+                (GameEvent::EnabledRespawnScreen as u8, 0.0f32.to_bits()),
+            ]
+        );
+        Ok(())
     }
 }
