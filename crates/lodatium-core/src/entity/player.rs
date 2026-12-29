@@ -2067,7 +2067,7 @@ impl Player {
     }
 
     pub fn update_chunk_tickets_for_gamemode(self: &Arc<Self>) {
-        crate::world::chunker::update_position(self);
+        crate::world::chunker::refresh_chunk_tickets(self);
     }
 
     pub fn change_world_chunks(
@@ -7853,13 +7853,6 @@ impl Player {
     }
 
     pub fn set_gamemode(self: &Arc<Self>, gamemode: GameMode) -> bool {
-        // We could send the same gamemode without any problems. But why waste bandwidth?
-        // assert_ne!(
-        //    self.gamemode.load(),
-        //    gamemode,
-        //    "Attempt to set the gamemode to the already current gamemode"
-        // );
-        // Why are we panicking if the gamemodes are the same? Vanilla just exits early.
         if self.gamemode.load() == gamemode {
             return false;
         }
@@ -7880,11 +7873,7 @@ impl Player {
 
         let gamemode = event.new_gamemode;
         self.gamemode.store(gamemode);
-        // TODO: Fix this when mojang fixes it
-        // This is intentional to keep the pure vanilla mojang experience
-        // self.previous_gamemode.store(self.previous_gamemode.load());
         {
-            // Use another scope so that we instantly unlock `abilities`.
             let mut abilities = self
                 .abilities
                 .lock()
@@ -7934,6 +7923,10 @@ impl Player {
             .entity
             .no_physics
             .store(gamemode == GameMode::Spectator, Ordering::Relaxed);
+        self.update_player_pose();
+        if (event.previous_gamemode == GameMode::Spectator) != (gamemode == GameMode::Spectator) {
+            self.update_chunk_tickets_for_gamemode();
+        }
         self.broadcast_player_info(
             PlayerInfoFlags::UPDATE_GAME_MODE,
             PlayerAction::UpdateGameMode((gamemode as i32).into()),
@@ -10877,6 +10870,7 @@ impl EntityBase for Player {
                 abilities.creative = true;
                 abilities.invulnerable = true;
             } else if gamemode == GameMode::Spectator {
+                abilities.flying = true;
                 abilities.allow_flying = true;
                 abilities.creative = false;
                 abilities.invulnerable = true;
