@@ -1,6 +1,6 @@
 use crate::block::{
     BlockBehaviour, CanPlaceAtArgs, GetStateForNeighborUpdateArgs, OnPlaceArgs,
-    OnScheduledTickArgs, PathComputationType, fire_block_fade,
+    OnScheduledTickArgs, PathComputationType, fire_block_fade, push_entities_up,
 };
 use lodatium_data::{
     Block, BlockDirection, BlockState, BlockStateId,
@@ -17,13 +17,12 @@ pub struct DirtPathBlock;
 
 impl BlockBehaviour for DirtPathBlock {
     fn on_scheduled_tick(&self, args: OnScheduledTickArgs<'_>) {
-        // TODO: push up entities
         if fire_block_fade(args.world, args.position) {
-            args.world.set_block_state(
-                args.position,
-                Block::DIRT.default_state.id,
-                BlockFlags::NOTIFY_ALL,
-            );
+            let old_state = args.world.get_block_state(args.position);
+            let new_state = Block::DIRT.default_state;
+            push_entities_up(args.world, old_state, new_state, args.position);
+            args.world
+                .set_block_state(args.position, new_state.id, BlockFlags::NOTIFY_ALL);
         }
     }
 

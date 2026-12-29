@@ -18,6 +18,7 @@ mod dispensers_and_droppers_extended;
 mod doors_and_gates;
 mod doors_trapdoors_gates_variants;
 mod entities_and_ai;
+mod farmland;
 mod fluids_and_sponge;
 mod fox;
 mod fungus;
@@ -111,6 +112,7 @@ pub fn ensure_builtin_test_functions_registered() {
         register_test_function("lodatium:allay_interaction", allay_interaction::test_allay_interaction);
         register_test_function("lodatium:armor_stand_dress_and_break", armor_stand::test_armor_stand_dress_and_break);
         register_test_function("lodatium:boat_picks_up_mobs", boat_pickup::test_boat_picks_up_mobs);
+        register_test_function("lodatium:farmland_and_dirt_path_push_entities_up", farmland::test_farmland_and_dirt_path_push_entities_up);
         register_test_function("lodatium:fox_eating_pickup_and_death_drop", fox::test_fox_eating_pickup_and_death_drop);
         register_test_function("lodatium:fox_berry_harvesting_and_bush_immunity", fox::test_fox_berry_harvesting_and_bush_immunity);
         register_test_function("lodatium:fox_trust_and_breeding_inheritance", fox::test_fox_trust_and_breeding_inheritance);

@@ -2,7 +2,7 @@ use std::sync::Arc;
 
 use crate::block::{
     BlockBehaviour, CanPlaceAtArgs, GetStateForNeighborUpdateArgs, OnLandedUponArgs, OnPlaceArgs,
-    OnScheduledTickArgs, PathComputationType, RandomTickArgs, fire_block_fade,
+    OnScheduledTickArgs, PathComputationType, RandomTickArgs, fire_block_fade, push_entities_up,
 };
 use crate::world::World;
 use lodatium_data::block_properties::FarmlandLikeProperties;
@@ -24,7 +24,6 @@ pub struct FarmlandBlock;
 
 impl BlockBehaviour for FarmlandBlock {
     fn on_scheduled_tick(&self, args: OnScheduledTickArgs<'_>) {
-        // TODO: push up entities
         if !can_place_at(args.world.as_ref(), args.position) {
             turn_to_dirt(args.world, args.position);
         }
@@ -111,7 +110,6 @@ impl BlockBehaviour for FarmlandBlock {
                 .get_block(&args.position.up())
                 .has_tag(&tag::Block::MINECRAFT_MAINTAINS_FARMLAND)
             {
-                //TODO push entities up
                 turn_to_dirt(args.world, args.position);
             }
         } else {
@@ -143,7 +141,10 @@ impl BlockBehaviour for FarmlandBlock {
 
 fn turn_to_dirt(world: &Arc<World>, pos: &BlockPos) {
     if fire_block_fade(world, pos) {
-        world.set_block_state(pos, Block::DIRT.default_state.id, BlockFlags::NOTIFY_ALL);
+        let old_state = world.get_block_state(pos);
+        let new_state = Block::DIRT.default_state;
+        push_entities_up(world, old_state, new_state, pos);
+        world.set_block_state(pos, new_state.id, BlockFlags::NOTIFY_ALL);
     }
 }
 

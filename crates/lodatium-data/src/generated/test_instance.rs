@@ -270,6 +270,9 @@ pub fn get_test_instance_json(path: &str) -> Option<&'static str> {
         "lodatium:falling_sand_lands" => Some(include_str!(
             "../../../../assets/tests/datapacks/lodatium-unit-test/data/lodatium/test_instance/falling_sand_lands.json"
         )),
+        "lodatium:farmland_and_dirt_path_push_entities_up" => Some(include_str!(
+            "../../../../assets/tests/datapacks/lodatium-unit-test/data/lodatium/test_instance/farmland_and_dirt_path_push_entities_up.json"
+        )),
         "lodatium:farmland_turns_to_dirt_under_solid_block" => Some(include_str!(
             "../../../../assets/tests/datapacks/lodatium-unit-test/data/lodatium/test_instance/farmland_turns_to_dirt_under_solid_block.json"
         )),
@@ -1147,6 +1150,7 @@ pub const fn all_test_instance_names() -> &'static [&'static str] {
         "lodatium:falling_concrete_powder_and_anvil_land",
         "lodatium:falling_gravel_and_red_sand_land",
         "lodatium:falling_sand_lands",
+        "lodatium:farmland_and_dirt_path_push_entities_up",
         "lodatium:farmland_turns_to_dirt_under_solid_block",
         "lodatium:fence_gate_in_wall_neighbor_update",
         "lodatium:fence_gate_wooden_variants_redstone",
