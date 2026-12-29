@@ -21,6 +21,10 @@ use crate::world::World;
 const DESCRIPTION: &str = "Spawns an entity at position.";
 const PERMISSION: &str = "minecraft:command.summon";
 
+const ERROR_FAILED: CommandErrorType<0> = CommandErrorType::new(
+    translation::java::COMMANDS_SUMMON_FAILED,
+    translation::bedrock::COMMANDS_SUMMON_FAILED,
+);
 const ERROR_FAILED_PEACEFUL: CommandErrorType<0> = CommandErrorType::new(
     translation::java::COMMANDS_SUMMON_FAILED_PEACEFUL,
     translation::bedrock::COMMANDS_SUMMON_FAILED,
@@ -93,8 +97,29 @@ impl CommandExecutor for SummonExecutor {
                 None,
             );
         }
-        for entity in entities {
-            world.spawn_entity(entity);
+        let Some((root, passengers)) = entities.split_first() else {
+            return Err(ERROR_FAILED.create_without_context());
+        };
+        if !world.spawn_entity(root.clone()) {
+            return Err(ERROR_FAILED.create_without_context());
+        }
+        let mut spawned_ids = vec![root.get_entity().entity_id];
+        for passenger in passengers {
+            let passenger_entity = passenger.get_entity();
+            let vehicle = passenger_entity.get_vehicle();
+            if let Some(ref v) = vehicle
+                && !spawned_ids.contains(&v.get_entity().entity_id)
+            {
+                v.get_entity()
+                    .remove_passenger_sync(passenger_entity.entity_id);
+                continue;
+            }
+            if world.spawn_entity(passenger.clone()) {
+                spawned_ids.push(passenger_entity.entity_id);
+            } else if let Some(v) = vehicle {
+                v.get_entity()
+                    .remove_passenger_sync(passenger_entity.entity_id);
+            }
         }
 
         context.source.send_feedback(
@@ -184,5 +209,126 @@ mod tests {
         let nbt =
             NbtCompoundArgumentType::get(&context, "nbt").expect("Should resolve NBT argument");
         assert_eq!(nbt.get_byte("NoAI"), Some(1));
+    }
+
+    struct CancelEntityType(String);
+
+    impl
+        crate::plugin::EventRwHandler<
+            crate::plugin::api::events::entity::entity_spawn::EntitySpawnEvent,
+        > for CancelEntityType
+    {
+        fn handle<'a>(
+            &'a self,
+            _server: &'a Arc<crate::server::Server>,
+            event: &'a mut crate::plugin::api::events::entity::entity_spawn::EntitySpawnEvent,
+        ) -> crate::plugin::BoxFuture<'a, ()> {
+            let blocked = event.entity_type == self.0;
+            Box::pin(async move {
+                if blocked {
+                    event.cancelled = true;
+                }
+            })
+        }
+    }
+
+    fn run_summon(
+        server: &Arc<crate::server::Server>,
+        world: &Arc<World>,
+        input: &str,
+    ) -> CommandExecutorResult {
+        use crate::command::CommandSender;
+        use lodatium_util::math::{vector2::Vector2, vector3::Vector3};
+
+        let mut dispatcher = CommandDispatcher::new();
+        let registry = PermissionRegistry::default();
+        register(&mut dispatcher, &registry);
+        let source = Arc::new(CommandSource::new(
+            CommandSender::Console,
+            world.clone(),
+            None,
+            Vector3::new(0.0, 64.0, 0.0),
+            Vector2::new(0.0, 0.0),
+            "test".to_string(),
+            TextComponent::text("test"),
+            server.clone(),
+        ));
+        let parsed = dispatcher.parse_input(input, &source);
+        assert!(
+            parsed.errors.is_empty(),
+            "parse errors: {:?}",
+            parsed.errors
+        );
+        let context = parsed.context.build(input);
+        SummonExecutor {
+            has_pos: true,
+            has_nbt: true,
+        }
+        .execute(&context)
+    }
+
+    #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+    async fn summon_fails_when_plugin_cancels_vehicle_and_detaches_cancelled_passenger()
+    -> Result<(), Box<dyn std::error::Error>> {
+        use crate::entity::ai::test_support;
+        use crate::plugin::api::events::EventPriority;
+        use lodatium_data::{dimension::Dimension, entity::EntityType};
+
+        let pig_type = EntityType::PIG.id.to_string();
+        let zombie_type = EntityType::ZOMBIE.id.to_string();
+
+        // Cancelling the vehicle returns Err and spawns neither vehicle nor passenger.
+        let folder = tempfile::tempdir()?;
+        let server = test_support::server(&folder).await?;
+        let world = server.get_world_from_dimension(&Dimension::OVERWORLD);
+        server.plugin_manager.register_blocking(
+            Arc::new(CancelEntityType(pig_type.clone())),
+            EventPriority::Normal,
+            None,
+        );
+        let result = run_summon(
+            &server,
+            &world,
+            r#"summon pig 0 64 0 {Passengers:[{id:"minecraft:zombie"}]}"#,
+        );
+        assert!(result.is_err());
+        assert!(world.entities.load().is_empty());
+        server.shutdown().await;
+
+        // Cancelling only the passenger still spawns the vehicle with no riders attached.
+        let folder = tempfile::tempdir()?;
+        let server = test_support::server(&folder).await?;
+        let world = server.get_world_from_dimension(&Dimension::OVERWORLD);
+        server.plugin_manager.register_blocking(
+            Arc::new(CancelEntityType(zombie_type)),
+            EventPriority::Normal,
+            None,
+        );
+        let result = run_summon(
+            &server,
+            &world,
+            r#"summon pig 0 64 0 {Passengers:[{id:"minecraft:zombie"}]}"#,
+        );
+        assert_eq!(result.ok(), Some(1));
+        let entities = world.entities.load();
+        assert_eq!(entities.len(), 1);
+        assert_eq!(entities[0].get_entity().entity_type.id, EntityType::PIG.id);
+        assert!(!entities[0].get_entity().has_passengers());
+        server.shutdown().await;
+
+        // Without cancellation, both vehicle and passenger spawn.
+        let folder = tempfile::tempdir()?;
+        let server = test_support::server(&folder).await?;
+        let world = server.get_world_from_dimension(&Dimension::OVERWORLD);
+        let result = run_summon(
+            &server,
+            &world,
+            r#"summon pig 0 64 0 {Passengers:[{id:"minecraft:zombie"}]}"#,
+        );
+        assert_eq!(result.ok(), Some(1));
+        let entities = world.entities.load();
+        assert_eq!(entities.len(), 2);
+        server.shutdown().await;
+        Ok(())
     }
 }
