@@ -20,7 +20,7 @@ mod predicates;
 
 pub use item_modifier::{
     apply_item_modifier_by_id, apply_item_modifier_json, resolve_slot_source_by_id,
-    resolve_slot_source_json,
+    resolve_slot_source_by_id_with_slots, resolve_slot_source_json, resolve_slot_source_with_slots,
 };
 
 #[derive(Default, Clone)]

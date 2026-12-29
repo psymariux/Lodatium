@@ -1072,7 +1072,7 @@ pub fn resolve_slot_source_by_id(
         return Err(format!("Unknown slot source '{slot_source_id}'"));
     };
     let mut visited = HashSet::new();
-    resolve_slot_source_inner(&value, candidates, params, &mut visited, 0)
+    resolve_slot_source_inner(&value, candidates, None, params, &mut visited, 0)
 }
 
 /// Evaluates an inline `slot_source` JSON definition against candidate `ItemStack`s.
@@ -1082,13 +1082,65 @@ pub fn resolve_slot_source_json(
     params: &LootContextParameters<'_>,
 ) -> Result<Vec<ItemStack>, String> {
     let mut visited = HashSet::new();
-    resolve_slot_source_inner(value, candidates, params, &mut visited, 0)
+    resolve_slot_source_inner(value, candidates, None, params, &mut visited, 0)
+}
+
+/// Resolves a named slot range into its candidate stacks.
+type SlotLookup<'a> = dyn Fn(&str) -> Vec<ItemStack> + 'a;
+
+/// Evaluates an inline `slot_source` JSON definition with a named slot range resolver.
+///
+/// When a `slot_range` node specifies `"slots"`, `slot_lookup` is called to obtain the
+/// stacks for that range; otherwise `candidates` is used.
+pub fn resolve_slot_source_with_slots(
+    value: &Value,
+    candidates: &[ItemStack],
+    slot_lookup: &SlotLookup<'_>,
+    params: &LootContextParameters<'_>,
+) -> Result<Vec<ItemStack>, String> {
+    let mut visited = HashSet::new();
+    resolve_slot_source_inner(
+        value,
+        candidates,
+        Some(slot_lookup),
+        params,
+        &mut visited,
+        0,
+    )
+}
+
+/// Evaluates a registered datapack `slot_source` by ID with a named slot range resolver.
+pub fn resolve_slot_source_by_id_with_slots(
+    slot_source_id: &str,
+    candidates: &[ItemStack],
+    slot_lookup: &SlotLookup<'_>,
+    params: &LootContextParameters<'_>,
+) -> Result<Vec<ItemStack>, String> {
+    let Some(world) = params.world else {
+        return Err("Slot source requires world context".to_owned());
+    };
+    let Some(server) = world.server.upgrade() else {
+        return Err("Server is not available".to_owned());
+    };
+    let Some(value) = server.datapack_manager.get_slot_source(slot_source_id) else {
+        return Err(format!("Unknown slot source '{slot_source_id}'"));
+    };
+    let mut visited = HashSet::new();
+    resolve_slot_source_inner(
+        &value,
+        candidates,
+        Some(slot_lookup),
+        params,
+        &mut visited,
+        0,
+    )
 }
 
 #[allow(clippy::too_many_lines)]
 fn resolve_slot_source_inner(
     value: &Value,
     candidates: &[ItemStack],
+    slot_lookup: Option<&SlotLookup<'_>>,
     params: &LootContextParameters<'_>,
     visited: &mut HashSet<String>,
     depth: usize,
@@ -1107,18 +1159,42 @@ fn resolve_slot_source_inner(
 
     match kind {
         "empty" => Ok(Vec::new()),
-        "slot_range" => Ok(candidates
-            .iter()
-            .filter(|s| !s.is_empty())
-            .cloned()
-            .collect()),
+        "slot_range" => {
+            if let Some(lookup) = slot_lookup
+                && let Some(slots_val) = obj.get("slots")
+            {
+                let mut out = Vec::new();
+                if let Some(name) = slots_val.as_str() {
+                    out.extend(lookup(name).into_iter().filter(|s| !s.is_empty()));
+                } else if let Some(arr) = slots_val.as_array() {
+                    for entry in arr {
+                        if let Some(name) = entry.as_str() {
+                            out.extend(lookup(name).into_iter().filter(|s| !s.is_empty()));
+                        }
+                    }
+                }
+                return Ok(out);
+            }
+            Ok(candidates
+                .iter()
+                .filter(|s| !s.is_empty())
+                .cloned()
+                .collect())
+        }
         "contents" => {
             let component = obj
                 .get("component")
                 .and_then(Value::as_str)
                 .map_or("container", |s| s.strip_prefix("minecraft:").unwrap_or(s));
             let base = if let Some(inner) = obj.get("slot_source") {
-                resolve_slot_source_inner(inner, candidates, params, visited, depth + 1)?
+                resolve_slot_source_inner(
+                    inner,
+                    candidates,
+                    slot_lookup,
+                    params,
+                    visited,
+                    depth + 1,
+                )?
             } else {
                 candidates.to_vec()
             };
@@ -1143,7 +1219,16 @@ fn resolve_slot_source_inner(
         "filtered" => {
             let base = obj
                 .get("slot_source")
-                .map(|s| resolve_slot_source_inner(s, candidates, params, visited, depth + 1))
+                .map(|s| {
+                    resolve_slot_source_inner(
+                        s,
+                        candidates,
+                        slot_lookup,
+                        params,
+                        visited,
+                        depth + 1,
+                    )
+                })
                 .transpose()?
                 .unwrap_or_else(|| candidates.to_vec());
             let Some(filter) = obj.get("item_filter") else {
@@ -1157,7 +1242,16 @@ fn resolve_slot_source_inner(
         "limit_slots" => {
             let base = obj
                 .get("slot_source")
-                .map(|s| resolve_slot_source_inner(s, candidates, params, visited, depth + 1))
+                .map(|s| {
+                    resolve_slot_source_inner(
+                        s,
+                        candidates,
+                        slot_lookup,
+                        params,
+                        visited,
+                        depth + 1,
+                    )
+                })
                 .transpose()?
                 .unwrap_or_else(|| candidates.to_vec());
             let limit = obj.get("limit").and_then(Value::as_u64).unwrap_or(0) as usize;
@@ -1170,6 +1264,7 @@ fn resolve_slot_source_inner(
                     out.extend(resolve_slot_source_inner(
                         term,
                         candidates,
+                        slot_lookup,
                         params,
                         visited,
                         depth + 1,
@@ -1198,7 +1293,14 @@ fn resolve_slot_source_inner(
             let res = target.map_or_else(
                 || Err(format!("Unknown referenced slot source '{full_id}'")),
                 |ref_val| {
-                    resolve_slot_source_inner(&ref_val, candidates, params, visited, depth + 1)
+                    resolve_slot_source_inner(
+                        &ref_val,
+                        candidates,
+                        slot_lookup,
+                        params,
+                        visited,
+                        depth + 1,
+                    )
                 },
             );
             visited.remove(&full_id);
