@@ -972,3 +972,35 @@ pub(super) fn matches_value(
     };
     float_matches(f64::from(num), range)
 }
+
+pub(super) fn matches_entity_scores(
+    target: LootEntityTarget,
+    scores: &[(String, Value)],
+    params: &LootContextParameters<'_>,
+) -> bool {
+    let Some(world) = params.world else {
+        return false;
+    };
+    let entity = match target {
+        LootEntityTarget::This => params.this_entity,
+        LootEntityTarget::Attacker => params.killer_entity,
+        LootEntityTarget::DirectAttacker => params.direct_killer_entity,
+    };
+    let Some(entity) = entity else {
+        return false;
+    };
+    let holder = entity.get_player().map_or_else(
+        || entity.get_entity().entity_uuid.to_string(),
+        |p| p.gameprofile.name.clone(),
+    );
+    let board = world
+        .scoreboard
+        .lock()
+        .unwrap_or_else(std::sync::PoisonError::into_inner);
+    scores.iter().all(|(objective, range)| {
+        let Some(score) = board.get_score_value(&holder, objective) else {
+            return false;
+        };
+        integer_matches(score, range)
+    })
+}

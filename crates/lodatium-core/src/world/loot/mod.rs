@@ -270,6 +270,9 @@ fn check_dynamic_condition(
         DynamicLootCondition::ValueCheck { value, range } => {
             predicates::matches_value(*value, range, params, rng)
         }
+        DynamicLootCondition::EntityScores { entity, scores } => {
+            predicates::matches_entity_scores(*entity, scores, params)
+        }
         DynamicLootCondition::Reference(name) => evaluate_predicate(name, params),
     }
 }
