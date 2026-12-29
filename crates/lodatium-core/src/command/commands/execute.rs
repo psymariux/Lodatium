@@ -23,10 +23,13 @@ use crate::command::argument_types::coordinates::block_pos::BlockPosArgumentType
 use crate::command::argument_types::coordinates::rotation::RotationArgumentType;
 use crate::command::argument_types::coordinates::swizzle::SwizzleArgumentType;
 use crate::command::argument_types::coordinates::vec3::Vec3ArgumentType;
+use crate::command::argument_types::core::double::DoubleArgumentType;
 use crate::command::argument_types::core::string::StringArgumentType;
 use crate::command::argument_types::entity::EntityArgumentType;
 use crate::command::argument_types::entity_anchor::{EntityAnchorArgumentType, EntityAnchorExt};
+use crate::command::argument_types::function::FunctionArgumentType;
 use crate::command::argument_types::identifier::IdentifierArgumentType;
+use crate::command::argument_types::item_predicate::ItemPredicateArgumentType;
 use crate::command::argument_types::nbt_path::{NbtPath, NbtPathArgumentType};
 use crate::command::argument_types::objective::{ObjectiveArgumentType, read_only_score_error};
 use crate::command::argument_types::range::{FloatRangeArgumentType, IntRangeArgumentType};
@@ -36,6 +39,7 @@ use crate::command::argument_types::resource_key::{
 };
 use crate::command::argument_types::resource_or_tag::{ResourceOrTag, ResourceOrTagArgument};
 use crate::command::argument_types::score_holder::{ResolvedScoreHolder, ScoreHolderArgumentType};
+use crate::command::argument_types::slot::SlotsArgumentType;
 use crate::command::commands::data::{
     BlockDataAccessor, DataAccessor, EntityDataAccessor, StorageDataAccessor,
 };
@@ -563,6 +567,369 @@ fn score_store(store_result: bool) -> LiteralArgumentBuilder {
             RedirectModifier::Custom(Arc::new(move |context| store_score(context, store_result))),
         ),
     ))
+}
+
+#[derive(Clone, Copy)]
+enum NbtStoreType {
+    Byte,
+    Short,
+    Int,
+    Long,
+    Float,
+    Double,
+}
+
+impl NbtStoreType {
+    fn to_tag(self, value: i32, scale: f64) -> NbtTag {
+        let scaled = f64::from(value) * scale;
+        match self {
+            Self::Byte => NbtTag::Byte(scaled as i8),
+            Self::Short => NbtTag::Short(scaled as i16),
+            Self::Int => NbtTag::Int(scaled as i32),
+            Self::Long => NbtTag::Long(scaled as i64),
+            Self::Float => NbtTag::Float(scaled as f32),
+            Self::Double => NbtTag::Double(scaled),
+        }
+    }
+}
+
+#[derive(Clone, Copy)]
+enum StoreTargetKind {
+    Storage,
+    Block,
+    Entity,
+}
+
+struct StoreBossbar {
+    server: Arc<crate::server::Server>,
+    id: String,
+    store_max: bool,
+    store_result: bool,
+}
+
+impl ReturnValueCallable for StoreBossbar {
+    fn call(&self, result: ReturnValue) -> Result<(), CommandSyntaxError> {
+        let value = stored_amount(result, self.store_result);
+        let mut bossbars = self
+            .server
+            .bossbars
+            .lock()
+            .unwrap_or_else(std::sync::PoisonError::into_inner);
+        let _ = if self.store_max {
+            bossbars.update_max(&self.server, self.id.clone(), value)
+        } else {
+            bossbars.update_value(&self.server, self.id.clone(), value)
+        };
+        Ok(())
+    }
+}
+
+struct StoreNbt {
+    accessor: Arc<dyn DataAccessor>,
+    path: NbtPath,
+    store_type: NbtStoreType,
+    scale: f64,
+    store_result: bool,
+}
+
+impl ReturnValueCallable for StoreNbt {
+    fn call(&self, result: ReturnValue) -> Result<(), CommandSyntaxError> {
+        let value = stored_amount(result, self.store_result);
+        let tag = self.store_type.to_tag(value, self.scale);
+        let Ok(nbt) = self.accessor.get_data() else {
+            return Ok(());
+        };
+        let mut root = NbtTag::Compound(nbt);
+        if self.path.set(&mut root, tag).is_ok()
+            && let NbtTag::Compound(updated) = root
+        {
+            let _ = self.accessor.set_data(&updated);
+        }
+        Ok(())
+    }
+}
+
+fn store_bossbar(
+    context: &CommandContext,
+    store_max: bool,
+    store_result: bool,
+) -> RedirectModifierResult {
+    let id = IdentifierArgumentType::get(context, "id")?.to_string();
+    let server = context.server().clone();
+    let callback: ReturnValueCallback = Arc::new(StoreBossbar {
+        server,
+        id,
+        store_max,
+        store_result,
+    });
+    let source = context
+        .source
+        .as_ref()
+        .clone()
+        .merge_command_result_taker(&ResultValueTaker(vec![callback]));
+    Ok(vec![Arc::new(source)])
+}
+
+fn store_nbt(
+    context: &CommandContext,
+    kind: StoreTargetKind,
+    store_type: NbtStoreType,
+    store_result: bool,
+) -> RedirectModifierResult {
+    let path = NbtPathArgumentType::get(context, "path")?.clone();
+    let scale = DoubleArgumentType::get(context, "scale")?;
+    let accessor: Arc<dyn DataAccessor> = match kind {
+        StoreTargetKind::Storage => {
+            let id = IdentifierArgumentType::get(context, "target")?.to_string();
+            Arc::new(StorageDataAccessor::new(id, context.server().clone()))
+        }
+        StoreTargetKind::Block => {
+            let pos = BlockPosArgumentType::get_loaded_block_pos(context, "targetPos")?;
+            let world = context.source.world().clone();
+            Arc::new(BlockDataAccessor::new(pos, world)?)
+        }
+        StoreTargetKind::Entity => {
+            let entity = EntityArgumentType::get_entity(context, "target")?;
+            Arc::new(EntityDataAccessor::new(entity))
+        }
+    };
+    let callback: ReturnValueCallback = Arc::new(StoreNbt {
+        accessor,
+        path,
+        store_type,
+        scale,
+        store_result,
+    });
+    let source = context
+        .source
+        .as_ref()
+        .clone()
+        .merge_command_result_taker(&ResultValueTaker(vec![callback]));
+    Ok(vec![Arc::new(source)])
+}
+
+fn bossbar_store(store_result: bool) -> LiteralArgumentBuilder {
+    literal("bossbar").then(
+        argument("id", IdentifierArgumentType)
+            .then(literal("value").redirect_with_modifier(
+                Redirection::Root,
+                RedirectModifier::Custom(Arc::new(move |context| {
+                    store_bossbar(context, false, store_result)
+                })),
+            ))
+            .then(literal("max").redirect_with_modifier(
+                Redirection::Root,
+                RedirectModifier::Custom(Arc::new(move |context| {
+                    store_bossbar(context, true, store_result)
+                })),
+            )),
+    )
+}
+
+fn nbt_store_branch(
+    root: LiteralArgumentBuilder,
+    target_arg: RequiredArgumentBuilder,
+    kind: StoreTargetKind,
+    store_result: bool,
+) -> LiteralArgumentBuilder {
+    let mut path_arg = argument("path", NbtPathArgumentType);
+    for (name, store_type) in [
+        ("byte", NbtStoreType::Byte),
+        ("short", NbtStoreType::Short),
+        ("int", NbtStoreType::Int),
+        ("long", NbtStoreType::Long),
+        ("float", NbtStoreType::Float),
+        ("double", NbtStoreType::Double),
+    ] {
+        path_arg = path_arg.then(literal(name).then(
+            argument("scale", DoubleArgumentType::any()).redirect_with_modifier(
+                Redirection::Root,
+                RedirectModifier::Custom(Arc::new(move |context| {
+                    store_nbt(context, kind, store_type, store_result)
+                })),
+            ),
+        ));
+    }
+    root.then(target_arg.then(path_arg))
+}
+
+fn store_subcommands(mode: &'static str, store_result: bool) -> LiteralArgumentBuilder {
+    literal(mode)
+        .then(score_store(store_result))
+        .then(bossbar_store(store_result))
+        .then(nbt_store_branch(
+            literal("storage"),
+            argument("target", IdentifierArgumentType),
+            StoreTargetKind::Storage,
+            store_result,
+        ))
+        .then(nbt_store_branch(
+            literal("block"),
+            argument("targetPos", BlockPosArgumentType),
+            StoreTargetKind::Block,
+            store_result,
+        ))
+        .then(nbt_store_branch(
+            literal("entity"),
+            argument("target", EntityArgumentType::Entity),
+            StoreTargetKind::Entity,
+            store_result,
+        ))
+}
+
+fn check_function_condition(
+    context: &CommandContext,
+    expected: bool,
+) -> Result<bool, CommandSyntaxError> {
+    let name = FunctionArgumentType::get(context, "name")?;
+    let server = context.server();
+    let result = server
+        .datapack_manager
+        .execute_function_with_args(server, &context.source, name, None)
+        .map_err(|err| crate::command::commands::function::map_function_run_error(name, err))?;
+    let passed = matches!(result.return_value, Some(ReturnValue::Success(v)) if v != 0);
+    Ok(passed == expected)
+}
+
+fn execute_if_function_modifier(context: &CommandContext) -> RedirectModifierResult {
+    if check_function_condition(context, true)? {
+        Ok(vec![context.source.clone()])
+    } else {
+        Ok(vec![])
+    }
+}
+
+fn execute_unless_function_modifier(context: &CommandContext) -> RedirectModifierResult {
+    if check_function_condition(context, false)? {
+        Ok(vec![context.source.clone()])
+    } else {
+        Ok(vec![])
+    }
+}
+
+fn count_matching_items_block(context: &CommandContext) -> Result<Option<i32>, CommandSyntaxError> {
+    let pos = BlockPosArgumentType::get_loaded_block_pos(context, "source")?;
+    let slots = SlotsArgumentType::get(context, "slots")?;
+    let predicate = ItemPredicateArgumentType::get(context, "item_modifier")?;
+    let world = context.world();
+    let Some(block_entity) = world.get_block_entity(&pos) else {
+        return Ok(None);
+    };
+    let Some(inventory) = block_entity.get_inventory() else {
+        return Ok(None);
+    };
+    let mut count = 0i32;
+    for &slot in slots {
+        if slot < inventory.size() {
+            let stack = inventory.get_stack(slot);
+            if !stack.is_empty() && predicate.test(&stack) {
+                count += 1;
+            }
+        }
+    }
+    Ok((count > 0).then_some(count))
+}
+
+fn count_matching_items_entity(
+    context: &CommandContext,
+) -> Result<Option<i32>, CommandSyntaxError> {
+    let entities = EntityArgumentType::get_optional_entities(context, "source")?;
+    let slots = SlotsArgumentType::get(context, "slots")?;
+    let predicate = ItemPredicateArgumentType::get(context, "item_modifier")?;
+    let mut count = 0i32;
+    for entity in &entities {
+        for &slot in slots {
+            if let Some(stack) = crate::command::commands::item::read_entity_slot(entity, slot)
+                && !stack.is_empty()
+                && predicate.test(&stack)
+            {
+                count += 1;
+            }
+        }
+    }
+    Ok((count > 0).then_some(count))
+}
+
+fn execute_if_items_block_modifier(context: &CommandContext) -> RedirectModifierResult {
+    Ok(if count_matching_items_block(context)?.is_some() {
+        vec![context.source.clone()]
+    } else {
+        vec![]
+    })
+}
+
+fn execute_unless_items_block_modifier(context: &CommandContext) -> RedirectModifierResult {
+    Ok(if count_matching_items_block(context)?.is_none() {
+        vec![context.source.clone()]
+    } else {
+        vec![]
+    })
+}
+
+fn execute_if_items_entity_modifier(context: &CommandContext) -> RedirectModifierResult {
+    Ok(if count_matching_items_entity(context)?.is_some() {
+        vec![context.source.clone()]
+    } else {
+        vec![]
+    })
+}
+
+fn execute_unless_items_entity_modifier(context: &CommandContext) -> RedirectModifierResult {
+    Ok(if count_matching_items_entity(context)?.is_none() {
+        vec![context.source.clone()]
+    } else {
+        vec![]
+    })
+}
+
+fn items_conditional_branch(expected: bool) -> LiteralArgumentBuilder {
+    type ModifierFn = fn(&CommandContext) -> RedirectModifierResult;
+    let (block_mod, entity_mod): (ModifierFn, ModifierFn) = if expected {
+        (
+            execute_if_items_block_modifier,
+            execute_if_items_entity_modifier,
+        )
+    } else {
+        (
+            execute_unless_items_block_modifier,
+            execute_unless_items_entity_modifier,
+        )
+    };
+    literal("items")
+        .then(
+            literal("block").then(
+                argument("source", BlockPosArgumentType).then(
+                    argument("slots", SlotsArgumentType).then(
+                        argument("item_modifier", ItemPredicateArgumentType)
+                            .fork(
+                                Redirection::Root,
+                                RedirectModifier::Custom(Arc::new(block_mod)),
+                            )
+                            .executes(NumericConditionalExecutor {
+                                expected,
+                                count: count_matching_items_block,
+                            }),
+                    ),
+                ),
+            ),
+        )
+        .then(
+            literal("entity").then(
+                argument("source", EntityArgumentType::Entities).then(
+                    argument("slots", SlotsArgumentType).then(
+                        argument("item_modifier", ItemPredicateArgumentType)
+                            .fork(
+                                Redirection::Root,
+                                RedirectModifier::Custom(Arc::new(entity_mod)),
+                            )
+                            .executes(NumericConditionalExecutor {
+                                expected,
+                                count: count_matching_items_entity,
+                            }),
+                    ),
+                ),
+            ),
+        )
 }
 
 struct ConditionalExecutor(fn(&CommandContext) -> RedirectModifierResult);
@@ -1661,7 +2028,18 @@ pub fn register(dispatcher: &mut CommandDispatcher, registry: &PermissionRegistr
                                 .executes(ConditionalExecutor(execute_if_stopwatch_modifier)),
                         ),
                     ),
-                ),
+                )
+                .then(
+                    literal("function").then(
+                        argument("name", FunctionArgumentType)
+                            .fork(
+                                Redirection::Root,
+                                RedirectModifier::Custom(Arc::new(execute_if_function_modifier)),
+                            )
+                            .executes(ConditionalExecutor(execute_if_function_modifier)),
+                    ),
+                )
+                .then(items_conditional_branch(true)),
         )
         .then(
             literal("unless")
@@ -1897,12 +2275,25 @@ pub fn register(dispatcher: &mut CommandDispatcher, registry: &PermissionRegistr
                                 .executes(ConditionalExecutor(execute_unless_stopwatch_modifier)),
                         ),
                     ),
-                ),
+                )
+                .then(
+                    literal("function").then(
+                        argument("name", FunctionArgumentType)
+                            .fork(
+                                Redirection::Root,
+                                RedirectModifier::Custom(Arc::new(
+                                    execute_unless_function_modifier,
+                                )),
+                            )
+                            .executes(ConditionalExecutor(execute_unless_function_modifier)),
+                    ),
+                )
+                .then(items_conditional_branch(false)),
         )
         .then(
             literal("store")
-                .then(literal("result").then(score_store(true)))
-                .then(literal("success").then(score_store(false))),
+                .then(store_subcommands("result", true))
+                .then(store_subcommands("success", false)),
         );
 
     let execute_node_id = dispatcher.register(builder);
@@ -2209,5 +2600,134 @@ mod tests {
                 assert!(!result.errors.is_empty(), "{input}");
             }
         }
+    }
+
+    #[tokio::test]
+    async fn execute_store_targets_and_items_and_function_conditionals_work()
+    -> Result<(), Box<dyn std::error::Error>> {
+        use crate::block::entities::BlockEntity;
+        use crate::command::CommandSender;
+        use crate::entity::ai::test_support;
+        use lodatium_data::{dimension::Dimension, item::Item, item_stack::ItemStack};
+        use lodatium_inventory::Inventory;
+
+        let folder = tempfile::tempdir()?;
+        let server = test_support::server(&folder).await?;
+        let world = server.get_world_from_dimension(&Dimension::OVERWORLD);
+        let (player, _peer) = test_support::java_sound_recipient(&server, &world, "ExecTester")?;
+        player
+            .inventory()
+            .set_stack(0, ItemStack::new(3, &Item::DIAMOND));
+        let source = CommandSender::Console.into_source(&server);
+        let dispatcher = server.command_dispatcher.load();
+
+        // Storage store result/success with scale.
+        dispatcher.handle_command(
+            &source,
+            "execute store result storage test:out val int 2 run return 7",
+        );
+        dispatcher.handle_command(
+            &source,
+            "execute store success storage test:out ok byte 1 run return 7",
+        );
+        dispatcher.handle_command(
+            &source,
+            "execute store result storage test:out half double 0.5 run return 5",
+        );
+        let store = server.command_storage.lock().unwrap();
+        let nbt = store.get("test:out").expect("test:out storage");
+        assert_eq!(nbt.get_int("val"), Some(14));
+        assert_eq!(nbt.get_byte("ok"), Some(1));
+        assert_eq!(nbt.get_double("half"), Some(2.5));
+        drop(store);
+
+        // Bossbar store value/max.
+        dispatcher.handle_command(&source, r#"bossbar add test:bar "Bar""#);
+        dispatcher.handle_command(
+            &source,
+            "execute store result bossbar test:bar max run return 200",
+        );
+        dispatcher.handle_command(
+            &source,
+            "execute store result bossbar test:bar value run return 75",
+        );
+        let bars = server.bossbars.lock().unwrap();
+        let bar = bars.get_bossbar("test:bar").expect("test:bar");
+        assert_eq!(bar.max, 200);
+        assert_eq!(bar.value, 75);
+        drop(bars);
+
+        // Items entity conditional.
+        assert_eq!(
+            dispatcher
+                .execute_input(
+                    "execute if items entity ExecTester hotbar.0 minecraft:diamond",
+                    &source,
+                )
+                .map_err(|e| format!("{e:?}"))?,
+            1
+        );
+        assert!(
+            dispatcher
+                .execute_input(
+                    "execute if items entity ExecTester hotbar.0 minecraft:dirt",
+                    &source,
+                )
+                .is_err()
+        );
+        assert_eq!(
+            dispatcher
+                .execute_input(
+                    "execute unless items entity ExecTester hotbar.0 minecraft:dirt",
+                    &source,
+                )
+                .map_err(|e| format!("{e:?}"))?,
+            1
+        );
+
+        // Verify block store/items on a chest block entity.
+        let pos = lodatium_util::math::position::BlockPos::new(0, 64, 0);
+        let chunk_pos = pos.chunk_position();
+        world.level.loaded_chunks.insert(
+            chunk_pos,
+            lodatium_world::chunk::ChunkData::empty_sync(chunk_pos.x, chunk_pos.y),
+        );
+        world.set_block_state(
+            &pos,
+            lodatium_data::Block::CHEST.default_state.id,
+            lodatium_world::world::BlockFlags::empty(),
+        );
+        let be = std::sync::Arc::new(crate::block::entities::chest::ChestBlockEntity::new(pos));
+        if let Some(inv) = std::sync::Arc::clone(&be).get_inventory() {
+            inv.set_stack(0, ItemStack::new(2, &Item::IRON_INGOT));
+        }
+        world.add_block_entity(be);
+        assert_eq!(
+            dispatcher
+                .execute_input(
+                    "execute if items block 0 64 0 container.0 minecraft:iron_ingot",
+                    &source,
+                )
+                .map_err(|e| format!("{e:?}"))?,
+            1
+        );
+        assert!(
+            dispatcher
+                .execute_input(
+                    "execute if items block 0 64 0 container.0 minecraft:gold_ingot",
+                    &source,
+                )
+                .is_err()
+        );
+        dispatcher.handle_command(
+            &source,
+            "execute store result block 0 64 0 custom_val int 1 run return 9",
+        );
+        assert!(
+            dispatcher
+                .execute_input("execute if function test:missing", &source)
+                .is_err()
+        );
+        Ok(())
     }
 }

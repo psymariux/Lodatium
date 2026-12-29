@@ -43,6 +43,51 @@ const ERROR_NO_SUCH_SLOT: CommandErrorType<1> = CommandErrorType::new(
 const ERROR_UNKNOWN_MODIFIER: LiteralCommandErrorType =
     LiteralCommandErrorType::new("Unknown or invalid item modifier");
 
+/// Reads the item currently occupying a Mojang slot index on an entity or player.
+pub fn read_entity_slot(
+    target: &std::sync::Arc<dyn crate::entity::EntityBase>,
+    mojang_slot: usize,
+) -> Option<lodatium_data::item_stack::ItemStack> {
+    if let Some(player) = target.get_player() {
+        if (200..=226).contains(&mojang_slot) {
+            let ender_slot = mojang_slot - 200;
+            return (ender_slot < player.ender_chest_inventory.size())
+                .then(|| player.ender_chest_inventory.get_stack(ender_slot));
+        }
+        let inventory = player.inventory();
+        let mapped_slot = match mojang_slot {
+            98 => Some(inventory.get_selected_slot() as usize),
+            99 => Some(40),
+            100 => Some(36),
+            101 => Some(37),
+            102 => Some(38),
+            103 => Some(39),
+            0..=35 => Some(mojang_slot),
+            _ => None,
+        };
+        return mapped_slot.map(|slot| inventory.get_stack(slot));
+    }
+    let living = target.get_living_entity()?;
+    let eq_slot = match mojang_slot {
+        98 => Some(EquipmentSlot::MAIN_HAND),
+        99 => Some(EquipmentSlot::OFF_HAND),
+        100 => Some(EquipmentSlot::FEET),
+        101 => Some(EquipmentSlot::LEGS),
+        102 => Some(EquipmentSlot::CHEST),
+        103 => Some(EquipmentSlot::HEAD),
+        105 => Some(EquipmentSlot::BODY),
+        106 => Some(EquipmentSlot::SADDLE),
+        _ => None,
+    }?;
+    Some(
+        living
+            .entity_equipment
+            .lock()
+            .unwrap_or_else(std::sync::PoisonError::into_inner)
+            .get(&eq_slot),
+    )
+}
+
 struct ItemModifierSuggestionProvider;
 
 impl SuggestionProvider for ItemModifierSuggestionProvider {
