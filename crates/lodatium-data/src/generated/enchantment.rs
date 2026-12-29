@@ -3796,6 +3796,11 @@ impl Enchantment {
         },
     };
     pub fn from_name(name: &str) -> Option<&'static Self> {
+        if crate::registry_runtime::is_active()
+            && let Some(runtime) = crate::registry_runtime::enchantment_by_name(name)
+        {
+            return Some(runtime);
+        }
         match name {
             "minecraft:aqua_affinity" | "aqua_affinity" => Some(&Self::AQUA_AFFINITY),
             "minecraft:bane_of_arthropods" | "bane_of_arthropods" => {
@@ -3848,6 +3853,11 @@ impl Enchantment {
         }
     }
     pub fn from_id(id: u8) -> Option<&'static Self> {
+        if crate::registry_runtime::is_active()
+            && let Some(runtime) = crate::registry_runtime::enchantment_by_id(id)
+        {
+            return Some(runtime);
+        }
         match id {
             0u8 => Some(&Self::AQUA_AFFINITY),
             1u8 => Some(&Self::BANE_OF_ARTHROPODS),

@@ -13,6 +13,7 @@ pub mod pack_meta;
 pub mod pack_resources;
 pub mod predicate_loader;
 pub mod recipe_loader;
+pub mod runtime_registries;
 pub mod slot_source_loader;
 pub mod structure_loader;
 pub mod tag_loader;
@@ -685,8 +686,12 @@ impl DatapackManager {
             environment_registry,
         });
 
-        // Atomic publication across runtime tags, recipes, worldgen, and datapack snapshot.
+        // Atomic publication across runtime tags, runtime registries, recipes, worldgen, and datapack snapshot.
         lodatium_data::tag_runtime::set_runtime_tags(publish_snapshot);
+        match runtime_registries::build_runtime_registry_snapshot(&self.dynamic_registry_manager) {
+            Some(snapshot) => lodatium_data::registry_runtime::publish(snapshot),
+            None => lodatium_data::registry_runtime::clear(),
+        }
         if !strict_validation {
             let worldgen_snapshot = build_worldgen_snapshot_from_packs(
                 &new_snapshot.loaded_packs,
@@ -6332,5 +6337,233 @@ mod tests {
         );
 
         server.shutdown().await;
+    }
+
+    fn write_dyn_reg_test_datapack(root: &std::path::Path) {
+        let pack = root.join("datapacks/dyn_reg_test");
+        let ns = pack.join("data/dyn_reg_test");
+        for sub in [
+            "jukebox_song",
+            "instrument",
+            "painting_variant",
+            "trim_material",
+            "trim_pattern",
+            "banner_pattern",
+            "enchantment",
+        ] {
+            std::fs::create_dir_all(ns.join(sub)).unwrap();
+        }
+        std::fs::write(
+            pack.join("pack.mcmeta"),
+            r#"{"pack":{"pack_format":61,"description":"dynamic registries test"}}"#,
+        )
+        .unwrap();
+        std::fs::write(
+            ns.join("jukebox_song/custom_song.json"),
+            r#"{"comparator_output":11,"description":{"text":"Custom"},"length_in_seconds":15.0,"sound_event":"dyn_reg_test:music.custom"}"#,
+        )
+        .unwrap();
+        std::fs::write(
+            ns.join("instrument/custom_horn.json"),
+            r#"{"description":{"text":"Horn"},"range":128.0,"sound_event":"dyn_reg_test:horn.custom","use_duration":4.0}"#,
+        )
+        .unwrap();
+        std::fs::write(
+            ns.join("painting_variant/custom_mural.json"),
+            r#"{"asset_id":"dyn_reg_test:custom_mural","width":3,"height":2}"#,
+        )
+        .unwrap();
+        std::fs::write(
+            ns.join("trim_material/custom_mat.json"),
+            r#"{"asset_name":"custom_mat","description":{"text":"Custom Mat"}}"#,
+        )
+        .unwrap();
+        std::fs::write(
+            ns.join("trim_pattern/custom_pat.json"),
+            r#"{"asset_id":"dyn_reg_test:custom_pat","description":{"text":"Custom Pat"}}"#,
+        )
+        .unwrap();
+        std::fs::write(
+            ns.join("banner_pattern/custom_banner.json"),
+            r#"{"asset_id":"dyn_reg_test:custom_banner","translation_key":"block.dyn_reg_test.banner.custom"}"#,
+        )
+        .unwrap();
+        std::fs::write(
+            ns.join("enchantment/custom_strike.json"),
+            r##"{"description":{"text":"Custom Strike"},"supported_items":"#minecraft:enchantable/sharp_weapon","weight":1,"max_level":3,"min_cost":{"base":1,"per_level_above_first":1},"max_cost":{"base":10,"per_level_above_first":1},"anvil_cost":1,"slots":["mainhand"],"effects":{"minecraft:damage":[{"effect":{"type":"minecraft:add","value":{"type":"minecraft:linear","base":2.0,"per_level_above_first":1.5}}}]}}"##,
+        )
+        .unwrap();
+    }
+
+    fn assert_dyn_reg_codecs_and_banner(
+        player: &std::sync::Arc<crate::entity::player::Player>,
+        sword_ench: &lodatium_data::data_component_impl::EnchantmentsImpl,
+    ) {
+        use lodatium_data::data_component::DataComponent;
+        use lodatium_data::data_component_impl::{
+            BannerPatternHolder, BannerPatternsImpl, EnchantmentsImpl, PaintingVariantImpl,
+            ProvidesTrimMaterialImpl, TrimImpl,
+        };
+        use lodatium_data::item::Item;
+        use lodatium_data::item_stack::ItemStack;
+        use lodatium_inventory::Inventory;
+        use lodatium_inventory::loom_screen_handler::LoomScreenHandler;
+        use lodatium_nbt::tag::NbtTag;
+        use lodatium_protocol::codec::data_component as dc_codec;
+        use std::borrow::Cow;
+
+        let pv = PaintingVariantImpl {
+            value: Cow::Borrowed("dyn_reg_test:custom_mural"),
+        };
+        let mut buf = Vec::new();
+        dc_codec::serialize(DataComponent::PaintingVariant, &pv, &mut buf).unwrap();
+        let decoded_pv =
+            dc_codec::deserialize(DataComponent::PaintingVariant, &mut buf.as_slice()).unwrap();
+        assert_eq!(
+            decoded_pv
+                .as_any()
+                .downcast_ref::<PaintingVariantImpl>()
+                .unwrap()
+                .value,
+            "dyn_reg_test:custom_mural"
+        );
+
+        let trim = TrimImpl {
+            material: NbtTag::String("dyn_reg_test:custom_mat".into()),
+            pattern: NbtTag::String("dyn_reg_test:custom_pat".into()),
+        };
+        let mut buf = Vec::new();
+        dc_codec::serialize(DataComponent::Trim, &trim, &mut buf).unwrap();
+        let decoded_trim = dc_codec::deserialize(DataComponent::Trim, &mut buf.as_slice()).unwrap();
+        assert_eq!(
+            decoded_trim.as_any().downcast_ref::<TrimImpl>().unwrap(),
+            &trim
+        );
+        let ptm = ProvidesTrimMaterialImpl {
+            material: Cow::Borrowed("dyn_reg_test:custom_mat"),
+        };
+        let mut buf = Vec::new();
+        dc_codec::serialize(DataComponent::ProvidesTrimMaterial, &ptm, &mut buf).unwrap();
+        let decoded_ptm =
+            dc_codec::deserialize(DataComponent::ProvidesTrimMaterial, &mut buf.as_slice())
+                .unwrap();
+        assert_eq!(
+            decoded_ptm
+                .as_any()
+                .downcast_ref::<ProvidesTrimMaterialImpl>()
+                .unwrap(),
+            &ptm
+        );
+
+        let bp_tag = NbtTag::List(vec![NbtTag::Compound({
+            let mut c = lodatium_nbt::compound::NbtCompound::new();
+            c.put_string("pattern", "dyn_reg_test:custom_banner".to_owned());
+            c.put_string("color", "red".to_owned());
+            c
+        })]);
+        let bp = BannerPatternsImpl::read_data(&bp_tag).expect("custom banner pattern must decode");
+        assert!(matches!(
+            &bp.layers[0].pattern,
+            BannerPatternHolder::Inline { asset_id, .. }
+                if asset_id.to_string() == "dyn_reg_test:custom_banner"
+        ));
+        let mut loom = LoomScreenHandler::new(0, player.inventory());
+        loom.input_inventory
+            .set_stack(0, ItemStack::new(1, &Item::WHITE_BANNER));
+        loom.input_inventory
+            .set_stack(1, ItemStack::new(1, &Item::RED_DYE));
+        loom.select_pattern("dyn_reg_test:custom_banner");
+        let loom_out = loom.output_inventory.get_stack(0);
+        let loom_bp = loom_out
+            .get_data_component::<BannerPatternsImpl>()
+            .expect("loom must apply custom banner pattern");
+        assert!(matches!(
+            &loom_bp.layers[0].pattern,
+            BannerPatternHolder::Inline { asset_id, .. }
+                if asset_id.to_string() == "dyn_reg_test:custom_banner"
+        ));
+
+        let mut buf = Vec::new();
+        dc_codec::serialize(DataComponent::Enchantments, sword_ench, &mut buf).unwrap();
+        let decoded_comp =
+            dc_codec::deserialize(DataComponent::Enchantments, &mut buf.as_slice()).unwrap();
+        let decoded_ench = decoded_comp
+            .as_any()
+            .downcast_ref::<EnchantmentsImpl>()
+            .unwrap();
+        assert_eq!(
+            decoded_ench.enchantment[0].0.name,
+            "dyn_reg_test:custom_strike"
+        );
+        assert_eq!(decoded_ench.enchantment[0].1, 2);
+    }
+
+    #[tokio::test]
+    async fn datapack_dynamic_registries_work_in_gameplay() {
+        use crate::block::entities::jukebox::JukeboxBlockEntity;
+        use crate::enchantment::EnchantmentHelper;
+        use crate::entity::ai::test_support::java_sound_recipient;
+        use crate::entity::decoration::painting::PaintingEntity;
+        use crate::item::ItemBehaviour;
+        use crate::item::items::goat_horn::GoatHornItem;
+        use lodatium_data::data_component_impl::{
+            EnchantmentsImpl, InstrumentImpl, JukeboxPlayableImpl,
+        };
+        use lodatium_data::item::Item;
+        use lodatium_data::item_stack::ItemStack;
+        use lodatium_data::registry_runtime;
+        use lodatium_inventory::Inventory;
+        use lodatium_nbt::tag::NbtTag;
+        use lodatium_util::Hand;
+        use lodatium_util::math::position::BlockPos;
+        use std::borrow::Cow;
+
+        let dir = tempfile::tempdir().unwrap();
+        write_dyn_reg_test_datapack(dir.path());
+        let _lock = SERVER_TEST_LOCK.lock().await;
+        let server = test_server(dir.path()).await;
+        let world = server.worlds.load().first().cloned().unwrap();
+
+        let playable =
+            JukeboxPlayableImpl::read_data(&NbtTag::String("dyn_reg_test:custom_song".into()))
+                .expect("custom jukebox song must decode");
+        assert_eq!(playable.song, "dyn_reg_test:custom_song");
+        let mut disc = ItemStack::new(1, &Item::MUSIC_DISC_CAT);
+        disc.set_data_component(playable);
+        let jukebox = JukeboxBlockEntity::new(BlockPos::new(0, 64, 0));
+        jukebox.set_the_item(&world, disc);
+        assert!(jukebox.is_playing());
+        assert_eq!(jukebox.get_comparator_output(), 11);
+
+        let (player, _peer) = java_sound_recipient(&server, &world, "dyn_reg_player").unwrap();
+        let mut horn = ItemStack::new(1, &Item::GOAT_HORN);
+        horn.set_data_component(InstrumentImpl {
+            instrument: Cow::Borrowed("dyn_reg_test:custom_horn"),
+        });
+        player.inventory().set_stack(0, horn);
+        GoatHornItem.normal_use_with_hand(&Item::GOAT_HORN, &player, 0.0, 0.0, Hand::Right);
+        assert!(player.is_on_cooldown(Item::GOAT_HORN.registry_key));
+
+        let (raw_id, w, h) = PaintingEntity::resolve_variant("dyn_reg_test:custom_mural")
+            .expect("custom painting variant must resolve");
+        assert_eq!((w, h), (3, 2));
+        assert!(raw_id >= lodatium_data::painting_variant::PaintingVariant::all().len() as u32);
+
+        let ench = lodatium_data::Enchantment::from_name("dyn_reg_test:custom_strike")
+            .expect("custom enchantment must resolve");
+        assert_eq!(ench.max_level, 3);
+        assert!(ench.can_enchant(&Item::DIAMOND_SWORD));
+        let mut sword = ItemStack::new(1, &Item::DIAMOND_SWORD);
+        sword.enchant(ench, 2);
+        let modified = EnchantmentHelper::modify_damage(&sword, 10.0);
+        assert!(
+            (modified - 13.5).abs() < 1e-4,
+            "expected 13.5, got {modified}"
+        );
+        let comp = sword.get_data_component::<EnchantmentsImpl>().unwrap();
+        assert_dyn_reg_codecs_and_banner(&player, comp);
+
+        server.shutdown().await;
+        registry_runtime::clear();
     }
 }

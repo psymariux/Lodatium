@@ -477,6 +477,16 @@ impl DynamicRegistryManager {
     }
 
     #[must_use]
+    pub fn has_custom_entries(&self, registry_id: &str) -> bool {
+        let norm = Self::normalize_id(registry_id);
+        self.custom_entry_provenance
+            .read()
+            .unwrap_or_else(std::sync::PoisonError::into_inner)
+            .keys()
+            .any(|(reg, _)| reg == &norm)
+    }
+
+    #[must_use]
     pub fn get_registry_entries(&self, registry_id: &str) -> Vec<RegistryEntryData> {
         let reg_guard = self
             .registries

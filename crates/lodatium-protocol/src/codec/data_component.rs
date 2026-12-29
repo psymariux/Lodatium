@@ -1552,6 +1552,13 @@ impl DataComponentCodec<Self> for VillagerVariantImpl {
 /// Vanilla `ByteBufCodecs.holder`: 0 for an inline value, otherwise the registry id plus one.
 impl DataComponentCodec<Self> for PaintingVariantImpl {
     fn serialize(&self, seq: &mut impl NetworkWriteExt) -> Result<(), WritingError> {
+        if let Some(runtime) =
+            lodatium_data::registry_runtime::painting_variant_by_name(&self.value)
+        {
+            let id = i32::try_from(runtime.id)
+                .map_err(|_| unknown_variant("PaintingVariantImpl", &self.value))?;
+            return seq.write_var_int(&VarInt(id + 1));
+        }
         let variant = lodatium_data::painting_variant::PaintingVariant::from_name(&self.value)
             .ok_or_else(|| unknown_variant("PaintingVariantImpl", &self.value))?;
         let id = i32::try_from(variant.id())
@@ -1560,10 +1567,17 @@ impl DataComponentCodec<Self> for PaintingVariantImpl {
     }
     fn deserialize(seq: &mut impl NetworkReadExt) -> Result<Self, ReadingError> {
         let id = seq.get_var_int()?.0;
-        let variant = id
-            .checked_sub(1)
-            .and_then(|id| usize::try_from(id).ok())
-            .and_then(|id| lodatium_data::painting_variant::PaintingVariant::all().get(id))
+        let raw_id = id.checked_sub(1).and_then(|v| u32::try_from(v).ok());
+        if let Some(raw_id) = raw_id
+            && let Some(runtime) = lodatium_data::registry_runtime::painting_variant_by_id(raw_id)
+        {
+            return Ok(Self {
+                value: Cow::Borrowed(runtime.registry_key),
+            });
+        }
+        let variant = raw_id
+            .and_then(|v| usize::try_from(v).ok())
+            .and_then(|idx| lodatium_data::painting_variant::PaintingVariant::all().get(idx))
             .ok_or_else(|| {
                 ReadingError::Message(format!("unsupported PaintingVariantImpl holder {id}"))
             })?;
@@ -2699,42 +2713,65 @@ impl DataComponentCodec<Self> for WrittenBookContentImpl {
     }
 }
 
-fn read_holder_reference<T: Copy>(
-    seq: &mut impl NetworkReadExt,
-    entries: &[T],
-    kind: &str,
-) -> Result<T, ReadingError> {
-    // Not IdOr::read: it truncates to u16, so out-of-range ids would alias valid entries.
-    let id = seq.get_var_int()?.0;
-    if id == 0 {
-        return Err(ReadingError::Message(format!(
-            "Inline {kind} is not supported"
-        )));
-    }
-    usize::try_from(id)
-        .ok()
-        .and_then(|id| entries.get(id - 1))
-        .copied()
-        .ok_or_else(|| ReadingError::Message(format!("Unknown {kind} reference {id}")))
-}
-
 impl DataComponentCodec<Self> for TrimImpl {
     // ArmorTrim.STREAM_CODEC: two ByteBufCodecs.holder values, written as registry id + 1.
     fn serialize(&self, seq: &mut impl NetworkWriteExt) -> Result<(), WritingError> {
-        let material = self.material_enum().ok_or_else(|| {
+        let mat_id = match &self.material {
+            NbtTag::String(name) => lodatium_data::registry_runtime::trim_material_by_name(name)
+                .map(|m| m.id)
+                .or_else(|| self.material_enum().map(|m| m.id())),
+            _ => self.material_enum().map(|m| m.id()),
+        }
+        .ok_or_else(|| {
             WritingError::Message(format!("Unknown trim material {:?}", self.material))
         })?;
-        let pattern = self.pattern_enum().ok_or_else(|| {
-            WritingError::Message(format!("Unknown trim pattern {:?}", self.pattern))
-        })?;
-        seq.write_var_int(&VarInt(material.id() as i32 + 1))?;
-        seq.write_var_int(&VarInt(pattern.id() as i32 + 1))
+        let pat_id = match &self.pattern {
+            NbtTag::String(name) => lodatium_data::registry_runtime::trim_pattern_by_name(name)
+                .map(|p| p.id)
+                .or_else(|| self.pattern_enum().map(|p| p.id())),
+            _ => self.pattern_enum().map(|p| p.id()),
+        }
+        .ok_or_else(|| WritingError::Message(format!("Unknown trim pattern {:?}", self.pattern)))?;
+        seq.write_var_int(&VarInt(mat_id as i32 + 1))?;
+        seq.write_var_int(&VarInt(pat_id as i32 + 1))
     }
 
     fn deserialize(seq: &mut impl NetworkReadExt) -> Result<Self, ReadingError> {
-        let material = read_holder_reference(seq, TrimMaterial::all(), "trim material")?;
-        let pattern = read_holder_reference(seq, TrimPattern::all(), "trim pattern")?;
-        Ok(Self::new(material, pattern))
+        let raw_mat = seq.get_var_int()?.0;
+        let material = if let Some(raw_id) =
+            raw_mat.checked_sub(1).and_then(|v| u32::try_from(v).ok())
+            && let Some(runtime) = lodatium_data::registry_runtime::trim_material_by_id(raw_id)
+        {
+            NbtTag::String(runtime.registry_key.into())
+        } else {
+            let entry = usize::try_from(raw_mat)
+                .ok()
+                .and_then(|id| id.checked_sub(1))
+                .and_then(|idx| TrimMaterial::all().get(idx))
+                .copied()
+                .ok_or_else(|| {
+                    ReadingError::Message(format!("Unknown trim material reference {raw_mat}"))
+                })?;
+            NbtTag::String(entry.asset_id().into())
+        };
+        let raw_pat = seq.get_var_int()?.0;
+        let pattern = if let Some(raw_id) =
+            raw_pat.checked_sub(1).and_then(|v| u32::try_from(v).ok())
+            && let Some(runtime) = lodatium_data::registry_runtime::trim_pattern_by_id(raw_id)
+        {
+            NbtTag::String(runtime.registry_key.into())
+        } else {
+            let entry = usize::try_from(raw_pat)
+                .ok()
+                .and_then(|id| id.checked_sub(1))
+                .and_then(|idx| TrimPattern::all().get(idx))
+                .copied()
+                .ok_or_else(|| {
+                    ReadingError::Message(format!("Unknown trim pattern reference {raw_pat}"))
+                })?;
+            NbtTag::String(entry.asset_id().into())
+        };
+        Ok(Self { material, pattern })
     }
 }
 
@@ -2838,8 +2875,13 @@ impl DataComponentCodec<Self> for BlockEntityDataImpl {
 
 impl DataComponentCodec<Self> for InstrumentImpl {
     fn serialize(&self, seq: &mut impl NetworkWriteExt) -> Result<(), WritingError> {
-        let id = lodatium_data::instrument::Instrument::from_name(&self.instrument)
-            .map_or(1, |inst| inst.id() as i32 + 1);
+        let id = lodatium_data::registry_runtime::instrument_by_name(&self.instrument)
+            .map(|inst| inst.id as i32 + 1)
+            .or_else(|| {
+                lodatium_data::instrument::Instrument::from_name(&self.instrument)
+                    .map(|inst| inst.id() as i32 + 1)
+            })
+            .unwrap_or(1);
         seq.write_var_int(&VarInt(id))
     }
 
@@ -2856,6 +2898,10 @@ impl DataComponentCodec<Self> for InstrumentImpl {
             let _range = seq.get_f32()?;
             let _description = seq.get_nbt_with_version(&JavaMinecraftVersion::V_26_4)?;
             Cow::Borrowed("minecraft:ponder_goat_horn")
+        } else if let Some(runtime) =
+            lodatium_data::registry_runtime::instrument_by_id((raw_id - 1) as u32)
+        {
+            Cow::Borrowed(runtime.registry_key)
         } else {
             let idx = (raw_id - 1) as usize;
             lodatium_data::instrument::Instrument::all()
@@ -2870,8 +2916,13 @@ impl DataComponentCodec<Self> for InstrumentImpl {
 
 impl DataComponentCodec<Self> for ProvidesTrimMaterialImpl {
     fn serialize(&self, seq: &mut impl NetworkWriteExt) -> Result<(), WritingError> {
-        let id = lodatium_data::trim_material::TrimMaterial::from_name(&self.material)
-            .map_or(1, |mat| mat.id() as i32 + 1);
+        let id = lodatium_data::registry_runtime::trim_material_by_name(&self.material)
+            .map(|mat| mat.id as i32 + 1)
+            .or_else(|| {
+                lodatium_data::trim_material::TrimMaterial::from_name(&self.material)
+                    .map(|mat| mat.id() as i32 + 1)
+            })
+            .unwrap_or(1);
         seq.write_var_int(&VarInt(id))
     }
 
@@ -2886,6 +2937,10 @@ impl DataComponentCodec<Self> for ProvidesTrimMaterialImpl {
             }
             let _description = seq.get_nbt_with_version(&JavaMinecraftVersion::V_26_4)?;
             Cow::Borrowed("minecraft:quartz")
+        } else if let Some(runtime) =
+            lodatium_data::registry_runtime::trim_material_by_id((raw_id - 1) as u32)
+        {
+            Cow::Borrowed(runtime.registry_key)
         } else {
             let idx = (raw_id - 1) as usize;
             lodatium_data::trim_material::TrimMaterial::all()
@@ -2911,9 +2966,14 @@ impl DataComponentCodec<Self> for OminousBottleAmplifierImpl {
 
 impl DataComponentCodec<Self> for JukeboxPlayableImpl {
     fn serialize(&self, seq: &mut impl NetworkWriteExt) -> Result<(), WritingError> {
-        let name = self.song.strip_prefix("minecraft:").unwrap_or(self.song);
-        let song_id = lodatium_data::jukebox_song::JukeboxSong::from_name(name)
-            .map_or(1, |s| i32::try_from(s.get_id()).unwrap_or(0) + 1);
+        let song_id = lodatium_data::registry_runtime::jukebox_song_by_name(self.song)
+            .map(|s| i32::try_from(s.id).unwrap_or(0) + 1)
+            .or_else(|| {
+                let name = self.song.strip_prefix("minecraft:").unwrap_or(self.song);
+                lodatium_data::jukebox_song::JukeboxSong::from_name(name)
+                    .map(|s| i32::try_from(s.get_id()).unwrap_or(0) + 1)
+            })
+            .unwrap_or(1);
         seq.write_var_int(&VarInt::from(song_id))
     }
 
@@ -2937,6 +2997,12 @@ impl DataComponentCodec<Self> for JukeboxPlayableImpl {
             let _ = seq.get_f32()?;
             let _ = seq.get_var_int()?;
             return Ok(Self { song: "" });
+        }
+        if let Some(runtime) = lodatium_data::registry_runtime::jukebox_song_by_id((raw - 1) as u32)
+        {
+            return Ok(Self {
+                song: runtime.registry_key,
+            });
         }
         let song = lodatium_data::jukebox_song::JukeboxSong::from_id((raw - 1) as u32)
             .map_or("", |song| song.registry_key());
@@ -4444,5 +4510,164 @@ mod tests {
             BannerPatternsImpl::read_data(&inline.write_data()),
             Some(inline)
         );
+    }
+
+    fn codec_roundtrip<T: DataComponentCodec<T> + DataComponentImpl + PartialEq>(value: &T) {
+        let mut bytes = Vec::new();
+        value.serialize(&mut bytes).unwrap();
+        let decoded = T::deserialize(&mut bytes.as_slice()).unwrap();
+        assert!(decoded == *value);
+    }
+
+    fn build_runtime_codec_test_enchantment() -> &'static lodatium_data::enchantment::Enchantment {
+        use lodatium_data::registry_runtime::{intern_enchantment, intern_str, intern_tag};
+        let ench_key = intern_str("custom:strike");
+        intern_enchantment(
+            "codec_test:custom:strike".to_owned(),
+            lodatium_data::enchantment::Enchantment {
+                id: 95,
+                name: ench_key,
+                registry_key: ench_key,
+                description: "Custom Strike",
+                anvil_cost: 1,
+                supported_items: intern_tag(Vec::new(), Vec::new(), "enchantable/sword"),
+                primary_items: None,
+                exclusive_set: None,
+                max_level: 3,
+                slots: &[lodatium_data::enchantment::AttributeModifierSlot::MainHand],
+                weight: 1,
+                min_cost: lodatium_data::enchantment::Cost {
+                    base: 1,
+                    per_level_above_first: 1,
+                },
+                max_cost: lodatium_data::enchantment::Cost {
+                    base: 10,
+                    per_level_above_first: 1,
+                },
+                effects: lodatium_data::enchantment::EnchantmentEffects {
+                    projectile_spawned: &[],
+                    post_attack: &[],
+                    post_piercing_attack: &[],
+                    projectile_count: &[],
+                    projectile_spread: &[],
+                    projectile_piercing: &[],
+                    ammo_use: &[],
+                    damage: &[],
+                    knockback: &[],
+                    armor_effectiveness: &[],
+                    damage_protection: &[],
+                    hit_block: &[],
+                    item_damage: &[],
+                    equipment_drops: &[],
+                    fishing_time_reduction: &[],
+                    fishing_luck_bonus: &[],
+                    block_experience: &[],
+                    mob_experience: &[],
+                    repair_with_xp: &[],
+                    smash_damage_per_fallen_block: &[],
+                    trident_return_acceleration: &[],
+                    trident_spin_attack_strength: None,
+                    crossbow_charge_time: None,
+                    location_changed: &[],
+                    tick: &[],
+                    attributes: &[],
+                    prevent_armor_change: false,
+                    prevent_equipment_drop: false,
+                },
+            },
+        )
+    }
+
+    #[test]
+    fn runtime_registry_components_round_trip() {
+        use lodatium_data::registry_runtime::{
+            RuntimeEnchantment, RuntimeInstrument, RuntimeJukeboxSong, RuntimePaintingVariant,
+            RuntimeRegistrySnapshot, RuntimeTrimMaterial, RuntimeTrimPattern, clear, intern_str,
+            publish,
+        };
+
+        let mut snap = RuntimeRegistrySnapshot::default();
+        let song = RuntimeJukeboxSong {
+            id: 90,
+            registry_key: intern_str("custom:song"),
+            sound_event: "custom:music.song".to_owned(),
+            length_in_seconds: 10.0,
+            comparator_output: 7,
+        };
+        snap.jukebox_songs_by_name
+            .insert("custom:song".to_owned(), song.clone());
+        snap.jukebox_songs_by_id.insert(90, song);
+
+        let inst = RuntimeInstrument {
+            id: 40,
+            registry_key: intern_str("custom:horn"),
+            sound_event: "custom:horn.blast".to_owned(),
+            use_duration: 2.0,
+            range: 64.0,
+        };
+        snap.instruments_by_name
+            .insert("custom:horn".to_owned(), inst.clone());
+        snap.instruments_by_id.insert(40, inst);
+
+        let pv = RuntimePaintingVariant {
+            id: 70,
+            registry_key: intern_str("custom:mural"),
+            asset_id: "custom:mural".to_owned(),
+            width: 3,
+            height: 2,
+        };
+        snap.painting_variants_ordered.push(pv.clone());
+        snap.painting_variants_by_name
+            .insert("custom:mural".to_owned(), pv.clone());
+        snap.painting_variants_by_id.insert(70, pv);
+
+        let tm = RuntimeTrimMaterial {
+            id: 50,
+            registry_key: intern_str("custom:mat"),
+        };
+        snap.trim_materials_by_name
+            .insert("custom:mat".to_owned(), tm.clone());
+        snap.trim_materials_by_id.insert(50, tm);
+
+        let tp = RuntimeTrimPattern {
+            id: 60,
+            registry_key: intern_str("custom:pat"),
+        };
+        snap.trim_patterns_by_name
+            .insert("custom:pat".to_owned(), tp.clone());
+        snap.trim_patterns_by_id.insert(60, tp);
+
+        let ench = build_runtime_codec_test_enchantment();
+        let re = RuntimeEnchantment {
+            id: 95,
+            registry_key: ench.registry_key,
+            enchantment: ench,
+        };
+        snap.enchantments_by_name
+            .insert("custom:strike".to_owned(), re);
+        snap.enchantments_by_id.insert(95, re);
+        publish(snap);
+
+        codec_roundtrip(&JukeboxPlayableImpl {
+            song: "custom:song",
+        });
+        codec_roundtrip(&InstrumentImpl {
+            instrument: Cow::Borrowed("custom:horn"),
+        });
+        codec_roundtrip(&PaintingVariantImpl {
+            value: Cow::Borrowed("custom:mural"),
+        });
+        codec_roundtrip(&TrimImpl {
+            material: NbtTag::String("custom:mat".into()),
+            pattern: NbtTag::String("custom:pat".into()),
+        });
+        codec_roundtrip(&ProvidesTrimMaterialImpl {
+            material: Cow::Borrowed("custom:mat"),
+        });
+        codec_roundtrip(&EnchantmentsImpl {
+            enchantment: Cow::Owned(vec![(ench, 2)]),
+        });
+
+        clear();
     }
 }

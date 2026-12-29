@@ -236,8 +236,22 @@ impl LoomScreenHandler {
         let result = if !banner_stack.is_empty()
             && !dye_stack.is_empty()
             && let Some(pattern_color) = get_dye_color(&dye_stack)
-            && let Some(pattern) = lodatium_data::banner_pattern::BannerPattern::from_name(pattern)
-        {
+            && let Some(pattern_holder) =
+                lodatium_data::banner_pattern::BannerPattern::from_name(pattern)
+                    .map(BannerPatternHolder::Reference)
+                    .or_else(|| {
+                        lodatium_data::registry_runtime::banner_pattern_by_name(pattern).and_then(
+                            |runtime| {
+                                Some(BannerPatternHolder::Inline {
+                                    asset_id: lodatium_util::identifier::Identifier::parse(
+                                        &runtime.asset_id,
+                                    )
+                                    .ok()?,
+                                    translation_key: runtime.translation_key,
+                                })
+                            },
+                        )
+                    }) {
             banner_stack.item_count = 1;
 
             let mut existing_layers = banner_stack
@@ -245,7 +259,7 @@ impl LoomScreenHandler {
                 .cloned()
                 .unwrap_or_default();
             existing_layers.layers.push(BannerPatternLayer {
-                pattern: BannerPatternHolder::Reference(pattern),
+                pattern: pattern_holder,
                 color: pattern_color,
             });
             banner_stack.set_data_component(existing_layers);

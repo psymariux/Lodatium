@@ -41,14 +41,33 @@ struct SongPlayer {
     ticks_since_song_started: u64,
 }
 
-const fn song_finishes_at(song: JukeboxSong) -> u64 {
-    song.length_in_ticks() + 20
+#[derive(Clone, Copy)]
+struct ResolvedSong {
+    id: u32,
+    length_in_ticks: u64,
+    comparator_output: u8,
 }
 
-fn song_from_stack(stack: &ItemStack) -> Option<JukeboxSong> {
+const fn song_finishes_at(song: ResolvedSong) -> u64 {
+    song.length_in_ticks + 20
+}
+
+fn song_from_stack(stack: &ItemStack) -> Option<ResolvedSong> {
     let playable = stack.get_data_component::<JukeboxPlayableImpl>()?;
+    if let Some(runtime) = lodatium_data::registry_runtime::jukebox_song_by_name(playable.song) {
+        return Some(ResolvedSong {
+            id: runtime.id,
+            length_in_ticks: runtime.length_in_ticks(),
+            comparator_output: runtime.comparator_output,
+        });
+    }
     let name = playable.song.rsplit(':').next()?;
-    JukeboxSong::from_name(name)
+    let song = JukeboxSong::from_name(name)?;
+    Some(ResolvedSong {
+        id: song.get_id(),
+        length_in_ticks: song.length_in_ticks(),
+        comparator_output: song.comparator_output(),
+    })
 }
 
 fn is_music_disc(stack: &ItemStack) -> bool {
@@ -278,7 +297,7 @@ impl JukeboxBlockEntity {
 
     #[must_use]
     pub fn get_comparator_output(&self) -> u8 {
-        song_from_stack(&self.get_the_item()).map_or(0, |song| song.comparator_output())
+        song_from_stack(&self.get_the_item()).map_or(0, |song| song.comparator_output)
     }
 
     pub fn set_the_item(&self, world: &Arc<World>, stack: ItemStack) {
@@ -329,7 +348,7 @@ impl JukeboxBlockEntity {
         self.mark_dirty();
     }
 
-    fn play(&self, world: &Arc<World>, song: JukeboxSong) {
+    fn play(&self, world: &Arc<World>, song: ResolvedSong) {
         self.set_song_player(SongPlayer {
             finishes_at: Some(song_finishes_at(song)),
             ticks_since_song_started: 0,
@@ -337,7 +356,7 @@ impl JukeboxBlockEntity {
         world.sync_world_event(
             WorldEvent::SoundPlayJukeboxSong,
             self.position,
-            song.get_id() as i32,
+            song.id as i32,
         );
         self.on_song_changed(world);
     }
