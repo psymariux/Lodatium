@@ -1,6 +1,7 @@
 mod attack_event;
 mod embedded_stop;
 mod login_and_movement;
+mod parity_gameplay;
 mod passenger_chunk_view;
 mod peaceful_despawn;
 mod status_ping;
@@ -33,8 +34,8 @@ pub async fn run_bot_tests(
 
     attack_event::run_attack_event_test(server, &mut bot1, summary_lines).await?;
     world_border::run_world_border_test(server, &mut bot1, summary_lines).await?;
+    parity_gameplay::run_parity_gameplay_tests(server, bot1, summary_lines).await?;
 
-    drop(bot1);
     drop(bot2);
 
     passenger_chunk_view::run_passenger_chunk_view_test(server, addr, summary_lines).await?;
