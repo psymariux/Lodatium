@@ -213,9 +213,14 @@ fn replace_entity_slots(
                         && slot < inventory.size()
                     {
                         player_arc.inventory().set_stack(slot, item_stack.clone());
-                        let stack_serializer = ItemStackSerializer::from(item_stack.clone());
-                        let packet = CSetContainerSlot::new(0, 0, slot as i16, &stack_serializer);
-                        player_arc.enqueue_slot_packet(&packet, None, 0);
+                        if let Some(container_slot) =
+                            crate::command::commands::item::player_inventory_to_container_slot(slot)
+                        {
+                            let stack_serializer = ItemStackSerializer::from(item_stack.clone());
+                            let packet =
+                                CSetContainerSlot::new(0, 0, container_slot, &stack_serializer);
+                            player_arc.enqueue_slot_packet(&packet, None, 0);
+                        }
 
                         let eq_slot = if slot == 36 {
                             Some(EquipmentSlot::FEET)

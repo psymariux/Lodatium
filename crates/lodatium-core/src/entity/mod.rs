@@ -1263,15 +1263,20 @@ pub trait EntityBase: Send + Sync + std::any::Any {
         interact_with_shears(self, player, item_stack, hand)
     }
 
-    /// [`Self::interact_with_hand`] with the clicked point, relative to the entity's position.
+    /// Whether this entity handles Java `InteractAt` clicks with a hit position (such as `ArmorStand`).
+    fn uses_interact_at(&self) -> bool {
+        false
+    }
+
+    /// Clicks at a point relative to the entity's position, returning `None` to fall back to `interact`.
     fn interact_at(
         &self,
-        player: &Arc<Player>,
-        item_stack: &mut ItemStack,
-        hand: lodatium_util::Hand,
+        _player: &Arc<Player>,
+        _item_stack: &mut ItemStack,
+        _hand: lodatium_util::Hand,
         _location: Vector3<f64>,
     ) -> Option<bool> {
-        self.interact_with_hand(player, item_stack, hand)
+        None
     }
 
     fn set_on_fire_for(&self, seconds: f32) {

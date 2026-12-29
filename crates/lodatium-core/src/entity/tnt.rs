@@ -301,4 +301,92 @@ mod tests {
         world.level.shutdown().await;
         Ok(())
     }
+
+    #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+    async fn survival_flint_and_steel_tnt_drops_diamond_ore_xp()
+    -> Result<(), Box<dyn std::error::Error>> {
+        use crate::block::{
+            BlockBehaviour, BlockHitResult, UseWithItemArgs, blocks::tnt::TNTBlock,
+        };
+        use crate::entity::ai::test_support::{java_sound_recipient, server as test_server};
+        use crate::entity::experience_orb::ExperienceOrbEntity;
+        use lodatium_data::BlockDirection;
+        use lodatium_data::data_component_impl::EquipmentSlot;
+        use lodatium_data::dimension::Dimension;
+        use lodatium_data::item::Item;
+        use lodatium_data::item_stack::ItemStack;
+        use lodatium_util::GameMode;
+        use lodatium_util::math::position::BlockPos;
+        use lodatium_world::chunk::ChunkData;
+        use lodatium_world::world::BlockFlags;
+
+        let folder = tempfile::tempdir()?;
+        let server = test_server(&folder).await?;
+        let world = server.get_world_from_dimension(&Dimension::OVERWORLD);
+        let (player, _peer) = java_sound_recipient(&server, &world, "TntXpPlayer")?;
+        player.gamemode.store(GameMode::Survival);
+
+        let tnt_pos = BlockPos::new(0, 64, 0);
+        let ore_pos = BlockPos::new(1, 64, 0);
+        world.level.loaded_chunks.insert(
+            tnt_pos.chunk_position(),
+            ChunkData::empty_sync(tnt_pos.chunk_position().x, tnt_pos.chunk_position().y),
+        );
+        world.set_block_state(
+            &tnt_pos,
+            Block::TNT.default_state.id,
+            BlockFlags::NOTIFY_ALL,
+        );
+        world.set_block_state(
+            &ore_pos,
+            Block::DIAMOND_ORE.default_state.id,
+            BlockFlags::NOTIFY_ALL,
+        );
+
+        let mut flint = ItemStack::new(1, &Item::FLINT_AND_STEEL);
+        let cursor = Vector3::new(0.5, 1.0, 0.5);
+        let res = TNTBlock.use_with_item(UseWithItemArgs {
+            server: &server,
+            world: &world,
+            block: &Block::TNT,
+            position: &tnt_pos,
+            player: &player,
+            hit: &BlockHitResult {
+                face: &BlockDirection::Up,
+                cursor_pos: &cursor,
+            },
+            item_stack: &mut flint,
+            equipment_slot: &EquipmentSlot::MAIN_HAND,
+        });
+        assert!(res.consumes_action());
+
+        let tnt = world
+            .entities
+            .load()
+            .iter()
+            .find(|e| e.cast_any().is::<TNTEntity>())
+            .cloned()
+            .ok_or("primed TNT entity was not spawned")?;
+        let tnt_entity = tnt
+            .cast_any()
+            .downcast_ref::<TNTEntity>()
+            .ok_or("entity downcast failed")?;
+        tnt_entity.fuse.store(1, Relaxed);
+        tnt.tick(tnt.as_ref(), &server);
+
+        assert_eq!(world.get_block(&ore_pos), &Block::AIR);
+        let xp_orbs = world
+            .entities
+            .load()
+            .iter()
+            .filter(|e| e.cast_any().is::<ExperienceOrbEntity>())
+            .count();
+        assert!(
+            xp_orbs > 0,
+            "expected XP orbs from TNT breaking diamond ore"
+        );
+
+        server.shutdown().await;
+        Ok(())
+    }
 }

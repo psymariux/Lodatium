@@ -533,6 +533,10 @@ impl EntityBase for ArmorStandEntity {
         Some(ItemStack::new(1, &Item::ARMOR_STAND))
     }
 
+    fn uses_interact_at(&self) -> bool {
+        true
+    }
+
     fn interact_with_hand(
         &self,
         player: &Arc<Player>,

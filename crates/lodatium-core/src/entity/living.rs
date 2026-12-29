@@ -2134,10 +2134,17 @@ impl LivingEntity {
             bedrock_event,
         );
         let chunk_pos = self.entity.chunk_pos.load();
-        self.entity
-            .world
-            .load()
-            .broadcast_to_chunk_editioned(chunk_pos, &je_packet, &be_packet);
+        let world = self.entity.world.load();
+        world.broadcast_to_chunk_editioned(chunk_pos, &je_packet, &be_packet);
+        if self.entity.entity_type == &EntityType::PLAYER
+            && let Some(player) = world.get_player_by_id(self.entity.entity_id)
+            && !player
+                .watched_section
+                .load()
+                .is_within_distance(chunk_pos.x, chunk_pos.y)
+        {
+            player.try_enqueue_packet_editioned(&je_packet, &be_packet);
+        }
     }
 
     /// Vanilla `onEffectUpdated` reaches only the entity's own player

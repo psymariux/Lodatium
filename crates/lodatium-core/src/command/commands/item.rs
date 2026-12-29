@@ -145,6 +145,19 @@ pub fn read_entity_slot(
     None
 }
 
+pub const fn player_inventory_to_container_slot(slot: usize) -> Option<i16> {
+    match slot {
+        0..=8 => Some((36 + slot) as i16),
+        9..=35 => Some(slot as i16),
+        36 => Some(8),
+        37 => Some(7),
+        38 => Some(6),
+        39 => Some(5),
+        40 => Some(45),
+        _ => None,
+    }
+}
+
 fn write_entity_slot(
     target: &std::sync::Arc<dyn crate::entity::EntityBase>,
     mojang_slot: usize,
@@ -167,9 +180,11 @@ fn write_entity_slot(
                 && slot < inventory.size()
             {
                 player_arc.inventory().set_stack(slot, item_stack.clone());
-                let stack_serializer = ItemStackSerializer::from(item_stack.clone());
-                let packet = CSetContainerSlot::new(0, 0, slot as i16, &stack_serializer);
-                player_arc.enqueue_slot_packet(&packet, None, 0);
+                if let Some(container_slot) = player_inventory_to_container_slot(slot) {
+                    let stack_serializer = ItemStackSerializer::from(item_stack.clone());
+                    let packet = CSetContainerSlot::new(0, 0, container_slot, &stack_serializer);
+                    player_arc.enqueue_slot_packet(&packet, None, 0);
+                }
                 let eq_slot = if slot == 36 {
                     Some(EquipmentSlot::FEET)
                 } else if slot == 37 {
@@ -607,17 +622,7 @@ impl CommandExecutor for EntityModifyExecutor {
                             )
                             .map_err(|_| ERROR_UNKNOWN_MODIFIER.create_without_context())?;
                             inventory.set_stack(slot, stack.clone());
-                            let container_slot = match slot {
-                                0..=8 => (36 + slot) as i16,
-                                9..=35 => slot as i16,
-                                36 => 8,
-                                37 => 7,
-                                38 => 6,
-                                39 => 5,
-                                40 => 45,
-                                _ => -1,
-                            };
-                            if container_slot >= 0 {
+                            if let Some(container_slot) = player_inventory_to_container_slot(slot) {
                                 let serializer = ItemStackSerializer::from(stack.clone());
                                 let packet =
                                     CSetContainerSlot::new(0, 0, container_slot, &serializer);
@@ -851,10 +856,13 @@ impl CommandExecutor for EntityReplaceExecutor {
                         {
                             player_arc.inventory().set_stack(slot, item_stack.clone());
 
-                            let stack_serializer = ItemStackSerializer::from(item_stack.clone());
-                            let packet =
-                                CSetContainerSlot::new(0, 0, slot as i16, &stack_serializer);
-                            player_arc.enqueue_slot_packet(&packet, None, 0);
+                            if let Some(container_slot) = player_inventory_to_container_slot(slot) {
+                                let stack_serializer =
+                                    ItemStackSerializer::from(item_stack.clone());
+                                let packet =
+                                    CSetContainerSlot::new(0, 0, container_slot, &stack_serializer);
+                                player_arc.enqueue_slot_packet(&packet, None, 0);
+                            }
 
                             let eq_slot = if slot == 36 {
                                 Some(EquipmentSlot::FEET)
@@ -1168,6 +1176,86 @@ mod tests {
                 )
                 .is_err()
         );
+        Ok(())
+    }
+
+    #[test]
+    fn player_inventory_to_container_slot_maps_window_zero_slots() {
+        assert_eq!(super::player_inventory_to_container_slot(0), Some(36));
+        assert_eq!(super::player_inventory_to_container_slot(8), Some(44));
+        assert_eq!(super::player_inventory_to_container_slot(9), Some(9));
+        assert_eq!(super::player_inventory_to_container_slot(35), Some(35));
+        assert_eq!(super::player_inventory_to_container_slot(36), Some(8));
+        assert_eq!(super::player_inventory_to_container_slot(37), Some(7));
+        assert_eq!(super::player_inventory_to_container_slot(38), Some(6));
+        assert_eq!(super::player_inventory_to_container_slot(39), Some(5));
+        assert_eq!(super::player_inventory_to_container_slot(40), Some(45));
+        assert_eq!(super::player_inventory_to_container_slot(41), None);
+    }
+
+    #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+    async fn item_replace_hotbar_sends_mapped_container_slot()
+    -> Result<(), Box<dyn std::error::Error>> {
+        use crate::command::CommandSender;
+        use crate::entity::ai::test_support::{
+            java_sound_recipient, read_java_packets_through_marker, server as test_server,
+        };
+        use lodatium_data::{dimension::Dimension, item::Item, item_stack::ItemStack};
+        use lodatium_protocol::{
+            MultiVersionJavaPacket,
+            java::client::play::{CKeepAlive, CSetContainerSlot},
+            java::packet_decoder::TCPNetworkDecoder,
+            ser::NetworkReadExt,
+        };
+        use lodatium_util::version::JavaMinecraftVersion;
+
+        let folder = tempfile::tempdir()?;
+        let server = test_server(&folder).await?;
+        let world = server.get_world_from_dimension(&Dimension::OVERWORLD);
+        let (player, peer) = java_sound_recipient(&server, &world, "SlotSyncTest")?;
+        let client = player.client.java().ok_or("missing java client")?;
+        let version = JavaMinecraftVersion::V_26_4;
+
+        player
+            .inventory()
+            .set_stack(0, ItemStack::new(5, &Item::DIAMOND));
+        let source = CommandSender::Console.into_source(&server);
+        let dispatcher = server.command_dispatcher.load();
+        assert_eq!(
+            dispatcher
+                .execute_input(
+                    "item replace entity SlotSyncTest hotbar.8 from entity SlotSyncTest hotbar.0",
+                    &source,
+                )
+                .map_err(|e| format!("{e:?}"))?,
+            1
+        );
+        assert_eq!(player.inventory().get_stack(8).item.id, Item::DIAMOND.id);
+        assert_eq!(player.inventory().get_stack(8).item_count, 5);
+
+        client.try_enqueue_packet_data_unobserved(client.serialize_packet(&CKeepAlive::new(91))?);
+        let mut decoder = TCPNetworkDecoder::new(tokio::io::BufReader::new(peer));
+        let packets = read_java_packets_through_marker(&mut decoder, version, 91).await?;
+        let mut slots = Vec::new();
+        for pkt in packets
+            .iter()
+            .filter(|p| p.id == CSetContainerSlot::to_id(version))
+        {
+            let mut buf = pkt.payload.as_ref();
+            let window_id = buf.get_container_id(&version)?.0;
+            let _state_id = buf.get_var_int()?;
+            let slot = buf.get_i16_be()?;
+            slots.push((window_id, slot));
+        }
+        assert!(
+            slots.contains(&(0, 44)),
+            "expected window 0 slot 44 for hotbar.8, got {slots:?}"
+        );
+        assert!(
+            !slots.contains(&(0, 8)),
+            "unexpected raw inventory index 8 in container slot packets: {slots:?}"
+        );
+        server.shutdown().await;
         Ok(())
     }
 }
