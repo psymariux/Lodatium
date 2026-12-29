@@ -105,7 +105,7 @@ fn resolve_macro_args(
 }
 
 #[inline(never)]
-fn map_function_run_error(name_str: &str, err: FunctionRunError) -> CommandSyntaxError {
+pub fn map_function_run_error(name_str: &str, err: FunctionRunError) -> CommandSyntaxError {
     match err {
         FunctionRunError::ChainLimitExceeded => ERROR_CHAIN_LIMIT_EXCEEDED.create_without_context(),
         FunctionRunError::CommandChainLimitExceeded => {
