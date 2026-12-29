@@ -492,6 +492,14 @@ async fn run_boat_pickup_test(
     Ok(())
 }
 
+fn swap_invulnerable(player: &Player, value: bool) -> bool {
+    let mut abilities = player
+        .abilities
+        .lock()
+        .unwrap_or_else(std::sync::PoisonError::into_inner);
+    std::mem::replace(&mut abilities.invulnerable, value)
+}
+
 async fn run_tnt_xp_test(
     server: &Arc<Server>,
     bot: &mut BotClient,
@@ -563,11 +571,14 @@ async fn run_tnt_xp_test(
     if let Some(java) = player.client.java() {
         java.reset_flying_ticks();
     }
-    let orb_id = wait_for_packet(server, bot, "experience orb CSpawnEntity", |pkt| {
+    let was_invulnerable = swap_invulnerable(player, true);
+    let orb_wait = wait_for_packet(server, bot, "experience orb CSpawnEntity", |pkt| {
         let (id, entity_type) = parse_spawn_entity(pkt)?;
         (entity_type == i32::from(EntityType::EXPERIENCE_ORB.id)).then_some(id)
     })
-    .await?;
+    .await;
+    swap_invulnerable(player, was_invulnerable);
+    let orb_id = orb_wait?;
     if world.get_block(&ore_pos) != &Block::AIR {
         return Err("tnt_xp: diamond ore was not destroyed by TNT".into());
     }

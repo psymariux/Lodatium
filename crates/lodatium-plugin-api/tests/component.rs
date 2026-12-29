@@ -46,10 +46,20 @@ const ASYNC_CALLBACKS: [&str; 13] = [
     "handle-generate-phase",
 ];
 
-fn fixture_path() -> &'static PathBuf {
-    static FIXTURE: OnceLock<PathBuf> = OnceLock::new();
+fn fixture_bytes() -> &'static [u8] {
+    static FIXTURE: OnceLock<Vec<u8>> = OnceLock::new();
     FIXTURE.get_or_init(|| {
         let target_dir = PathBuf::from(env!("CARGO_TARGET_TMPDIR")).join("component-fixture");
+        std::fs::create_dir_all(&target_dir).expect("failed to create fixture target directory");
+        let lock_file = std::fs::OpenOptions::new()
+            .create(true)
+            .write(true)
+            .truncate(false)
+            .open(target_dir.join(".fixture-build.lock"))
+            .expect("failed to open fixture build lock");
+        lock_file
+            .lock()
+            .expect("failed to lock fixture build directory");
         let status = Command::new(env!("CARGO"))
             .args([
                 "build",
@@ -66,7 +76,8 @@ fn fixture_path() -> &'static PathBuf {
             .status()
             .expect("failed to run cargo to build the fixture");
         assert!(status.success(), "building the fixture component failed");
-        target_dir.join("wasm32-wasip3/debug/examples/component_fixture.wasm")
+        std::fs::read(target_dir.join("wasm32-wasip3/debug/examples/component_fixture.wasm"))
+            .expect("failed to read built fixture component")
     })
 }
 
@@ -79,7 +90,7 @@ fn engine() -> Engine {
 }
 
 fn load(engine: &Engine) -> Component {
-    Component::from_file(engine, fixture_path())
+    Component::from_binary(engine, fixture_bytes())
         .expect("the built fixture is not a valid component")
 }
 
