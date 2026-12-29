@@ -178,6 +178,7 @@ impl World {
                 .unwrap_or_else(std::sync::PoisonError::into_inner)
                 .clone();
             level_time.send_time(self);
+<<<<<<< HEAD
         } else if let Some(server) = self.server.upgrade() {
             match (rule, value) {
                 (GameRule::ReducedDebugInfo, GameRuleValue::Bool(enabled)) => {
@@ -200,6 +201,15 @@ impl World {
                         if enabled { 1.0 } else { 0.0 },
                     );
                     for player in server.get_all_players() {
+                        player.try_send_client_packet(&packet);
+                    }
+                }
+                (GameRule::LimitedCrafting, GameRuleValue::Bool(enabled)) => {
+                    let packet = lodatium_protocol::java::client::play::CGameEvent::new(
+                        lodatium_protocol::java::client::play::GameEvent::LimitedCrafting,
+                        if enabled { 1.0 } else { 0.0 },
+                    );
+                    for player in self.players.load().iter() {
                         player.try_send_client_packet(&packet);
                     }
                 }

@@ -24,6 +24,22 @@ impl JavaClient {
         let target_id = packet.recipe_display_id.0 as usize;
         let use_max = packet.use_max_items;
 
+        if player.world().level_info.load().game_rules.limited_crafting {
+            let Some(recipe_id) =
+                crate::net::java::recipe_helper::recipe_id_for_display_id(server, target_id)
+            else {
+                return;
+            };
+            let known = player
+                .recipe_book
+                .lock()
+                .unwrap_or_else(std::sync::PoisonError::into_inner)
+                .has_recipe(&recipe_id);
+            if !known {
+                return;
+            }
+        }
+
         let mut click_event = crate::plugin::api::events::player::player_recipe_book_click::PlayerRecipeBookClickEvent::new(
             player.clone(),
             format!("display_{}", packet.recipe_display_id.0),

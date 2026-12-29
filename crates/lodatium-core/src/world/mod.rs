@@ -125,7 +125,7 @@ use lodatium_protocol::java::client::play::{
     CBlockUpdate, CRespawn, CSetBlockDestroyStage, CWorldEvent, PlayerSpawnData,
 };
 use lodatium_protocol::java::client::play::{
-    CPlayerSpawnPosition, CRecipeBookAdd, CRecipeBookSettings, CServerData, CSystemChatMessage,
+    CPlayerSpawnPosition, CRecipeBookAddFiltered, CServerData, CSystemChatMessage,
 };
 use lodatium_protocol::java::client::play::{CSetEntityMetadata, Metadata};
 use lodatium_protocol::{
@@ -3268,7 +3268,7 @@ impl World {
                     .into(), // TODO: sim view dinstance
                 self.level_info.load().game_rules.reduced_debug_info,
                 !self.level_info.load().game_rules.immediate_respawn,
-                false,
+                self.level_info.load().game_rules.limited_crafting,
                 PlayerSpawnData::new(
                     self.dimension.clone(),
                     biome::hash_seed(self.level.seed.0), // seed
@@ -3597,11 +3597,22 @@ impl World {
                     java_client.send_packet_now(data).await;
                 }
             }
-            let settings_packet = CRecipeBookSettings::default_closed();
+            let (settings_packet, known_ids, highlight_ids) = {
+                let book = player
+                    .recipe_book
+                    .lock()
+                    .unwrap_or_else(std::sync::PoisonError::into_inner);
+                (
+                    book.settings.to_packet(),
+                    book.known.clone(),
+                    book.highlight.clone(),
+                )
+            };
             if let Ok(data) = java_client.serialize_packet(&settings_packet) {
                 java_client.send_packet_now(data).await;
             }
-            let add_packet = CRecipeBookAdd::new(true, &dynamic_recipes);
+            let add_packet =
+                CRecipeBookAddFiltered::new(true, &dynamic_recipes, &known_ids, &highlight_ids);
             if let Ok(data) = java_client.serialize_packet(&add_packet) {
                 java_client.send_packet_now(data).await;
             }

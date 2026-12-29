@@ -4,6 +4,7 @@ pub mod advancement;
 pub mod client_move;
 pub mod client_push;
 mod ender_pearls;
+pub mod recipe_book;
 mod shoulders;
 pub mod simulated_player;
 pub mod statistics;
@@ -950,6 +951,7 @@ pub struct Player {
     /// takes the player out of the End.
     pub won_game: AtomicBool,
     pub warden_spawn_tracker: std::sync::Mutex<WardenSpawnTracker>,
+    pub recipe_book: std::sync::Mutex<recipe_book::ServerRecipeBook>,
     pub score: AtomicI32,
     last_level_up_time: AtomicI32,
     pub spawn_extra_particles_on_fall: AtomicBool,
@@ -1310,6 +1312,7 @@ impl Player {
             seen_credits: AtomicBool::new(false),
             won_game: AtomicBool::new(false),
             warden_spawn_tracker: std::sync::Mutex::new(WardenSpawnTracker::default()),
+            recipe_book: std::sync::Mutex::new(recipe_book::ServerRecipeBook::default()),
             score: AtomicI32::new(0),
             last_level_up_time: AtomicI32::new(0),
             spawn_extra_particles_on_fall: AtomicBool::new(false),
@@ -10673,6 +10676,13 @@ impl EntityBase for Player {
                 .unwrap_or_else(std::sync::PoisonError::into_inner)
                 .to_nbt(),
         );
+        nbt.put_compound(
+            "recipeBook",
+            self.recipe_book
+                .lock()
+                .unwrap_or_else(std::sync::PoisonError::into_inner)
+                .to_nbt(),
+        );
         nbt.put_bool(
             "spawn_extra_particles_on_fall",
             self.spawn_extra_particles_on_fall.load(Ordering::Relaxed),
@@ -10825,6 +10835,13 @@ impl EntityBase for Player {
             .unwrap_or_else(std::sync::PoisonError::into_inner) = nbt
             .get_compound("warden_spawn_tracker")
             .map(WardenSpawnTracker::from_nbt)
+            .unwrap_or_default();
+        *self
+            .recipe_book
+            .lock()
+            .unwrap_or_else(std::sync::PoisonError::into_inner) = nbt
+            .get_compound("recipeBook")
+            .map(recipe_book::ServerRecipeBook::from_nbt)
             .unwrap_or_default();
         self.spawn_extra_particles_on_fall.store(
             nbt.get_bool("spawn_extra_particles_on_fall")

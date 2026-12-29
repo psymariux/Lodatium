@@ -14,7 +14,7 @@ use lodatium_data::advancement_data::{AdvancementProgressData, AdvancementRequir
 use lodatium_data::translation;
 use lodatium_protocol::bedrock::server::text::SText;
 use lodatium_protocol::java::client::play::{
-    CRecipeBookAdd, CSelectAdvancementsTab, CSystemChatMessage, CUpdateAdvancements,
+    CRecipeBookAddFiltered, CSelectAdvancementsTab, CSystemChatMessage, CUpdateAdvancements,
     NetworkAdvancement,
 };
 use lodatium_util::identifier::Identifier;
@@ -693,8 +693,17 @@ impl PlayerAdvancement {
                     })
                 })
                 .collect();
-            if !matched.is_empty() {
-                player.try_send_client_packet(&CRecipeBookAdd::new(false, &matched));
+            let added: std::collections::HashSet<String> = player
+                .recipe_book
+                .lock()
+                .unwrap_or_else(std::sync::PoisonError::into_inner)
+                .award_recipes(&reward.recipes)
+                .into_iter()
+                .collect();
+            if !matched.is_empty() && !added.is_empty() {
+                player.try_send_client_packet(&CRecipeBookAddFiltered::new(
+                    false, &matched, &added, &added,
+                ));
             }
             for recipe_id in &reward.recipes {
                 player.trigger_advancement(trigger::AdvancementTrigger::RecipeUnlocked {
