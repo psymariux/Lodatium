@@ -292,6 +292,7 @@ impl lodatium::plugin::command::HostCommandSender for PluginHostState {
             lodatium_core::command::CommandSender::CommandBlock(block_entity, world, _) => Ok(
                 CommandSenderType::CommandBlock((self.add(block_entity)?, self.add(world)?)),
             ),
+            lodatium_core::command::CommandSender::Rcon(_) => Ok(CommandSenderType::Rcon),
             lodatium_core::command::CommandSender::Dummy => Ok(CommandSenderType::Dummy),
         }
     }

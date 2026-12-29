@@ -1,6 +1,7 @@
 use management::ManagementServerConfig;
 use proxy::ProxyConfig;
 use query::QueryConfig;
+use rcon::RconConfig;
 use serde::{Deserialize, Serialize};
 
 use crate::LANBroadcastConfig;
@@ -23,6 +24,8 @@ pub mod management;
 pub mod proxy;
 /// GS4 Query protocol configuration.
 pub mod query;
+/// Source RCON remote console configuration.
+pub mod rcon;
 
 /// Packet limiter configuration.
 pub mod packet_limiter;
@@ -43,6 +46,9 @@ pub struct NetworkingConfig {
     /// Query protocol settings for server status requests.
     #[toml(default = Self::default().query)]
     pub query: QueryConfig,
+    /// Source RCON remote console settings.
+    #[toml(default = Self::default().rcon)]
+    pub rcon: RconConfig,
     /// Management server (MSMP) configuration.
     #[toml(default = Self::default().management)]
     pub management: ManagementServerConfig,

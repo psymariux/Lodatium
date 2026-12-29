@@ -19,7 +19,7 @@ use crate::net::bedrock::{
 use crate::net::java::JavaClient;
 use crate::net::java::pending::PendingConnection;
 use crate::net::{ClientPlatform, DisconnectReason, PacketHandlerResult, PacketRateLimiter};
-use crate::net::{lan_broadcast::LANBroadcast, management::ManagementServer, query};
+use crate::net::{lan_broadcast::LANBroadcast, management::ManagementServer, query, rcon};
 use crate::plugin::loader::PluginLoader;
 use crate::plugin::server::server_command::ServerCommandEvent;
 use crate::server::{Server, ticker::Ticker};
@@ -369,6 +369,19 @@ impl LodatiumServer {
             server.spawn_task(async move {
                 ManagementServer::run(&management, management_server).await;
             });
+        }
+
+        let rcon_config = server.advanced_config.networking.rcon.clone();
+        if rcon_config.enabled {
+            if rcon_config.password.is_empty() {
+                warn!("RCON is enabled but password is empty; refusing to start RCON listener");
+            } else {
+                info!("RCON protocol is enabled. Starting...");
+                let rcon_server = server.clone();
+                server.spawn_task(async move {
+                    rcon::start_rcon_handler(rcon_server, rcon_config).await;
+                });
+            }
         }
 
         if let Some(listener) = &tcp_listener {
