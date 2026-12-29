@@ -298,6 +298,8 @@ pub mod tag;
 #[cfg(feature = "tag")]
 pub mod tag_runtime;
 
+pub mod registry_runtime;
+
 #[cfg(feature = "noise_router")]
 #[rustfmt::skip]
 #[path = "generated/noise_router.rs"]

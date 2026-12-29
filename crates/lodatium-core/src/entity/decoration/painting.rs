@@ -70,6 +70,30 @@ impl PaintingEntity {
     }
 
     #[must_use]
+    pub const fn new_with_variant_id(entity: Entity, variant_id: u32) -> Self {
+        Self {
+            last_damage: std::sync::OnceLock::new(),
+            entity,
+            variant_id: AtomicU32::new(variant_id),
+        }
+    }
+
+    #[must_use]
+    pub fn variant_id(&self) -> u32 {
+        self.variant_id.load(Ordering::Relaxed)
+    }
+
+    #[must_use]
+    pub fn variant_dimensions(&self) -> (u32, u32) {
+        let id = self.variant_id.load(Ordering::Relaxed);
+        if let Some(runtime) = lodatium_data::registry_runtime::painting_variant_by_id(id) {
+            return (runtime.width, runtime.height);
+        }
+        let v = self.variant();
+        (v.width(), v.height())
+    }
+
+    #[must_use]
     pub fn variant(&self) -> PaintingVariant {
         let id = self.variant_id.load(Ordering::Relaxed);
         PaintingVariant::all()
@@ -115,21 +139,19 @@ impl PaintingEntity {
 
     /// The block the painting hangs in (vanilla `HangingEntity.pos`).
     fn hanging_block(&self, position: Vector3<f64>) -> BlockPos {
-        let variant = self.variant();
-        super::hanging_block(position, self.facing(), variant.width(), variant.height())
+        let (width, height) = self.variant_dimensions();
+        super::hanging_block(position, self.facing(), width, height)
     }
 
-    /// Checks if a painting of the specified variant fits on the wall at `location` facing `face`.
-    /// The wall blocks behind the painting must be solid, and the blocks in front must not be solid.
+    /// Checks if a painting of the given dimensions fits on the wall at `location` facing `face`.
     #[must_use]
-    pub fn painting_fits(
+    pub fn painting_fits_dims(
         world: &crate::world::World,
         location: BlockPos,
         face: BlockDirection,
-        variant: PaintingVariant,
+        width: u32,
+        height: u32,
     ) -> bool {
-        let width = variant.width();
-        let height = variant.height();
         let face_ccw = face.rotate_counter_clockwise();
         let ccw_offset = face_ccw.to_offset();
         let face_offset = face.to_offset();
@@ -158,6 +180,27 @@ impl PaintingEntity {
             }
         }
         true
+    }
+
+    /// Checks if a painting of the specified variant fits on the wall at `location` facing `face`.
+    /// The wall blocks behind the painting must be solid, and the blocks in front must not be solid.
+    #[must_use]
+    pub fn painting_fits(
+        world: &crate::world::World,
+        location: BlockPos,
+        face: BlockDirection,
+        variant: PaintingVariant,
+    ) -> bool {
+        Self::painting_fits_dims(world, location, face, variant.width(), variant.height())
+    }
+
+    /// Resolves a painting variant name against runtime and static registries.
+    #[must_use]
+    pub fn resolve_variant(name: &str) -> Option<(u32, u32, u32)> {
+        if let Some(runtime) = lodatium_data::registry_runtime::painting_variant_by_name(name) {
+            return Some((runtime.id, runtime.width, runtime.height));
+        }
+        PaintingVariant::from_name(name).map(|v| (v.id(), v.width(), v.height()))
     }
 
     /// Chooses a placeable painting variant that fits the wall at `location` facing `face`.
@@ -273,13 +316,9 @@ impl EntityBase for PaintingEntity {
         cause: TeleportCause,
     ) -> Option<Vector3<f64>> {
         let position = self.entity.fire_teleport_event(position)?;
-        let variant = self.variant();
-        let position = super::hanging_position(
-            BlockPos::floored_v(position),
-            self.facing(),
-            variant.width(),
-            variant.height(),
-        );
+        let (width, height) = self.variant_dimensions();
+        let position =
+            super::hanging_position(BlockPos::floored_v(position), self.facing(), width, height);
         self.entity
             .teleport_and_return(position, yaw, pitch, &world, cause)?;
         Some(position)
@@ -306,8 +345,9 @@ impl EntityBase for PaintingEntity {
     }
 
     fn set_variant_name(&self, name: &str) {
-        if let Some(variant) = PaintingVariant::from_name(name) {
-            self.set_variant(variant);
+        if let Some((raw_id, _, _)) = Self::resolve_variant(name) {
+            self.variant_id.store(raw_id, Ordering::Relaxed);
+            self.sync_variant();
         } else if let Some(server) = self.entity.world.load().server.upgrade()
             && let Some(raw_id) = server
                 .datapack_manager

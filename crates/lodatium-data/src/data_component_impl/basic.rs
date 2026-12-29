@@ -680,7 +680,20 @@ impl BannerPatternsImpl {
         for tag in list {
             let layer = tag.extract_compound()?;
             let pattern = match layer.get("pattern")? {
-                NbtTag::String(id) => BannerPatternHolder::Reference(BannerPattern::from_name(id)?),
+                NbtTag::String(id) => {
+                    if let Some(pattern) = BannerPattern::from_name(id) {
+                        BannerPatternHolder::Reference(pattern)
+                    } else if let Some(runtime) =
+                        crate::registry_runtime::banner_pattern_by_name(id)
+                    {
+                        BannerPatternHolder::Inline {
+                            asset_id: Identifier::parse(&runtime.asset_id).ok()?,
+                            translation_key: runtime.translation_key,
+                        }
+                    } else {
+                        return None;
+                    }
+                }
                 NbtTag::Compound(value) => BannerPatternHolder::Inline {
                     asset_id: Identifier::parse(value.get_string("asset_id")?).ok()?,
                     translation_key: value.get_string("translation_key")?.to_owned(),

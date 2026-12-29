@@ -1194,6 +1194,11 @@ impl JukeboxPlayableImpl {
         let raw_song = data
             .extract_string()
             .or_else(|| data.extract_compound().and_then(|c| c.get_string("song")))?;
+        if let Some(runtime) = crate::registry_runtime::jukebox_song_by_name(raw_song) {
+            return Some(Self {
+                song: runtime.registry_key,
+            });
+        }
         let song = crate::jukebox_song::JukeboxSong::from_name(
             raw_song.strip_prefix("minecraft:").unwrap_or(raw_song),
         )?;

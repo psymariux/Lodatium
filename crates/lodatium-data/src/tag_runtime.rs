@@ -80,6 +80,11 @@ impl RuntimeTagSnapshot {
 
     #[must_use]
     pub fn contains_id(&self, key: RegistryKey, tag: &str, id: u16) -> bool {
+        if tag.starts_with("__inline:")
+            && let Some(found) = crate::registry_runtime::inline_tag_contains_id(key, tag, id)
+        {
+            return found;
+        }
         if let Some(map) = self.by_key.get(&key) {
             return lookup_normalized(map, tag).is_some_and(|entry| entry.contains_id(id));
         }
@@ -102,6 +107,11 @@ impl RuntimeTagSnapshot {
 
     #[must_use]
     pub fn contains_name(&self, key: RegistryKey, tag: &str, name: &str) -> bool {
+        if tag.starts_with("__inline:")
+            && let Some(found) = crate::registry_runtime::inline_tag_contains_name(key, tag, name)
+        {
+            return found;
+        }
         if let Some(map) = self.by_key.get(&key) {
             return lookup_normalized(map, tag).is_some_and(|entry| entry.contains_name(name));
         }

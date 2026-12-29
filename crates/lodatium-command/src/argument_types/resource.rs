@@ -95,8 +95,12 @@ pub static ENTITY_TYPE_ARGUMENT: ResourceArgument =
 
 pub static ENCHANTMENT_ARGUMENT: ResourceArgument =
     ResourceArgument(ENCHANTMENT_REGISTRY, &|id: Identifier| {
-        lodatium_data::Enchantment::from_name(id.path())
-            .or_else(|| lodatium_data::Enchantment::from_name(&id.to_string()))
+        lodatium_data::Enchantment::from_name(&id.to_string())
+            .or_else(|| {
+                (id.namespace() == "minecraft")
+                    .then(|| lodatium_data::Enchantment::from_name(id.path()))
+                    .flatten()
+            })
             .map(|value| value as &'static (dyn Any + Send + Sync))
     });
 
