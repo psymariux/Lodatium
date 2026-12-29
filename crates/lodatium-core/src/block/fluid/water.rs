@@ -94,3 +94,66 @@ impl FlowingFluid for FlowingWater {
         world.level_info.load().game_rules.water_source_conversion
     }
 }
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use lodatium_data::dimension::Dimension;
+    use lodatium_world::{chunk::ChunkData, world::BlockFlags};
+
+    use crate::test_support::TestServer;
+
+    #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+    async fn generated_spring_water_flows_and_stale_tick_is_ignored() {
+        let server = TestServer::new();
+        let world = server.get_world_from_dimension(&Dimension::OVERWORLD);
+        world.level.loaded_chunks.insert(
+            BlockPos::new(8, 64, 8).chunk_position(),
+            ChunkData::empty_sync(0, 0),
+        );
+
+        let origin = BlockPos::new(8, 64, 8);
+        let floor = origin.down();
+        let hole = origin.offset(BlockDirection::East.to_offset());
+        world.set_block_state(
+            &floor,
+            Block::STONE.default_state.id,
+            BlockFlags::NOTIFY_ALL,
+        );
+        for dir in [
+            BlockDirection::North,
+            BlockDirection::South,
+            BlockDirection::West,
+        ] {
+            world.set_block_state(
+                &origin.offset(dir.to_offset()),
+                Block::STONE.default_state.id,
+                BlockFlags::NOTIFY_ALL,
+            );
+        }
+        world.set_block_state(
+            &hole.down(),
+            Block::STONE.default_state.id,
+            BlockFlags::NOTIFY_ALL,
+        );
+        world.set_block_state(
+            &origin,
+            Block::WATER.default_state.id,
+            BlockFlags::NOTIFY_ALL,
+        );
+
+        let water = FlowingWater;
+        water.on_scheduled_tick(&world, &Fluid::WATER, &origin);
+        assert_eq!(world.get_block(&hole), &Block::WATER);
+
+        // Replace origin with lava and ensure a stale water tick does not overwrite it.
+        let replaced = BlockPos::new(10, 64, 10);
+        world.set_block_state(
+            &replaced,
+            Block::LAVA.default_state.id,
+            BlockFlags::NOTIFY_ALL,
+        );
+        water.on_scheduled_tick(&world, &Fluid::WATER, &replaced);
+        assert_eq!(world.get_block(&replaced), &Block::LAVA);
+    }
+}

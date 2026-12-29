@@ -104,6 +104,14 @@ pub trait GenerationCache: HeightLimitView + BlockAccessor {
         }
     }
 
+    fn schedule_fluid_tick(&mut self, pos: BlockPos, fluid: &'static Fluid) {
+        if let Some(chunk) = self.get_chunk_mut(pos.0.x >> 4, pos.0.z >> 4)
+            && chunk.contains_feature_position(pos)
+        {
+            chunk.schedule_fluid_tick(pos.0.x, pos.0.y, pos.0.z, fluid);
+        }
+    }
+
     fn mark_above_for_post_processing(&mut self, mut pos: BlockPos) {
         let Some(chunk) = self.get_chunk_mut(pos.0.x >> 4, pos.0.z >> 4) else {
             return;
