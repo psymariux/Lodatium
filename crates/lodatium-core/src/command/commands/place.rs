@@ -14,14 +14,19 @@ use lodatium_world::world::{BlockAccessor, WorldPortalExt};
 use crate::command::argument_builder::{ArgumentBuilder, argument, command, literal};
 use crate::command::argument_types::argument_type::JavaClientArgumentType;
 use crate::command::argument_types::coordinates::block_pos::BlockPosArgumentType;
+use crate::command::argument_types::core::float::FloatArgumentType;
 use crate::command::argument_types::core::integer::IntegerArgumentType;
+use crate::command::argument_types::core::string::StringArgumentType;
 use crate::command::argument_types::identifier::IdentifierArgumentType;
 use crate::command::argument_types::registry_id::RegistryIdArgumentType;
 use crate::command::argument_types::template::TemplateNameArgumentType;
 use crate::command::context::command_context::CommandContext;
+use crate::command::errors::command_syntax_error::CommandSyntaxError;
 use crate::command::errors::error_types::CommandErrorType;
 use crate::command::node::dispatcher::CommandDispatcher;
 use crate::command::node::{CommandExecutor, CommandExecutorResult};
+use crate::command::suggestion::provider::{SuggestionProvider, SuggestionProviderResult};
+use crate::command::suggestion::suggestions::SuggestionsBuilder;
 use crate::world::block_placer::WorldBlockPlacer;
 use lodatium_world::generation::feature::placed_features::with_placed_configured_feature;
 use lodatium_world::generation::structure::structures::StructureGeneratorContext;
@@ -35,8 +40,8 @@ use lodatium_world::generation::structure::template::BlockPlacer;
 
 use lodatium_util::PermissionLvl;
 use lodatium_util::permission::{Permission, PermissionDefault, PermissionRegistry};
-use lodatium_util::random::RandomGenerator;
 use lodatium_util::random::legacy_rand::LegacyRand;
+use lodatium_util::random::{RandomGenerator, RandomImpl};
 
 const DESCRIPTION: &str = "Places a structure template in the world.";
 const PERMISSION: &str = "minecraft:command.place";
@@ -57,6 +62,141 @@ static FEATURE_INVALID: CommandErrorType<1> = CommandErrorType::new(
     translation::java::COMMANDS_PLACE_FEATURE_INVALID,
     "commands.place.feature.invalid",
 );
+static INVALID_ROTATION: CommandErrorType<1> =
+    CommandErrorType::new("Invalid rotation: %s", "Invalid rotation: %s");
+static INVALID_MIRROR: CommandErrorType<1> =
+    CommandErrorType::new("Invalid mirror: %s", "Invalid mirror: %s");
+
+fn parse_rotation(raw: &str) -> Result<Rotation, CommandSyntaxError> {
+    match raw {
+        "none" => Ok(Rotation::None),
+        "clockwise_90" => Ok(Rotation::Clockwise90),
+        "180" => Ok(Rotation::Rotate180),
+        "counterclockwise_90" => Ok(Rotation::CounterClockwise90),
+        other => {
+            Err(INVALID_ROTATION.create_without_context(TextComponent::text(other.to_owned())))
+        }
+    }
+}
+
+fn parse_mirror(raw: &str) -> Result<Mirror, CommandSyntaxError> {
+    match raw {
+        "none" => Ok(Mirror::None),
+        "left_right" => Ok(Mirror::LeftRight),
+        "front_back" => Ok(Mirror::FrontBack),
+        other => Err(INVALID_MIRROR.create_without_context(TextComponent::text(other.to_owned()))),
+    }
+}
+
+const fn rotated_bounds(size: Vector3<i32>, rotation: Rotation) -> Vector3<i32> {
+    match rotation {
+        Rotation::Clockwise90 | Rotation::CounterClockwise90 => {
+            Vector3::new(size.z, size.y, size.x)
+        }
+        Rotation::None | Rotation::Rotate180 => size,
+    }
+}
+
+struct StaticWordSuggestions(&'static [&'static str]);
+
+impl SuggestionProvider for StaticWordSuggestions {
+    fn suggest(
+        &self,
+        _context: &CommandContext,
+        mut builder: SuggestionsBuilder,
+    ) -> SuggestionProviderResult {
+        for word in self.0 {
+            builder = builder.suggest(*word);
+        }
+        builder.build()
+    }
+}
+
+struct TemplateOptionsPlacer<'a, P: BlockPlacer> {
+    inner: &'a mut P,
+    origin: Vector3<i32>,
+    mirror: Mirror,
+    bounds_size: Vector3<i32>,
+    integrity: f32,
+    rng: LegacyRand,
+    last_pos: Option<Vector3<i32>>,
+    last_skipped: bool,
+}
+
+impl<'a, P: BlockPlacer> TemplateOptionsPlacer<'a, P> {
+    const fn new(
+        inner: &'a mut P,
+        origin: Vector3<i32>,
+        mirror: Mirror,
+        bounds_size: Vector3<i32>,
+        integrity: f32,
+        seed: i32,
+    ) -> Self {
+        Self {
+            inner,
+            origin,
+            mirror,
+            bounds_size,
+            integrity,
+            rng: LegacyRand::from_seed(seed as u64),
+            last_pos: None,
+            last_skipped: false,
+        }
+    }
+}
+
+impl<P: BlockPlacer> BlockPlacer for TemplateOptionsPlacer<'_, P> {
+    fn get_block_state(&self, pos: &Vector3<i32>) -> BlockStateId {
+        self.inner.get_block_state(pos)
+    }
+
+    fn set_block_state(&mut self, pos: &Vector3<i32>, state: &lodatium_data::BlockState) {
+        if self.integrity < 1.0 && self.rng.next_f32() >= self.integrity {
+            self.last_skipped = true;
+            self.last_pos = None;
+            return;
+        }
+        let target_pos = if self.mirror == Mirror::None {
+            *pos
+        } else {
+            let local = Vector3::new(
+                pos.x - self.origin.x,
+                pos.y - self.origin.y,
+                pos.z - self.origin.z,
+            );
+            let mirrored = self.mirror.transform_pos(local, self.bounds_size);
+            Vector3::new(
+                self.origin.x + mirrored.x,
+                self.origin.y + mirrored.y,
+                self.origin.z + mirrored.z,
+            )
+        };
+        let target_state = if self.mirror == Mirror::None {
+            state
+        } else {
+            Block::from_id(state.id.to_block_id()).mirror(state.id, self.mirror)
+        };
+        self.inner.set_block_state(&target_pos, target_state);
+        self.last_pos = Some(target_pos);
+        self.last_skipped = false;
+    }
+
+    fn add_block_entity(&mut self, mut nbt: lodatium_nbt::compound::NbtCompound) {
+        if self.last_skipped {
+            return;
+        }
+        if let Some(pos) = self.last_pos {
+            nbt.put_int("x", pos.x);
+            nbt.put_int("y", pos.y);
+            nbt.put_int("z", pos.z);
+        }
+        self.inner.add_block_entity(nbt);
+    }
+
+    fn get_height(&self, heightmap: lodatium_util::HeightMap, x: i32, z: i32) -> Option<i32> {
+        self.inner.get_height(heightmap, x, z)
+    }
+}
 
 const CHUNK_DIM: i32 = 16;
 
@@ -135,6 +275,14 @@ impl CommandExecutor for PlaceTemplateExecutor {
             let p = context.source.position;
             BlockPos::new(p.x as i32, p.y as i32, p.z as i32)
         });
+        let rotation = StringArgumentType::get(context, "rotation")
+            .ok()
+            .map_or(Ok(Rotation::None), parse_rotation)?;
+        let mirror = StringArgumentType::get(context, "mirror")
+            .ok()
+            .map_or(Ok(Mirror::None), parse_mirror)?;
+        let integrity = FloatArgumentType::get(context, "integrity").unwrap_or(1.0);
+        let seed = IntegerArgumentType::get(context, "seed").unwrap_or(0);
 
         let template_name = template_name
             .strip_prefix("minecraft:")
@@ -149,17 +297,40 @@ impl CommandExecutor for PlaceTemplateExecutor {
         };
 
         let mut placer = WorldBlockPlacer::new(context.world());
-        lodatium_world::generation::structure::template::place_template(
-            &mut placer,
-            &template,
-            block_pos.0,
-            (0, 0),
-            Rotation::None,
-            false,
-            false,
-            &[],
-            None,
-        );
+        if mirror == Mirror::None && integrity >= 1.0 {
+            lodatium_world::generation::structure::template::place_template(
+                &mut placer,
+                &template,
+                block_pos.0,
+                (0, 0),
+                rotation,
+                false,
+                false,
+                &[],
+                None,
+            );
+        } else {
+            let bounds = rotated_bounds(template.size, rotation);
+            let mut wrapped = TemplateOptionsPlacer::new(
+                &mut placer,
+                block_pos.0,
+                mirror,
+                bounds,
+                integrity,
+                seed,
+            );
+            lodatium_world::generation::structure::template::place_template(
+                &mut wrapped,
+                &template,
+                block_pos.0,
+                (0, 0),
+                rotation,
+                false,
+                false,
+                &[],
+                None,
+            );
+        }
 
         placer.finalize();
         context
@@ -699,6 +870,48 @@ fn apply_delta(
     }
 }
 
+fn template_subcommand() -> crate::command::argument_builder::LiteralArgumentBuilder {
+    literal("template").then(
+        argument("template", TemplateNameArgumentType)
+            .executes(PlaceTemplateExecutor)
+            .then(
+                argument("pos", BlockPosArgumentType)
+                    .executes(PlaceTemplateExecutor)
+                    .then(
+                        argument("rotation", StringArgumentType::SingleWord)
+                            .suggests(StaticWordSuggestions(&[
+                                "none",
+                                "clockwise_90",
+                                "180",
+                                "counterclockwise_90",
+                            ]))
+                            .executes(PlaceTemplateExecutor)
+                            .then(
+                                argument("mirror", StringArgumentType::SingleWord)
+                                    .suggests(StaticWordSuggestions(&[
+                                        "none",
+                                        "left_right",
+                                        "front_back",
+                                    ]))
+                                    .executes(PlaceTemplateExecutor)
+                                    .then(
+                                        argument("integrity", FloatArgumentType::new(0.0, 1.0))
+                                            .executes(PlaceTemplateExecutor)
+                                            .then(
+                                                argument("seed", IntegerArgumentType::any())
+                                                    .executes(PlaceTemplateExecutor)
+                                                    .then(
+                                                        literal("strict")
+                                                            .executes(PlaceTemplateExecutor),
+                                                    ),
+                                            ),
+                                    ),
+                            ),
+                    ),
+            ),
+    )
+}
+
 pub fn register(dispatcher: &mut CommandDispatcher, registry: &PermissionRegistry) {
     registry.register_permission_or_panic(Permission::new(
         PERMISSION,
@@ -709,15 +922,7 @@ pub fn register(dispatcher: &mut CommandDispatcher, registry: &PermissionRegistr
     dispatcher.register(
         command("place", DESCRIPTION)
             .requires(PERMISSION)
-            .then(
-                literal("template").then(
-                    argument("template", TemplateNameArgumentType)
-                        .executes(PlaceTemplateExecutor)
-                        .then(
-                            argument("pos", BlockPosArgumentType).executes(PlaceTemplateExecutor),
-                        ),
-                ),
-            )
+            .then(template_subcommand())
             .then(
                 literal("jigsaw").then(
                     argument(
@@ -764,4 +969,86 @@ pub fn register(dispatcher: &mut CommandDispatcher, registry: &PermissionRegistr
                 ),
             ),
     );
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    struct RecordingPlacer {
+        placed: Vec<(Vector3<i32>, BlockStateId)>,
+        entities: Vec<lodatium_nbt::compound::NbtCompound>,
+    }
+
+    impl BlockPlacer for RecordingPlacer {
+        fn get_block_state(&self, _pos: &Vector3<i32>) -> BlockStateId {
+            Block::AIR.default_state.id
+        }
+
+        fn set_block_state(&mut self, pos: &Vector3<i32>, state: &lodatium_data::BlockState) {
+            self.placed.push((*pos, state.id));
+        }
+
+        fn add_block_entity(&mut self, nbt: lodatium_nbt::compound::NbtCompound) {
+            self.entities.push(nbt);
+        }
+
+        fn get_height(
+            &self,
+            _heightmap: lodatium_util::HeightMap,
+            _x: i32,
+            _z: i32,
+        ) -> Option<i32> {
+            None
+        }
+    }
+
+    #[test]
+    fn parse_rotation_and_mirror_validate_inputs() {
+        assert_eq!(parse_rotation("none").ok(), Some(Rotation::None));
+        assert_eq!(
+            parse_rotation("clockwise_90").ok(),
+            Some(Rotation::Clockwise90)
+        );
+        assert_eq!(parse_rotation("180").ok(), Some(Rotation::Rotate180));
+        assert_eq!(
+            parse_rotation("counterclockwise_90").ok(),
+            Some(Rotation::CounterClockwise90)
+        );
+        assert!(parse_rotation("invalid").is_err());
+
+        assert_eq!(parse_mirror("none").ok(), Some(Mirror::None));
+        assert_eq!(parse_mirror("left_right").ok(), Some(Mirror::LeftRight));
+        assert_eq!(parse_mirror("front_back").ok(), Some(Mirror::FrontBack));
+        assert!(parse_mirror("invalid").is_err());
+    }
+
+    #[test]
+    fn template_options_placer_applies_mirror_and_integrity() {
+        let origin = Vector3::new(10, 64, 20);
+        let bounds = Vector3::new(4, 2, 3);
+
+        let mut zero_inner = RecordingPlacer {
+            placed: Vec::new(),
+            entities: Vec::new(),
+        };
+        let mut zero =
+            TemplateOptionsPlacer::new(&mut zero_inner, origin, Mirror::None, bounds, 0.0, 42);
+        zero.set_block_state(&Vector3::new(10, 64, 20), Block::STONE.default_state);
+        zero.add_block_entity(lodatium_nbt::compound::NbtCompound::new());
+        assert!(zero_inner.placed.is_empty());
+        assert!(zero_inner.entities.is_empty());
+
+        let mut full_inner = RecordingPlacer {
+            placed: Vec::new(),
+            entities: Vec::new(),
+        };
+        let mut full =
+            TemplateOptionsPlacer::new(&mut full_inner, origin, Mirror::FrontBack, bounds, 1.0, 42);
+        full.set_block_state(&Vector3::new(10, 64, 20), Block::STONE.default_state);
+        full.add_block_entity(lodatium_nbt::compound::NbtCompound::new());
+        assert_eq!(full_inner.placed.len(), 1);
+        assert_eq!(full_inner.placed[0].0, Vector3::new(13, 64, 20));
+        assert_eq!(full_inner.entities[0].get_int("x"), Some(13));
+    }
 }
