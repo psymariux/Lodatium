@@ -16,7 +16,7 @@ use crate::command::errors::command_syntax_error::CommandSyntaxError;
 use crate::command::errors::error_types::CommandErrorType;
 use crate::command::node::dispatcher::CommandDispatcher;
 use crate::command::node::{CommandExecutor, CommandExecutorResult};
-use crate::world::border::{MAX_CENTER_COORDINATE, MAX_SIZE};
+use crate::world::border::MAX_SIZE;
 
 const DESCRIPTION: &str = "Manages the world border.";
 const PERMISSION: &str = "minecraft:command.worldborder";
@@ -78,9 +78,10 @@ fn set_size(
         if distance < 1.0 {
             return Err(ERROR_TOO_SMALL.create_without_context());
         }
-        if distance > MAX_SIZE {
+        let max_size = (world.max_world_size() * 2.0).min(MAX_SIZE);
+        if distance > max_size {
             return Err(
-                ERROR_TOO_BIG.create_without_context(TextComponent::text(format!("{MAX_SIZE:.0}")))
+                ERROR_TOO_BIG.create_without_context(TextComponent::text(format!("{max_size:.0}")))
             );
         }
 
@@ -150,9 +151,10 @@ fn set_center(source: &CommandSource, center: Vector2<f64>) -> Result<i32, Comma
         return Err(ERROR_SAME_CENTER.create_without_context());
     }
 
-    if center.x.abs() > MAX_CENTER_COORDINATE || center.y.abs() > MAX_CENTER_COORDINATE {
+    let max_center = world.max_world_size();
+    if center.x.abs() > max_center || center.y.abs() > max_center {
         return Err(ERROR_TOO_FAR_OUT
-            .create_without_context(TextComponent::text(format!("{MAX_CENTER_COORDINATE:.0}"))));
+            .create_without_context(TextComponent::text(format!("{max_center:.0}"))));
     }
 
     // A cancelled move reports the center as it still is.

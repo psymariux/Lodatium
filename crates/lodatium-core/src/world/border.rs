@@ -20,6 +20,22 @@ pub const MAX_SIZE: f64 = 5.999_997e7;
 pub const MAX_CENTER_COORDINATE: f64 = 2.999_998_4e7;
 
 impl World {
+    /// Returns the configured maximum world border radius in blocks.
+    #[must_use]
+    pub fn max_world_size(&self) -> f64 {
+        self.server
+            .upgrade()
+            .map_or(MAX_CENTER_COORDINATE, |server| {
+                f64::from(
+                    server
+                        .advanced_config
+                        .world
+                        .max_world_size
+                        .clamp(1, 29_999_984),
+                )
+            })
+    }
+
     /// Moves the world border unless a plugin cancels it, and returns the center it ends up with.
     pub fn set_border_center(self: &Arc<Self>, mut x: f64, mut z: f64) -> (f64, f64) {
         let (old_x, old_z) = {
@@ -35,9 +51,9 @@ impl World {
                 WorldBorderCenterChangeEvent::new(self.clone(), old_x, old_z, x, z),
             );
             // A value changed by a plugin must be one the command accepts.
-            let accepted = |new: f64, asked: f64| {
-                new.to_bits() == asked.to_bits() || new.abs() <= MAX_CENTER_COORDINATE
-            };
+            let max_center = self.max_world_size();
+            let accepted =
+                |new: f64, asked: f64| new.to_bits() == asked.to_bits() || new.abs() <= max_center;
             if event.cancelled || !accepted(event.new_x, x) || !accepted(event.new_z, z) {
                 return (old_x, old_z);
             }
@@ -70,9 +86,10 @@ impl World {
                 &server,
                 WorldBorderBoundsChangeEvent::new(self.clone(), old_size, size, duration_ms),
             );
+            let max_size = (self.max_world_size() * 2.0).min(MAX_SIZE);
             if event.cancelled
                 || !(event.new_size.to_bits() == size.to_bits()
-                    || (1.0..=MAX_SIZE).contains(&event.new_size))
+                    || (1.0..=max_size).contains(&event.new_size))
             {
                 return None;
             }
@@ -486,5 +503,47 @@ mod tests {
             border.outside_border_damage(Vector3::new(21.0, 0.0, 0.0), &box_at(21.0)),
             None
         );
+    }
+
+    #[tokio::test]
+    async fn max_world_size_limits_worldborder_set_and_center()
+    -> Result<(), Box<dyn std::error::Error>> {
+        use crate::command::CommandSender;
+        use crate::entity::ai::test_support;
+        use lodatium_data::dimension::Dimension;
+
+        let folder = tempfile::tempdir()?;
+        let server = test_support::server_with(&folder, |cfg| {
+            cfg.world.max_world_size = 500;
+        })
+        .await?;
+        let world = server.get_world_from_dimension(&Dimension::OVERWORLD);
+        assert_eq!(world.worldborder.lock().unwrap().new_diameter, 1000.0);
+
+        let source = CommandSender::Console.into_source(&server);
+        let dispatcher = server.command_dispatcher.load();
+        assert!(
+            dispatcher
+                .execute_input("worldborder set 1001", &source)
+                .is_err()
+        );
+        dispatcher
+            .execute_input("worldborder set 900", &source)
+            .map_err(|e| format!("{e:?}"))?;
+        assert_eq!(world.worldborder.lock().unwrap().new_diameter, 900.0);
+        dispatcher
+            .execute_input("worldborder set 1000", &source)
+            .map_err(|e| format!("{e:?}"))?;
+        assert_eq!(world.worldborder.lock().unwrap().new_diameter, 1000.0);
+        assert!(
+            dispatcher
+                .execute_input("worldborder center 501 0", &source)
+                .is_err()
+        );
+        dispatcher
+            .execute_input("worldborder center 500.0 0", &source)
+            .map_err(|e| format!("{e:?}"))?;
+        assert_eq!(world.worldborder.lock().unwrap().center_x, 500.0);
+        Ok(())
     }
 }

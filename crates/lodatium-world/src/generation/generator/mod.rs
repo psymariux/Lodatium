@@ -725,6 +725,25 @@ impl WorldGenerator {
         }
     }
 
+    /// Disables vanilla structure generation and `/locate` lookups on this generator when unshared.
+    pub fn disable_structures(&mut self) {
+        match self {
+            Self::Noise(noise_gen) => {
+                if let Some(generator) = Arc::get_mut(noise_gen) {
+                    generator.disable_structures();
+                }
+            }
+            Self::Hybrid(hybrid) => {
+                if let Some(vanilla) = hybrid.vanilla.as_mut()
+                    && let Some(generator) = Arc::get_mut(vanilla)
+                {
+                    generator.disable_structures();
+                }
+            }
+            Self::Flat(_) | Self::Custom(_) => {}
+        }
+    }
+
     /// See [`VanillaGenerator::can_locate_structure`]. Other generators keep every structure.
     #[must_use]
     pub fn can_locate_structure(&self, set_index: usize, key: StructureKeys) -> bool {
@@ -949,6 +968,12 @@ fn pack_carvers(
 }
 
 impl VanillaGenerator {
+    /// Disables vanilla structure placement and `/locate` lookups on this generator.
+    pub fn disable_structures(&mut self) {
+        self.enabled_structure_sets.clear();
+        self.configured_structure_sets.clear();
+    }
+
     /// Whether `/locate` may look for `key` through the set at `set_index`, like vanilla
     /// `ChunkGeneratorStructureState.getPlacementsForStructure`: the set has to generate in
     /// this dimension and one of the structure's own biomes has to be possible here.

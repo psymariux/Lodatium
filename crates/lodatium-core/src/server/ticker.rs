@@ -42,7 +42,52 @@ impl TickSchedule {
 pub struct Ticker;
 
 impl Ticker {
+    /// Returns the elapsed stall duration in milliseconds if the current tick exceeded `max_tick_time_ms`.
+    #[must_use]
+    pub const fn check_tick_watchdog(
+        last_tick_start_ms: i64,
+        now_ms: i64,
+        max_tick_time_ms: i64,
+    ) -> Option<i64> {
+        if max_tick_time_ms <= 0 || last_tick_start_ms <= 0 {
+            return None;
+        }
+        let elapsed = now_ms.saturating_sub(last_tick_start_ms);
+        if elapsed > max_tick_time_ms {
+            Some(elapsed)
+        } else {
+            None
+        }
+    }
+
     pub(crate) fn spawn(server: Arc<Server>) -> std::io::Result<()> {
+        let max_tick_time_ms = server.advanced_config.world.max_tick_time_ms;
+        if max_tick_time_ms > 0 {
+            let watchdog_server = server.clone();
+            let stop = server.stop_token.clone();
+            server.spawn_task(async move {
+                let mut interval = tokio::time::interval(Duration::from_secs(1));
+                loop {
+                    tokio::select! {
+                        _ = interval.tick() => {}
+                        () = stop.cancelled() => break,
+                    }
+                    let started = watchdog_server.last_tick_start_ms.load(Ordering::Relaxed);
+                    let now_ms = std::time::SystemTime::now()
+                        .duration_since(std::time::UNIX_EPOCH)
+                        .map_or(0, |d| i64::try_from(d.as_millis()).unwrap_or(i64::MAX));
+                    if let Some(elapsed) =
+                        Self::check_tick_watchdog(started, now_ms, max_tick_time_ms)
+                    {
+                        tracing::error!(
+                            "A single server tick took {elapsed}ms (limit {max_tick_time_ms}ms); stopping server"
+                        );
+                        stop.cancel();
+                        break;
+                    }
+                }
+            });
+        }
         // Register before spawning so shutdown cannot miss the last tick.
         let token = server.tasks.token();
         std::thread::Builder::new()
@@ -71,6 +116,12 @@ impl Ticker {
         'ticker: loop {
             // Doubles as the tick-duration start, so the loop reads the clock twice.
             let tick_start_nanos = elapsed_nanos(base);
+            let tick_wall_ms = std::time::SystemTime::now()
+                .duration_since(std::time::UNIX_EPOCH)
+                .map_or(0, |d| i64::try_from(d.as_millis()).unwrap_or(i64::MAX));
+            server
+                .last_tick_start_ms
+                .store(tick_wall_ms, Ordering::Relaxed);
             let manager = &server.tick_rate_manager;
             let sprinting = manager.is_sprinting();
             let this_tick_nanos = if sprinting {
@@ -296,5 +347,16 @@ mod tests {
 
         assert_eq!(schedule.next_tick_nanos, 100 * TICK_20_TPS);
         assert_eq!(schedule.last_overload_warning_nanos, NEVER_WARNED);
+    }
+
+    #[test]
+    fn watchdog_detects_stalled_tick_and_respects_disabled() {
+        assert_eq!(Ticker::check_tick_watchdog(0, 100_000, 60_000), None);
+        assert_eq!(Ticker::check_tick_watchdog(1_000, 100_000, 0), None);
+        assert_eq!(Ticker::check_tick_watchdog(1_000, 61_000, 60_000), None);
+        assert_eq!(
+            Ticker::check_tick_watchdog(1_000, 62_000, 60_000),
+            Some(61_000)
+        );
     }
 }

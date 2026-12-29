@@ -53,6 +53,18 @@ pub struct JavaConfig {
     /// Byte limits for books edited by clients.
     #[toml(default = Self::default().book_size)]
     pub book_size: BookSizeConfig,
+    /// Whether the server responds to status list pings.
+    #[serde(alias = "enable-status")]
+    #[toml(default = Self::default().enable_status, alias = "enable-status")]
+    pub enable_status: bool,
+    /// Whether clients must accept the code of conduct during configuration.
+    #[serde(alias = "enable-code-of-conduct")]
+    #[toml(default = Self::default().enable_code_of_conduct, alias = "enable-code-of-conduct")]
+    pub enable_code_of_conduct: bool,
+    /// Inline code of conduct text shown when `enable_code_of_conduct` is true.
+    #[serde(alias = "code-of-conduct")]
+    #[toml(default = Self::default().code_of_conduct, alias = "code-of-conduct")]
+    pub code_of_conduct: String,
 }
 
 impl Default for JavaConfig {
@@ -76,6 +88,9 @@ impl Default for JavaConfig {
             authentication: AuthenticationConfig::default(),
             packet_limiter: PacketLimiterConfig::default(),
             book_size: BookSizeConfig::default(),
+            enable_status: true,
+            enable_code_of_conduct: false,
+            code_of_conduct: String::new(),
         }
     }
 }

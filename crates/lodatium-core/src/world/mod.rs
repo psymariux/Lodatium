@@ -565,6 +565,19 @@ impl World {
             .await
     }
 
+    fn initial_border_size(server: &Weak<Server>) -> f64 {
+        server.upgrade().map_or(5.999_996_8E7, |server| {
+            (f64::from(
+                server
+                    .advanced_config
+                    .world
+                    .max_world_size
+                    .clamp(1, 29_999_984),
+            ) * 2.0)
+                .min(5.999_996_8E7)
+        })
+    }
+
     #[must_use]
     pub fn load(
         level: Arc<Level>,
@@ -604,7 +617,14 @@ impl World {
         chunk_loading.send_change();
         drop(chunk_loading);
 
-        let mut worldborder = Worldborder::new(0.0, 0.0, 5.999_996_8E7, 0, 5, 300);
+        let mut worldborder = Worldborder::new(
+            0.0,
+            0.0,
+            Self::initial_border_size(&server),
+            0,
+            5,
+            300,
+        );
         let info = level_info.load();
         worldborder.damage_per_block = info.border_damage_per_block as f32;
         worldborder.buffer = info.border_safe_zone as f32;

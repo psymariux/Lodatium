@@ -28,7 +28,31 @@ pub struct LevelConfig {
     #[serde(default)]
     #[toml(default = Self::default().chunk_io_threads)]
     pub chunk_io_threads: usize,
+    /// Maximum world border radius in blocks (clamped to `1..=29_999_984`).
+    #[serde(default = "default_max_world_size", alias = "max-world-size")]
+    #[toml(default = Self::default().max_world_size, alias = "max-world-size")]
+    pub max_world_size: u32,
+    /// Maximum single tick duration in milliseconds before watchdog stops the server (`<= 0` disables).
+    #[serde(default = "default_max_tick_time_ms", alias = "max-tick-time")]
+    #[toml(default = Self::default().max_tick_time_ms, alias = "max-tick-time")]
+    pub max_tick_time_ms: i64,
+    /// Whether newly generated chunks include vanilla structures.
+    #[serde(default = "default_true", alias = "generate-structures")]
+    #[toml(default = Self::default().generate_structures, alias = "generate-structures")]
+    pub generate_structures: bool,
     // TODO: More options
+}
+
+const fn default_max_world_size() -> u32 {
+    29_999_984
+}
+
+const fn default_max_tick_time_ms() -> i64 {
+    60_000
+}
+
+const fn default_true() -> bool {
+    true
 }
 
 /// Safety margins for ticking entities in parallel islands. Lower values tick more entities in
@@ -95,6 +119,9 @@ impl Default for LevelConfig {
             autosave_ticks: default_autosave_ticks(),
             entity_islands: EntityIslandsConfig::default(),
             chunk_io_threads: 0,
+            max_world_size: default_max_world_size(),
+            max_tick_time_ms: default_max_tick_time_ms(),
+            generate_structures: true,
         }
     }
 }

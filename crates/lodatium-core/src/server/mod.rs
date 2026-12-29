@@ -202,6 +202,8 @@ pub struct Server {
     pub tick_count: AtomicI32,
     /// Consecutive ticks observed while the server is empty
     empty_ticks: AtomicI32,
+    /// Wall-clock start timestamp in milliseconds of the current tick (0 before first tick).
+    pub last_tick_start_ms: AtomicI64,
     /// Owns the server-wide tick profiling session used by `/debug`.
     pub(crate) debug_profiler: debug_profiler::DebugProfiler,
     /// The metrics recording session driven by `/perf`
@@ -302,6 +304,8 @@ impl Server {
                 );
                 let mut default_data =
                     LevelData::from_world_generator(basic_config.seed, &overworld_gen);
+                default_data.world_gen_settings.generate_structures =
+                    advanced_config.world.generate_structures;
                 if basic_config.hardcore {
                     default_data.enable_hardcore();
                 }
@@ -474,6 +478,7 @@ impl Server {
             aggregated_tick_times_nanos: AtomicI64::new(0),
             tick_count: AtomicI32::new(0),
             empty_ticks: AtomicI32::new(0),
+            last_tick_start_ms: AtomicI64::new(0),
             debug_profiler: debug_profiler::DebugProfiler::new(),
             perf_profiler: perf_profiler::PerfProfiler::default(),
             jfr_profiler: std::sync::Mutex::new(
@@ -1294,7 +1299,47 @@ impl Server {
         DatapackManager::is_feature_enabled(self, feature)
     }
 
+    /// Checks available disk space on `path` and returns `Some(free_bytes)` when below `threshold_bytes`.
+    #[cfg(unix)]
+    pub(crate) fn check_low_disk_space(
+        path: &std::path::Path,
+        threshold_bytes: u64,
+    ) -> Option<u64> {
+        use std::ffi::CString;
+        use std::os::unix::ffi::OsStrExt;
+        fn stat_to_u64<T: TryInto<u64>>(value: T) -> u64 {
+            value.try_into().unwrap_or(0)
+        }
+        let c_path = CString::new(path.as_os_str().as_bytes()).ok()?;
+        // SAFETY: libc::statvfs is a plain C struct whose all-zero bit pattern is valid.
+        let mut stat: libc::statvfs = unsafe { std::mem::zeroed() };
+        // SAFETY: c_path is a valid NUL-terminated string and &raw mut stat points to valid writable storage.
+        if unsafe { libc::statvfs(c_path.as_ptr(), &raw mut stat) } != 0 {
+            return None;
+        }
+        let available = stat_to_u64(stat.f_bavail).saturating_mul(stat_to_u64(stat.f_frsize));
+        (available < threshold_bytes).then_some(available)
+    }
+
+    #[cfg(not(unix))]
+    pub(crate) fn check_low_disk_space(
+        _path: &std::path::Path,
+        _threshold_bytes: u64,
+    ) -> Option<u64> {
+        None
+    }
+
     pub async fn save_all(&self) -> Result<(), String> {
+        const LOW_DISK_THRESHOLD_BYTES: u64 = 64 * 1024 * 1024;
+        if let Some(free_bytes) = Self::check_low_disk_space(
+            &self.basic_config.get_world_path(),
+            LOW_DISK_THRESHOLD_BYTES,
+        ) {
+            warn!(
+                "Low disk space on world directory ({} MiB available)",
+                free_bytes / (1024 * 1024)
+            );
+        }
         self.management_hub.broadcast_server_saving();
 
         let mut result = Ok(());

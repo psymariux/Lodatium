@@ -46,6 +46,18 @@ impl<W: AsyncWrite + Unpin> TCPNetworkEncoder<W> {
         self.compression = Some(compression_info);
     }
 
+    /// Writes unframed raw bytes directly to the underlying stream and flushes.
+    pub async fn write_raw_bytes(&mut self, bytes: &[u8]) -> Result<(), PacketEncodeError> {
+        self.writer
+            .write_all(bytes)
+            .await
+            .map_err(|e| PacketEncodeError::Message(e.to_string()))?;
+        self.writer
+            .flush()
+            .await
+            .map_err(|e| PacketEncodeError::Message(e.to_string()))
+    }
+
     /// NOTE: Encryption can only be set; a minecraft stream cannot go back to being unencrypted
     pub fn set_encryption(
         &mut self,

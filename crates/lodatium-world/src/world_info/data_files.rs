@@ -471,6 +471,7 @@ fn read_world_gen_settings_file(path: &Path) -> Option<WorldGenSettings> {
                     return None;
                 };
                 let seed = c.get_long("seed")?;
+                let generate_structures = c.get_bool("generate_structures").unwrap_or(true);
                 let mut dimensions = std::collections::HashMap::new();
                 if let Some(dims_comp) = c.get_compound("dimensions") {
                     for (dim_name, dim_tag) in &dims_comp.child_tags {
@@ -530,7 +531,11 @@ fn read_world_gen_settings_file(path: &Path) -> Option<WorldGenSettings> {
                         }
                     }
                 }
-                Some(WorldGenSettings { seed, dimensions })
+                Some(WorldGenSettings {
+                    seed,
+                    dimensions,
+                    generate_structures,
+                })
             }
             Err(e) => {
                 warn!("Failed to deserialize {}: {e}", path.display());
@@ -566,7 +571,7 @@ pub fn write_world_gen_settings(
     let mut inner = NbtCompound::new();
     inner.put_int("DataVersion", data_version);
     inner.put_long("seed", settings.seed);
-    inner.put_bool("generate_structures", true);
+    inner.put_bool("generate_structures", settings.generate_structures);
     inner.put_bool("bonus_chest", false);
 
     let mut dims_comp = NbtCompound::new();
@@ -1520,6 +1525,19 @@ mod tests {
         assert!(!minimal_loaded.unlimited_tracking);
         assert!(!minimal_loaded.locked);
         assert!(minimal_loaded.colors.iter().all(|&b| b == 0));
+        Ok(())
+    }
+
+    #[test]
+    fn world_gen_settings_round_trips_generate_structures_false()
+    -> Result<(), Box<dyn std::error::Error>> {
+        let dir = tempfile::tempdir()?;
+        let mut settings = WorldGenSettings::new(lodatium_util::world_seed::Seed(42));
+        settings.generate_structures = false;
+        write_world_gen_settings(dir.path(), &settings, MAXIMUM_SUPPORTED_WORLD_DATA_VERSION)?;
+        let loaded = read_world_gen_settings(dir.path()).expect("world_gen_settings.dat");
+        assert!(!loaded.generate_structures);
+        assert_eq!(loaded.seed, 42);
         Ok(())
     }
 }
