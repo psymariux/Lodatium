@@ -322,6 +322,7 @@ impl BedrockClient {
                                         clicked_pos: data.block_position,
                                         clicked_face: face,
                                         cursor_pos: data.click_position,
+                                        inside_block: false,
                                     };
 
                                     if let Ok(Some(_)) = server.block_registry.place_block(

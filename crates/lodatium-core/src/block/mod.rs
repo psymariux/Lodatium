@@ -112,6 +112,17 @@ pub trait BlockBehaviour: Send + Sync {
         true
     }
 
+    fn must_survive_on_place(&self) -> bool {
+        true
+    }
+
+    fn update_placement_context(
+        &self,
+        _args: UpdatePlacementContextArgs<'_>,
+    ) -> PlacementContextUpdate {
+        PlacementContextUpdate::Default
+    }
+
     fn can_update_at(&self, _args: CanUpdateAtArgs<'_>) -> bool {
         false
     }
@@ -375,6 +386,28 @@ pub struct BlockPlaceContext {
     pub clicked_pos: BlockPos,
     pub clicked_face: BlockDirection,
     pub cursor_pos: Vector3<f32>,
+    pub inside_block: bool,
+}
+
+pub struct UpdatePlacementContextArgs<'a> {
+    pub world: &'a World,
+    pub block: &'a Block,
+    pub player: &'a Player,
+    pub place_context: &'a BlockPlaceContext,
+}
+
+pub enum PlacementContextUpdate {
+    Default,
+    PlaceAt {
+        pos: BlockPos,
+        face: BlockDirection,
+        replacing: BlockIsReplacing,
+        expected: BlockStateId,
+    },
+    OutOfWorld {
+        too_high: bool,
+    },
+    Cancel,
 }
 
 pub struct OnPlaceArgs<'a> {

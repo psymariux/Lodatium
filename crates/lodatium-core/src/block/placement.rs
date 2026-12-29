@@ -21,7 +21,7 @@ use crate::block::entities::{
     trial_spawner::TrialSpawnerBlockEntity,
 };
 use crate::block::registry::BlockRegistry;
-use crate::block::{BlockIsReplacing, BlockPlaceContext};
+use crate::block::{BlockIsReplacing, BlockPlaceContext, PlacementContextUpdate};
 use crate::entity::EntityBase;
 use crate::entity::player::Player;
 use crate::entity::player::advancement::trigger::AdvancementTrigger;
@@ -45,6 +45,18 @@ pub(crate) fn can_replace_with_other_block(block: &Block, state: &BlockState) ->
     }
     // Sculk veins allow replacement by another block despite their state flag.
     block == &Block::SCULK_VEIN || state.replaceable()
+}
+
+fn send_build_too_high(player: &Player, top_y: i32) {
+    player.send_system_message_raw(
+        &TextComponent::translate_cross(
+            translation::java::BUILD_TOOHIGH,
+            translation::bedrock::BUILD_TOOHIGH,
+            vec![TextComponent::text(top_y.to_string())],
+        )
+        .color_named(NamedColor::Red),
+        true,
+    );
 }
 
 fn entity_blocks_block_placement(entity: &dyn EntityBase) -> bool {
@@ -213,27 +225,37 @@ impl BlockRegistry {
             _ => {}
         }
 
-        if location.0.y + face.to_offset().y < world.get_bottom_y() {
-            return Err(BlockPlacingError::BlockOutOfWorld);
-        }
-
-        if location.0.y + face.to_offset().y > world.get_top_y() {
-            player.send_system_message_raw(
-                &TextComponent::translate_cross(
-                    translation::java::BUILD_TOOHIGH,
-                    translation::bedrock::BUILD_TOOHIGH,
-                    vec![TextComponent::text((world.get_top_y()).to_string())],
-                )
-                .color_named(NamedColor::Red),
-                true,
-            );
-            return Err(BlockPlacingError::BlockOutOfWorld);
-        }
-
-        let Some((final_block_pos, final_face, replacing, expected)) =
-            self.placement_target_with_state(&world, player, placed_block, place_context)
-        else {
-            return Ok(None);
+        let (final_block_pos, final_face, replacing, expected) = match self
+            .update_placement_context(&world, placed_block, player, place_context)
+        {
+            PlacementContextUpdate::Default => {
+                if location.0.y + face.to_offset().y < world.get_bottom_y() {
+                    return Err(BlockPlacingError::BlockOutOfWorld);
+                }
+                if location.0.y + face.to_offset().y > world.get_top_y() {
+                    send_build_too_high(player, world.get_top_y());
+                    return Err(BlockPlacingError::BlockOutOfWorld);
+                }
+                let Some(target) =
+                    self.placement_target_with_state(&world, player, placed_block, place_context)
+                else {
+                    return Ok(None);
+                };
+                target
+            }
+            PlacementContextUpdate::PlaceAt {
+                pos,
+                face,
+                replacing,
+                expected,
+            } => (pos, face, replacing, expected),
+            PlacementContextUpdate::OutOfWorld { too_high } => {
+                if too_high {
+                    send_build_too_high(player, world.get_top_y());
+                }
+                return Err(BlockPlacingError::BlockOutOfWorld);
+            }
+            PlacementContextUpdate::Cancel => return Ok(None),
         };
 
         if world.is_in_spawn_protection(player, &final_block_pos) {
@@ -245,17 +267,19 @@ impl BlockRegistry {
             return Ok(None);
         }
 
-        if !self.can_place_at(
-            Some(server),
-            Some(&*world),
-            &*world,
-            Some(player),
-            placed_block,
-            placed_block.default_state,
-            &final_block_pos,
-            Some(final_face),
-            Some(place_context),
-        ) {
+        if self.must_survive_on_place(placed_block)
+            && !self.can_place_at(
+                Some(server),
+                Some(&*world),
+                &*world,
+                Some(player),
+                placed_block,
+                placed_block.default_state,
+                &final_block_pos,
+                Some(final_face),
+                Some(place_context),
+            )
+        {
             return Ok(None);
         }
 
