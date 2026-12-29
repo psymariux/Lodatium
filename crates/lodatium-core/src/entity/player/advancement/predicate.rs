@@ -1748,7 +1748,9 @@ pub enum CriterionConditions {
     PlayerKilledEntity(KilledEntityPredicate),
     KilledByArrow(KilledByArrowPredicate),
     ChangedDimension(DimensionPredicate),
-    SleptInBed,
+    SleptInBed {
+        player: Option<EntityPredicate>,
+    },
     ConsumeItem(ItemPredicate),
     PlacedBlock(PlacedBlockPredicate),
     EnterBlock(TagOrIdMatcher),
@@ -1761,14 +1763,36 @@ pub enum CriterionConditions {
     },
     UsedTotem(ItemPredicate),
     EntityHurtPlayer(DamagePredicate),
-    EntityKilledPlayer,
+    EntityKilledPlayer {
+        entity: Option<EntityPredicate>,
+    },
     PlayerHurtEntity(DamagePredicate),
     BredAnimals(BredAnimalsPredicate),
-    UsedEnderEye,
+    UsedEnderEye {
+        distance: Option<FloatBounds>,
+    },
     ItemUsedOnBlock(ItemUsedOnBlockPredicate),
+    DefaultBlockUse {
+        player: Option<EntityPredicate>,
+        location: Option<LocationPredicate>,
+    },
+    AnyBlockUse {
+        player: Option<EntityPredicate>,
+        location: Option<LocationPredicate>,
+    },
+    VoluntaryExile {
+        player: Option<EntityPredicate>,
+        location: Option<LocationPredicate>,
+    },
     TargetHit(TargetHitPredicate),
-    CuredZombieVillager,
-    VillagerTrade,
+    CuredZombieVillager {
+        zombie: Option<EntityPredicate>,
+        villager: Option<EntityPredicate>,
+    },
+    VillagerTrade {
+        villager: Option<EntityPredicate>,
+        item: Option<ItemPredicate>,
+    },
     AllayDropItemOnBlock(ItemUsedOnBlockPredicate),
     ThrownItemPickedUpByPlayer(EntityPredicate),
     TameAnimal(EntityPredicate),
@@ -1776,8 +1800,13 @@ pub enum CriterionConditions {
     RecipeCrafted(RecipePredicate),
     RecipeUnlocked(RecipePredicate),
     PlayerGeneratesContainerLoot(String),
-    EnchantedItem,
-    BrewedPotion,
+    EnchantedItem {
+        item: Option<ItemPredicate>,
+        levels: Option<IntBounds>,
+    },
+    BrewedPotion {
+        potion: Option<String>,
+    },
     ItemDurabilityChanged {
         item: ItemPredicate,
         vehicle_type: Option<TagOrIdMatcher>,
@@ -1801,7 +1830,9 @@ pub enum CriterionConditions {
         vehicle_type: Option<TagOrIdMatcher>,
     },
     ShotCrossbow(ItemPredicate),
-    AvoidVibration,
+    AvoidVibration {
+        player: Option<EntityPredicate>,
+    },
     BeeNestDestroyed {
         block: Option<String>,
         item: Option<ItemPredicate>,
@@ -1815,8 +1846,12 @@ pub enum CriterionConditions {
         blocks_set_on_fire: Option<i32>,
         distance_max: Option<f64>,
     },
-    KillMobNearSculkCatalyst,
-    HeroOfTheVillage,
+    KillMobNearSculkCatalyst {
+        entity: Option<EntityPredicate>,
+    },
+    HeroOfTheVillage {
+        player: Option<EntityPredicate>,
+    },
     PlayerInteractedWithEntity {
         entity: Option<EntityPredicate>,
         item: Option<ItemPredicate>,
@@ -1842,7 +1877,9 @@ pub enum CriterionConditions {
         count: Option<i32>,
     },
     Impossible,
-    Tick,
+    Tick {
+        player: Option<EntityPredicate>,
+    },
     Custom {
         trigger: String,
         conditions: Value,
@@ -2076,13 +2113,22 @@ impl From<lodatium_data::advancement_data::AdvancementCondition> for CriterionCo
                 }),
                 fired_from_weapon: fired_from_weapon.as_ref().map(from_item_condition),
             }),
-            AC::SleptInBed => Self::SleptInBed,
-            AC::EntityKilledPlayer => Self::EntityKilledPlayer,
-            AC::UsedEnderEye => Self::UsedEnderEye,
-            AC::CuredZombieVillager => Self::CuredZombieVillager,
-            AC::VillagerTrade => Self::VillagerTrade,
-            AC::EnchantedItem => Self::EnchantedItem,
-            AC::BrewedPotion => Self::BrewedPotion,
+            AC::SleptInBed => Self::SleptInBed { player: None },
+            AC::EntityKilledPlayer => Self::EntityKilledPlayer { entity: None },
+            AC::UsedEnderEye => Self::UsedEnderEye { distance: None },
+            AC::CuredZombieVillager => Self::CuredZombieVillager {
+                zombie: None,
+                villager: None,
+            },
+            AC::VillagerTrade => Self::VillagerTrade {
+                villager: None,
+                item: None,
+            },
+            AC::EnchantedItem => Self::EnchantedItem {
+                item: None,
+                levels: None,
+            },
+            AC::BrewedPotion => Self::BrewedPotion { potion: None },
             AC::ItemDurabilityChanged { item, vehicle_type } => Self::ItemDurabilityChanged {
                 item: ItemPredicate {
                     items: (!item.items.is_empty() || item.tag.is_some()).then_some(
@@ -2161,7 +2207,7 @@ impl From<lodatium_data::advancement_data::AdvancementCondition> for CriterionCo
                 durability: None,
                 enchantments: Vec::new(),
             }),
-            AC::AvoidVibration => Self::AvoidVibration,
+            AC::AvoidVibration => Self::AvoidVibration { player: None },
             AC::BeeNestDestroyed {
                 block,
                 item,
@@ -2186,8 +2232,8 @@ impl From<lodatium_data::advancement_data::AdvancementCondition> for CriterionCo
                 blocks_set_on_fire,
                 distance_max,
             },
-            AC::KillMobNearSculkCatalyst => Self::KillMobNearSculkCatalyst,
-            AC::HeroOfTheVillage => Self::HeroOfTheVillage,
+            AC::KillMobNearSculkCatalyst => Self::KillMobNearSculkCatalyst { entity: None },
+            AC::HeroOfTheVillage => Self::HeroOfTheVillage { player: None },
             AC::PlayerInteractedWithEntity {
                 entity,
                 item,
@@ -2230,7 +2276,7 @@ impl From<lodatium_data::advancement_data::AdvancementCondition> for CriterionCo
             },
             AC::SpearMobs { count } => Self::SpearMobs { count },
             AC::Impossible => Self::Impossible,
-            AC::Empty | AC::Tick => Self::Tick,
+            AC::Empty | AC::Tick => Self::Tick { player: None },
             AC::Custom(raw) => Self::parse("", raw),
         }
     }
@@ -2458,7 +2504,9 @@ impl CriterionConditions {
             "minecraft:changed_dimension" => {
                 Self::ChangedDimension(DimensionPredicate::from_value(&val))
             }
-            "minecraft:slept_in_bed" => Self::SleptInBed,
+            "minecraft:slept_in_bed" => Self::SleptInBed {
+                player: val.get("player").map(parse_entity_pred),
+            },
             "minecraft:consume_item" => Self::ConsumeItem(parse_item_pred(&val)),
             "minecraft:placed_block" => Self::PlacedBlock(PlacedBlockPredicate::from_value(&val)),
             "minecraft:enter_block" => {
@@ -2496,18 +2544,40 @@ impl CriterionConditions {
             "minecraft:entity_hurt_player" => {
                 Self::EntityHurtPlayer(DamagePredicate::from_value(&val))
             }
-            "minecraft:entity_killed_player" => Self::EntityKilledPlayer,
+            "minecraft:entity_killed_player" => Self::EntityKilledPlayer {
+                entity: val.get("entity").map(parse_entity_pred),
+            },
             "minecraft:player_hurt_entity" => {
                 Self::PlayerHurtEntity(DamagePredicate::from_value(&val))
             }
             "minecraft:bred_animals" => Self::BredAnimals(BredAnimalsPredicate::from_value(&val)),
-            "minecraft:used_ender_eye" => Self::UsedEnderEye,
+            "minecraft:used_ender_eye" => Self::UsedEnderEye {
+                distance: val.get("distance").and_then(FloatBounds::from_value),
+            },
             "minecraft:item_used_on_block" => {
                 Self::ItemUsedOnBlock(ItemUsedOnBlockPredicate::from_value(&val))
             }
+            "minecraft:default_block_use" => Self::DefaultBlockUse {
+                player: val.get("player").map(parse_entity_pred),
+                location: val.get("location").map(LocationPredicate::from_value),
+            },
+            "minecraft:any_block_use" => Self::AnyBlockUse {
+                player: val.get("player").map(parse_entity_pred),
+                location: val.get("location").map(LocationPredicate::from_value),
+            },
+            "minecraft:voluntary_exile" => Self::VoluntaryExile {
+                player: val.get("player").map(parse_entity_pred),
+                location: val.get("location").map(LocationPredicate::from_value),
+            },
             "minecraft:target_hit" => Self::TargetHit(TargetHitPredicate::from_value(&val)),
-            "minecraft:cured_zombie_villager" => Self::CuredZombieVillager,
-            "minecraft:villager_trade" => Self::VillagerTrade,
+            "minecraft:cured_zombie_villager" => Self::CuredZombieVillager {
+                zombie: val.get("zombie").map(parse_entity_pred),
+                villager: val.get("villager").map(parse_entity_pred),
+            },
+            "minecraft:villager_trade" => Self::VillagerTrade {
+                villager: val.get("villager").map(parse_entity_pred),
+                item: val.get("item").map(parse_item_pred),
+            },
             "minecraft:allay_drop_item_on_block" => {
                 Self::AllayDropItemOnBlock(ItemUsedOnBlockPredicate::from_value(&val))
             }
@@ -2526,8 +2596,16 @@ impl CriterionConditions {
                     .unwrap_or("")
                     .to_string(),
             ),
-            "minecraft:enchanted_item" => Self::EnchantedItem,
-            "minecraft:brewed_potion" => Self::BrewedPotion,
+            "minecraft:enchanted_item" => Self::EnchantedItem {
+                item: val.get("item").map(ItemPredicate::from_value),
+                levels: val.get("levels").and_then(IntBounds::from_value),
+            },
+            "minecraft:brewed_potion" => Self::BrewedPotion {
+                potion: val
+                    .get("potion")
+                    .and_then(Value::as_str)
+                    .map(ToString::to_string),
+            },
             "minecraft:item_durability_changed" => {
                 let vehicle_type = val
                     .get("player")
@@ -2632,7 +2710,9 @@ impl CriterionConditions {
                 }
             }
             "minecraft:shot_crossbow" => Self::ShotCrossbow(parse_item_pred(&val)),
-            "minecraft:avoid_vibration" => Self::AvoidVibration,
+            "minecraft:avoid_vibration" => Self::AvoidVibration {
+                player: val.get("player").map(parse_entity_pred),
+            },
             "minecraft:bee_nest_destroyed" => Self::BeeNestDestroyed {
                 block: val
                     .get("blocks")
@@ -2685,8 +2765,12 @@ impl CriterionConditions {
                     distance_max,
                 }
             }
-            "minecraft:kill_mob_near_sculk_catalyst" => Self::KillMobNearSculkCatalyst,
-            "minecraft:hero_of_the_village" => Self::HeroOfTheVillage,
+            "minecraft:kill_mob_near_sculk_catalyst" => Self::KillMobNearSculkCatalyst {
+                entity: val.get("entity").map(parse_entity_pred),
+            },
+            "minecraft:hero_of_the_village" => Self::HeroOfTheVillage {
+                player: val.get("player").map(parse_entity_pred),
+            },
             "minecraft:player_interacted_with_entity" => Self::PlayerInteractedWithEntity {
                 entity: val.get("entity").map(parse_entity_pred),
                 item: val.get("item").map(parse_item_pred),
@@ -2723,7 +2807,9 @@ impl CriterionConditions {
                 count: val.get("count").and_then(Value::as_i64).map(|v| v as i32),
             },
             "minecraft:impossible" => Self::Impossible,
-            "minecraft:tick" => Self::Tick,
+            "minecraft:tick" => Self::Tick {
+                player: val.get("player").map(parse_entity_pred),
+            },
             _ => Self::Custom {
                 trigger: trigger.to_string(),
                 conditions: val,
@@ -3468,5 +3554,71 @@ mod tests {
         assert!(pred.matches(origin, &victims, None));
         assert!(!pred.matches(Vector3::new(2.0, 4.0, 0.0), &victims, None));
         assert!(!pred.matches(Vector3::new(3.0, 5.0, 0.0), &victims, None));
+    }
+
+    #[test]
+    fn parses_block_use_voluntary_exile_and_trigger_conditions() {
+        assert!(matches!(
+            CriterionConditions::parse(
+                "minecraft:default_block_use",
+                r#"{"location":{"block":{"blocks":"minecraft:oak_door"}}}"#,
+            ),
+            CriterionConditions::DefaultBlockUse {
+                location: Some(_),
+                ..
+            }
+        ));
+        assert!(matches!(
+            CriterionConditions::parse(
+                "minecraft:any_block_use",
+                r#"{"location":{"block":{"blocks":"minecraft:chest"}}}"#,
+            ),
+            CriterionConditions::AnyBlockUse {
+                location: Some(_),
+                ..
+            }
+        ));
+        assert!(matches!(
+            CriterionConditions::parse(
+                "minecraft:voluntary_exile",
+                r#"{"player":{"predicate":{"minecraft:entity_type":"minecraft:player"}}}"#,
+            ),
+            CriterionConditions::VoluntaryExile {
+                player: Some(_),
+                ..
+            }
+        ));
+        let CriterionConditions::EnchantedItem { item, levels } = CriterionConditions::parse(
+            "minecraft:enchanted_item",
+            r#"{"item":{"items":"minecraft:diamond_sword"},"levels":{"min":3,"max":5}}"#,
+        ) else {
+            panic!("expected enchanted_item");
+        };
+        assert!(item.is_some());
+        assert!(levels.is_some_and(|b| b.matches(4) && !b.matches(2)));
+
+        let CriterionConditions::BrewedPotion { potion } = CriterionConditions::parse(
+            "minecraft:brewed_potion",
+            r#"{"potion":"minecraft:swiftness"}"#,
+        ) else {
+            panic!("expected brewed_potion");
+        };
+        assert_eq!(potion.as_deref(), Some("minecraft:swiftness"));
+
+        let CriterionConditions::UsedEnderEye { distance } =
+            CriterionConditions::parse("minecraft:used_ender_eye", r#"{"distance":{"min":10.0}}"#)
+        else {
+            panic!("expected used_ender_eye");
+        };
+        assert!(distance.is_some_and(|b| b.matches(12.0) && !b.matches(5.0)));
+
+        let CriterionConditions::VillagerTrade { villager, item } = CriterionConditions::parse(
+            "minecraft:villager_trade",
+            r#"{"villager":{"minecraft:entity_type":"minecraft:villager"},"item":{"items":"minecraft:emerald"}}"#,
+        ) else {
+            panic!("expected villager_trade");
+        };
+        assert!(villager.is_some_and(|v| v.matches("minecraft:villager", None, None)));
+        assert!(item.is_some());
     }
 }

@@ -88,7 +88,9 @@ pub(super) fn approve_new_trades(
 
 pub(crate) fn trigger_trade_advancement(player: &Player) {
     player.trigger_advancement(
-        crate::entity::player::advancement::trigger::AdvancementTrigger::TradedWithVillager,
+        crate::entity::player::advancement::trigger::AdvancementTrigger::TradedWithVillager {
+            villager_type: "minecraft:villager",
+        },
     );
 }
 
