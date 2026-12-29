@@ -115,6 +115,11 @@ pub trait CommandSource: Clone + Send + Sync + 'static {
     fn entity_anchor(&self) -> EntityAnchor {
         EntityAnchor::Feet
     }
+
+    /// Maximum number of forked execution contexts allowed by `max_command_forks`.
+    fn max_command_forks(&self) -> usize {
+        usize::MAX
+    }
 }
 
 #[derive(Clone, Default)]
@@ -193,5 +198,9 @@ impl<S: CommandSource> CommandSource for Arc<S> {
 
     fn check_block_loaded(&self, pos: &BlockPos) -> Result<(), CommandSyntaxError> {
         (**self).check_block_loaded(pos)
+    }
+
+    fn max_command_forks(&self) -> usize {
+        (**self).max_command_forks()
     }
 }
