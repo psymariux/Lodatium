@@ -1,8 +1,8 @@
-use crate::entity::Entity;
 use crate::entity::mob::piglin_ai::PiglinAi;
 use crate::entity::player::Player;
 use crate::entity::player::advancement::PlayerAdvancement;
 use crate::entity::player::advancement::predicate::{self, CriterionConditions, KilledArrowVictim};
+use crate::entity::{Entity, EntityBase};
 use lodatium_data::damage::DamageType;
 use lodatium_data::item_stack::ItemStack;
 use lodatium_util::math::position::BlockPos;
@@ -44,7 +44,9 @@ pub enum AdvancementTrigger {
     BredAnimal {
         parent_type: String,
     },
-    LaunchedEyeOfEnder,
+    LaunchedEyeOfEnder {
+        distance: Option<f64>,
+    },
     GlowedSign,
     DealtOverkillDamage,
     PlayerHurtEntity {
@@ -56,7 +58,9 @@ pub enum AdvancementTrigger {
     },
     Bullseye,
     CuredZombieVillager,
-    TradedWithVillager,
+    TradedWithVillager {
+        villager_type: &'static str,
+    },
     AllayDropItemOnBlock {
         block_id: String,
         item_id: String,
@@ -71,6 +75,17 @@ pub enum AdvancementTrigger {
         state: Option<(String, String)>,
         smokey: Option<bool>,
         biome: Option<String>,
+    },
+    DefaultBlockUse {
+        block_id: String,
+        pos: lodatium_util::math::vector3::Vector3<f64>,
+    },
+    AnyBlockUse {
+        block_id: String,
+        pos: lodatium_util::math::vector3::Vector3<f64>,
+    },
+    VoluntaryExile {
+        pos: lodatium_util::math::vector3::Vector3<f64>,
     },
     TameAnimal {
         entity_type: String,
@@ -322,7 +337,17 @@ impl Player {
             }
 
             AdvancementTrigger::KillMobNearSculkCatalyst => {
-                Self::evaluate_criteria(adv, "minecraft:kill_mob_near_sculk_catalyst", |_cond| {
+                Self::evaluate_criteria(adv, "minecraft:kill_mob_near_sculk_catalyst", |cond| {
+                    let allowed = match cond {
+                        CriterionConditions::KillMobNearSculkCatalyst { entity } => {
+                            entity.is_none()
+                        }
+                        CriterionConditions::Custom { .. } => true,
+                        _ => false,
+                    };
+                    if !allowed {
+                        return false;
+                    }
                     let pos = self.position().to_block_pos();
                     let world = self.world();
                     for dx in -8..=8 {
@@ -490,7 +515,14 @@ impl Player {
             }
 
             AdvancementTrigger::SleptInBed => {
-                self.trigger_criterion_event("minecraft:slept_in_bed", |_cond| true);
+                let origin = self.get_entity().pos.load();
+                self.trigger_criterion_event("minecraft:slept_in_bed", |cond| match cond {
+                    CriterionConditions::SleptInBed { player } => player
+                        .as_ref()
+                        .is_none_or(|pred| pred.matches_entity(self, origin)),
+                    CriterionConditions::Custom { .. } => true,
+                    _ => false,
+                });
             }
 
             AdvancementTrigger::ConsumeItem { item_id } => {
@@ -536,7 +568,11 @@ impl Player {
             }
 
             AdvancementTrigger::PlayerKilled => {
-                self.trigger_criterion_event("minecraft:entity_killed_player", |_cond| true);
+                self.trigger_criterion_event("minecraft:entity_killed_player", |cond| match cond {
+                    CriterionConditions::EntityKilledPlayer { entity } => entity.is_none(),
+                    CriterionConditions::Custom { .. } => true,
+                    _ => false,
+                });
             }
 
             AdvancementTrigger::BredAnimal { parent_type } => {
@@ -547,8 +583,14 @@ impl Player {
                 });
             }
 
-            AdvancementTrigger::LaunchedEyeOfEnder => {
-                self.trigger_criterion_event("minecraft:used_ender_eye", |_cond| true);
+            AdvancementTrigger::LaunchedEyeOfEnder { distance } => {
+                self.trigger_criterion_event("minecraft:used_ender_eye", |cond| match cond {
+                    CriterionConditions::UsedEnderEye { distance: bounds } => bounds
+                        .as_ref()
+                        .is_none_or(|b| distance.is_some_and(|d| b.matches(d))),
+                    CriterionConditions::Custom { .. } => true,
+                    _ => false,
+                });
             }
 
             AdvancementTrigger::GlowedSign => {
@@ -598,11 +640,118 @@ impl Player {
             }
 
             AdvancementTrigger::CuredZombieVillager => {
-                self.trigger_criterion_event("minecraft:cured_zombie_villager", |_cond| true);
+                self.trigger_criterion_event(
+                    "minecraft:cured_zombie_villager",
+                    |cond| match cond {
+                        CriterionConditions::CuredZombieVillager { zombie, villager } => {
+                            zombie
+                                .as_ref()
+                                .is_none_or(|z| z.matches("minecraft:zombie_villager", None, None))
+                                && villager
+                                    .as_ref()
+                                    .is_none_or(|v| v.matches("minecraft:villager", None, None))
+                        }
+                        CriterionConditions::Custom { .. } => true,
+                        _ => false,
+                    },
+                );
             }
 
-            AdvancementTrigger::TradedWithVillager => {
-                self.trigger_criterion_event("minecraft:villager_trade", |_cond| true);
+            AdvancementTrigger::TradedWithVillager { villager_type } => {
+                self.trigger_criterion_event("minecraft:villager_trade", |cond| match cond {
+                    CriterionConditions::VillagerTrade { villager, item } => {
+                        villager
+                            .as_ref()
+                            .is_none_or(|v| v.matches(villager_type, None, None))
+                            && item.is_none()
+                    }
+                    CriterionConditions::Custom { .. } => true,
+                    _ => false,
+                });
+            }
+
+            AdvancementTrigger::DefaultBlockUse { block_id, pos } => {
+                let origin = self.get_entity().pos.load();
+                let world = self.world();
+                let biome = world.get_biome(&pos.to_block_pos()).registry_id;
+                let dim = world.dimension.minecraft_name;
+                self.trigger_criterion_event("minecraft:default_block_use", |cond| match cond {
+                    CriterionConditions::DefaultBlockUse { player, location } => {
+                        player
+                            .as_ref()
+                            .is_none_or(|p| p.matches_entity(self, origin))
+                            && location.as_ref().is_none_or(|loc| {
+                                loc.matches(
+                                    (pos.x, pos.y, pos.z),
+                                    Some(biome),
+                                    Some(dim),
+                                    Some(&block_id),
+                                    None,
+                                    None,
+                                    None,
+                                    None,
+                                )
+                            })
+                    }
+                    CriterionConditions::Custom { .. } => true,
+                    _ => false,
+                });
+            }
+
+            AdvancementTrigger::AnyBlockUse { block_id, pos } => {
+                let origin = self.get_entity().pos.load();
+                let world = self.world();
+                let biome = world.get_biome(&pos.to_block_pos()).registry_id;
+                let dim = world.dimension.minecraft_name;
+                self.trigger_criterion_event("minecraft:any_block_use", |cond| match cond {
+                    CriterionConditions::AnyBlockUse { player, location } => {
+                        player
+                            .as_ref()
+                            .is_none_or(|p| p.matches_entity(self, origin))
+                            && location.as_ref().is_none_or(|loc| {
+                                loc.matches(
+                                    (pos.x, pos.y, pos.z),
+                                    Some(biome),
+                                    Some(dim),
+                                    Some(&block_id),
+                                    None,
+                                    None,
+                                    None,
+                                    None,
+                                )
+                            })
+                    }
+                    CriterionConditions::Custom { .. } => true,
+                    _ => false,
+                });
+            }
+
+            AdvancementTrigger::VoluntaryExile { pos } => {
+                let origin = self.get_entity().pos.load();
+                let world = self.world();
+                let biome = world.get_biome(&pos.to_block_pos()).registry_id;
+                let dim = world.dimension.minecraft_name;
+                self.trigger_criterion_event("minecraft:voluntary_exile", |cond| match cond {
+                    CriterionConditions::VoluntaryExile { player, location } => {
+                        player
+                            .as_ref()
+                            .is_none_or(|p| p.matches_entity(self, origin))
+                            && location.as_ref().is_none_or(|loc| {
+                                loc.matches(
+                                    (pos.x, pos.y, pos.z),
+                                    Some(biome),
+                                    Some(dim),
+                                    None,
+                                    None,
+                                    None,
+                                    None,
+                                    None,
+                                )
+                            })
+                    }
+                    CriterionConditions::Custom { .. } => true,
+                    _ => false,
+                });
             }
 
             AdvancementTrigger::AllayDropItemOnBlock { block_id, item_id } => {
@@ -741,12 +890,26 @@ impl Player {
                 });
             }
 
-            AdvancementTrigger::EnchantedItem { .. } => {
-                self.trigger_criterion_event("minecraft:enchanted_item", |_cond| true);
+            AdvancementTrigger::EnchantedItem { levels } => {
+                self.trigger_criterion_event("minecraft:enchanted_item", |cond| match cond {
+                    CriterionConditions::EnchantedItem {
+                        item,
+                        levels: bounds,
+                    } => {
+                        item.is_none()
+                            && bounds.as_ref().is_none_or(|b| b.matches(i64::from(levels)))
+                    }
+                    CriterionConditions::Custom { .. } => true,
+                    _ => false,
+                });
             }
 
             AdvancementTrigger::BrewedPotion => {
-                self.trigger_criterion_event("minecraft:brewed_potion", |_cond| true);
+                self.trigger_criterion_event("minecraft:brewed_potion", |cond| match cond {
+                    CriterionConditions::BrewedPotion { potion } => potion.is_none(),
+                    CriterionConditions::Custom { .. } => true,
+                    _ => false,
+                });
             }
 
             AdvancementTrigger::ItemDurabilityChanged {
@@ -891,7 +1054,14 @@ impl Player {
             }
 
             AdvancementTrigger::AvoidVibration => {
-                self.trigger_criterion_event("minecraft:avoid_vibration", |_cond| true);
+                let origin = self.get_entity().pos.load();
+                self.trigger_criterion_event("minecraft:avoid_vibration", |cond| match cond {
+                    CriterionConditions::AvoidVibration { player } => player
+                        .as_ref()
+                        .is_none_or(|pred| pred.matches_entity(self, origin)),
+                    CriterionConditions::Custom { .. } => true,
+                    _ => false,
+                });
             }
 
             AdvancementTrigger::BeeNestDestroyed {
@@ -981,7 +1151,14 @@ impl Player {
             }
 
             AdvancementTrigger::HeroOfTheVillage => {
-                self.trigger_criterion_event("minecraft:hero_of_the_village", |_cond| true);
+                let origin = self.get_entity().pos.load();
+                self.trigger_criterion_event("minecraft:hero_of_the_village", |cond| match cond {
+                    CriterionConditions::HeroOfTheVillage { player } => player
+                        .as_ref()
+                        .is_none_or(|pred| pred.matches_entity(self, origin)),
+                    CriterionConditions::Custom { .. } => true,
+                    _ => false,
+                });
             }
 
             AdvancementTrigger::PlayerInteractedWithEntity {
@@ -1131,7 +1308,14 @@ impl Player {
             }
 
             AdvancementTrigger::Tick => {
-                self.trigger_criterion_event("minecraft:tick", |_cond| true);
+                let origin = self.get_entity().pos.load();
+                self.trigger_criterion_event("minecraft:tick", |cond| match cond {
+                    CriterionConditions::Tick { player } => player
+                        .as_ref()
+                        .is_none_or(|pred| pred.matches_entity(self, origin)),
+                    CriterionConditions::Custom { .. } => true,
+                    _ => false,
+                });
             }
         }
     }

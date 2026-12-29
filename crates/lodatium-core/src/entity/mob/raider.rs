@@ -318,6 +318,13 @@ pub fn on_raider_damaged(raider: &dyn Raider, cause: Option<&dyn crate::entity::
         }
         if let Some(player) = cause.and_then(|c| c.get_player()) {
             raid.add_hero_of_the_village(player.gameprofile.id);
+            if raider.is_patrol_leader() {
+                player.trigger_advancement(
+                    crate::entity::player::advancement::trigger::AdvancementTrigger::VoluntaryExile {
+                        pos: entity.pos.load(),
+                    },
+                );
+            }
         }
         raid.remove_from_raid(&world, entity.entity_uuid, raider, false);
     } else if raid.is_active() {

@@ -169,6 +169,12 @@ impl JavaClient {
                     trigger_item_used_on_block_advancement(
                         player, &world, &position, block, &before,
                     );
+                    player.trigger_advancement(
+                        crate::entity::player::advancement::trigger::AdvancementTrigger::AnyBlockUse {
+                            block_id: format!("minecraft:{}", block.name),
+                            pos: position.to_centered_f64(),
+                        },
+                    );
                 }
                 sync_used_hand_item(player, hand, slot_index, &before, &item);
 
@@ -293,6 +299,14 @@ impl JavaClient {
             );
 
             if result.consumes_action() {
+                if Arc::ptr_eq(&player.world(), world) {
+                    player.trigger_advancement(
+                        crate::entity::player::advancement::trigger::AdvancementTrigger::DefaultBlockUse {
+                            block_id: format!("minecraft:{}", block.name),
+                            pos: position.to_centered_f64(),
+                        },
+                    );
+                }
                 return result;
             }
         }
