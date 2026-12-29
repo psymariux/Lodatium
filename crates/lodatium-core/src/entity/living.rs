@@ -162,6 +162,8 @@ pub struct LivingEntity {
     pub last_hurt_by_player: AtomicCell<Option<Uuid>>,
     pub last_hurt_by_player_memory_time: AtomicI32,
     pub no_action_time: AtomicI32,
+    /// Set once a nearby sculk catalyst claims this entity's death experience.
+    pub skip_drop_experience: AtomicBool,
 
     water_movement_speed_multiplier: f32,
     livings_flags: AtomicU8,
@@ -550,6 +552,7 @@ impl LivingEntity {
             absorption: AtomicCell::new(0.0),
             death_time: AtomicU8::new(0),
             dead: AtomicBool::new(false),
+            skip_drop_experience: AtomicBool::new(false),
             item_use_time: AtomicI32::new(0),
             item_in_use: std::sync::Mutex::new(None),
             active_hand: std::sync::Mutex::new(None),
@@ -3510,6 +3513,7 @@ impl LivingEntity {
                 && params.killed_by_player.unwrap_or(false)
                 && world.level_info.load().game_rules.mob_drops
                 && dyn_self.should_drop_experience()
+                && !self.skip_drop_experience.load(Relaxed)
             {
                 let amount = dyn_self.get_experience_reward(killer);
                 if amount > 0 {
