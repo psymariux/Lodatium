@@ -120,8 +120,12 @@ impl JavaClient {
                                 return;
                             }
                             let before = stack.clone();
-                            let native_interaction =
-                                event.target.interact_with_hand(player, &mut stack, hand);
+                            let native_interaction = event.target.interact_at(
+                                player,
+                                &mut stack,
+                                hand,
+                                interact.target_position.unwrap_or_default(),
+                            );
                             let mut interacted = native_interaction
                                 .unwrap_or_else(|| event.target.interact(player, &mut stack));
                             let item_id = before.item.id;

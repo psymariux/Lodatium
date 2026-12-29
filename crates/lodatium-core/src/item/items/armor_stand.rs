@@ -1,9 +1,9 @@
 use crate::block::registry::BlockActionResult;
 use std::sync::Arc;
 
-use crate::entity::Entity;
 use crate::entity::decoration::armor_stand::ArmorStandEntity;
 use crate::entity::player::Player;
+use crate::entity::{Entity, EntityBase};
 use crate::item::{ItemBehaviour, ItemMetadata};
 use crate::server::Server;
 use lodatium_data::entity::EntityType;
@@ -71,23 +71,15 @@ impl ItemBehaviour for ArmorStandItem {
 
         if world.is_space_empty(bounding_box)
             && world.get_entities_at_box(&bounding_box).is_empty()
-            && world.get_players_at_box(&bounding_box).is_empty()
+            && world
+                .get_players_at_box(&bounding_box)
+                .iter()
+                .all(|other| other.is_spectator())
         {
             let (player_yaw, _) = player.rotation();
             let rotation = ((wrap_degrees(player_yaw - 180.0) + 22.5) / 45.0).floor() * 45.0;
 
             let entity = Entity::new(world.clone(), bottom_center, &EntityType::ARMOR_STAND);
-
-            entity.set_rotation(rotation, 0.0);
-
-            let pos = entity.pos.load();
-            world.play_sound_fine(
-                Sound::EntityArmorStandPlace,
-                SoundCategory::Blocks,
-                &pos,
-                0.75,
-                0.8,
-            );
 
             let armor_stand = Arc::new(ArmorStandEntity::new(entity));
             crate::item::items::spawn_egg::apply_entity_variant(
@@ -95,8 +87,20 @@ impl ItemBehaviour for ArmorStandItem {
                 armor_stand.as_ref(),
                 Some(player),
             );
+            // After the item's data, which may carry its own rotation.
+            armor_stand.get_entity().set_rotation(rotation, 0.0);
 
-            world.spawn_entity(armor_stand);
+            let pos = bottom_center;
+            if !world.spawn_entity(armor_stand) {
+                return BlockActionResult::Fail;
+            }
+            world.play_sound_fine(
+                Sound::EntityArmorStandPlace,
+                SoundCategory::Blocks,
+                &pos,
+                0.75,
+                0.8,
+            );
             world.emit_game_event(GameEvent::EntityPlace.name(), pos);
             item.decrement_unless_creative(player.gamemode.load(), 1);
             BlockActionResult::Success
