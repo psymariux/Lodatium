@@ -148,6 +148,7 @@ pub struct DatapackSnapshot {
     pub tags: HashMap<String, HashMap<String, tag_loader::DynamicTagEntry>>,
     pub runtime_tags: Arc<RuntimeTagSnapshot>,
     pub vanilla_filter: VanillaResourceFilter,
+    pub environment_registry: Arc<crate::world::environment::datapack::EnvironmentRegistry>,
 }
 
 pub struct DatapackManager {
@@ -634,6 +635,37 @@ impl DatapackManager {
             Some(Arc::clone(&runtime_tag_snapshot))
         };
 
+        let mut timeline_tags = HashMap::new();
+        if !vanilla_filter.vanilla_disabled {
+            for (&tag_id, &static_tag) in
+                lodatium_data::tag::get_latest_map(lodatium_data::tag::RegistryKey::Timeline)
+                    .entries()
+            {
+                let full_id = normalize_resource_id(tag_id);
+                if !vanilla_filter.is_vanilla_tag_suppressed("timeline", &full_id) {
+                    timeline_tags.insert(
+                        full_id,
+                        static_tag
+                            .0
+                            .iter()
+                            .map(|v| normalize_resource_id(v))
+                            .collect(),
+                    );
+                }
+            }
+        }
+        if let Some(custom_tl_tags) = resolved_tags.dynamic_tags.get("timeline") {
+            for (k, v) in custom_tl_tags {
+                timeline_tags.insert(normalize_resource_id(k), v.values.clone());
+            }
+        }
+        let environment_registry = Arc::new(
+            crate::world::environment::datapack::EnvironmentRegistry::from_datapack_manager(
+                self,
+                &timeline_tags,
+            ),
+        );
+
         let new_snapshot = Arc::new(DatapackSnapshot {
             loaded_packs: loaded_packs_vec,
             functions: share_function_bodies(all_functions),
@@ -650,6 +682,7 @@ impl DatapackManager {
             tags: resolved_tags.dynamic_tags,
             runtime_tags: runtime_tag_snapshot,
             vanilla_filter,
+            environment_registry,
         });
 
         // Atomic publication across runtime tags, recipes, worldgen, and datapack snapshot.
@@ -671,6 +704,13 @@ impl DatapackManager {
         self.snapshot.store(new_snapshot);
 
         Ok(())
+    }
+
+    #[must_use]
+    pub fn environment_registry(
+        &self,
+    ) -> Arc<crate::world::environment::datapack::EnvironmentRegistry> {
+        Arc::clone(&self.snapshot.load().environment_registry)
     }
 
     #[must_use]
@@ -6134,6 +6174,158 @@ mod tests {
         dispatcher
             .execute_input("data get storage test:incendium uuid0", &source)
             .expect("copied UUID[0] integer must exist in storage");
+
+        server.shutdown().await;
+    }
+
+    fn write_env_test_datapack(pack: &std::path::Path) {
+        std::fs::create_dir_all(pack.join("data/minecraft/timeline")).unwrap();
+        std::fs::create_dir_all(pack.join("data/minecraft/dimension_type")).unwrap();
+        std::fs::create_dir_all(pack.join("data/minecraft/worldgen/biome")).unwrap();
+        std::fs::write(
+            pack.join("pack.mcmeta"),
+            r#"{"pack":{"pack_format":61,"min_format":61,"max_format":999,"description":"env"}}"#,
+        )
+        .unwrap();
+        std::fs::write(
+            pack.join("data/minecraft/timeline/day.json"),
+            r#"{
+                "clock": "minecraft:overworld",
+                "period_ticks": 24000,
+                "tracks": {
+                    "minecraft:gameplay/monsters_burn": {
+                        "modifier": "override",
+                        "keyframes": [
+                            {"ticks": 0, "value": false},
+                            {"ticks": 12000, "value": true}
+                        ]
+                    },
+                    "minecraft:gameplay/sky_light_level": {
+                        "modifier": "override",
+                        "ease": "constant",
+                        "keyframes": [
+                            {"ticks": 0, "value": 3.0},
+                            {"ticks": 12000, "value": 12.0}
+                        ]
+                    }
+                }
+            }"#,
+        )
+        .unwrap();
+        std::fs::write(
+            pack.join("data/minecraft/dimension_type/overworld.json"),
+            r##"{
+                "ambient_light": 0.0,
+                "attributes": {
+                    "minecraft:gameplay/cat_waking_up_gift_chance": 0.85,
+                    "minecraft:gameplay/eyeblossom_open": "true"
+                },
+                "coordinate_scale": 1.0,
+                "has_ceiling": false,
+                "has_skylight": true,
+                "height": 384,
+                "infiniburn": "#minecraft:infiniburn_overworld",
+                "logical_height": 384,
+                "min_y": -64,
+                "monster_spawn_block_light_limit": 0,
+                "monster_spawn_light_level": 0,
+                "natural": true,
+                "piglin_safe": false,
+                "respawn_anchor_works": false,
+                "timelines": "#minecraft:in_overworld"
+            }"##,
+        )
+        .unwrap();
+        std::fs::write(
+            pack.join("data/minecraft/worldgen/biome/plains.json"),
+            r#"{
+                "attributes": {
+                    "minecraft:gameplay/snow_golem_melts": true,
+                    "minecraft:gameplay/surface_slime_spawn_chance": 0.9
+                },
+                "downfall": 0.4,
+                "effects": {"water_color": 4159204},
+                "has_precipitation": true,
+                "temperature": 0.8
+            }"#,
+        )
+        .unwrap();
+    }
+
+    #[tokio::test]
+    async fn datapack_environment_attributes_and_timelines_override_world_queries() {
+        let dir = tempfile::tempdir().unwrap();
+        let pack = dir.path().join("datapacks").join("env_test");
+        write_env_test_datapack(&pack);
+
+        let _lock = SERVER_TEST_LOCK.lock().await;
+        let server = test_server(dir.path()).await;
+        let overworld =
+            server.get_world_from_dimension(&lodatium_data::dimension::Dimension::OVERWORLD);
+        let attrs = overworld.environment_attributes();
+
+        overworld
+            .level_time
+            .lock()
+            .unwrap_or_else(std::sync::PoisonError::into_inner)
+            .time_of_day = 1000;
+        assert!(!attrs.get_dimension_value_bool(
+            lodatium_data::environment_attribute::EnvironmentAttribute::GameplayMonstersBurn
+        ));
+        assert!(
+            (attrs.get_dimension_value_f32(
+                lodatium_data::environment_attribute::EnvironmentAttribute::GameplaySkyLightLevel
+            ) - 3.0)
+                .abs()
+                < 1e-4
+        );
+        assert!(
+            (attrs.get_dimension_value_f32(
+                lodatium_data::environment_attribute::EnvironmentAttribute::GameplayCatWakingUpGiftChance
+            ) - 0.85)
+                .abs()
+                < 1e-4
+        );
+        assert_eq!(
+            attrs.get_dimension_value_tri_state(
+                lodatium_data::environment_attribute::EnvironmentAttribute::GameplayEyeblossomOpen
+            ),
+            Some(true)
+        );
+
+        overworld
+            .level_time
+            .lock()
+            .unwrap_or_else(std::sync::PoisonError::into_inner)
+            .time_of_day = 13000;
+        assert!(attrs.get_dimension_value_bool(
+            lodatium_data::environment_attribute::EnvironmentAttribute::GameplayMonstersBurn
+        ));
+        assert!(
+            (attrs.get_dimension_value_f32(
+                lodatium_data::environment_attribute::EnvironmentAttribute::GameplaySkyLightLevel
+            ) - 12.0)
+                .abs()
+                < 1e-4
+        );
+
+        let reg = server.datapack_manager.environment_registry();
+        let plains_ov = reg
+            .biome_overrides
+            .get("minecraft:plains")
+            .expect("plains biome override must be loaded");
+        assert!(plains_ov.apply_bool(
+            lodatium_data::environment_attribute::EnvironmentAttribute::GameplaySnowGolemMelts,
+            false
+        ));
+        assert!(
+            (plains_ov.apply_f32(
+                lodatium_data::environment_attribute::EnvironmentAttribute::GameplaySurfaceSlimeSpawnChance,
+                0.0
+            ) - 0.9)
+                .abs()
+                < 1e-4
+        );
 
         server.shutdown().await;
     }
